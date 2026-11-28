@@ -41,8 +41,10 @@ def assert_clean_failure(result: Result, code: int) -> None:
         POWER,
         ["schema", "analyze-output"],
         ["example-input"],
+        ["srm", "--visitors", "100,100"],
+        ["doctor"],
     ],
-    ids=["analyze", "duration", "power", "schema", "example-input"],
+    ids=["analyze", "duration", "power", "schema", "example-input", "srm", "doctor"],
 )
 def test_success_exits_zero_with_json_on_stdout(args: list[str]) -> None:
     result = invoke(args)
@@ -75,6 +77,9 @@ def test_bad_data_exits_one(args: list[str], stdin: str | None) -> None:
         ["duration", "--method", "fixed", "--baseline-rate", "0.04"],
         ["power", "--method", "fixed", "--baseline-rate", "0.04", "--relative-mde", "0.05"],
         ["no-such-command"],
+        ["analyze"],
+        ["srm", "--visitors", "100"],
+        ["doctor", "--json-output", "--text"],
     ],
     ids=[
         "unknown-flag",
@@ -82,6 +87,9 @@ def test_bad_data_exits_one(args: list[str], stdin: str | None) -> None:
         "missing-duration-assumptions",
         "power-without-n",
         "unknown-command",
+        "analyze-without-input",
+        "srm-single-arm",
+        "doctor-conflicting-flags",
     ],
 )
 def test_bad_usage_exits_two(args: list[str]) -> None:
@@ -101,11 +109,23 @@ def test_bad_usage_exits_two(args: list[str]) -> None:
         [*DURATION, "--output"],
         [*POWER, "--output"],
         ["schema", "--all", "--output"],
+        ["srm", "--visitors", "100,100", "--output"],
     ],
-    ids=["analyze-output", "analyze-report", "duration-output", "power-output", "schema-output"],
+    ids=[
+        "analyze-output",
+        "analyze-report",
+        "duration-output",
+        "power-output",
+        "schema-output",
+        "srm-output",
+    ],
 )
 def test_unwritable_output_is_a_clean_error(args: list[str], tmp_path: Path) -> None:
     # A path under a regular file cannot be created even by root, unlike a chmod-ed directory.
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("")
-    assert_clean_failure(invoke([*args, str(blocker / "out.json")]), 1)
+    result = invoke([*args, str(blocker / "out.json")])
+    if result.exit_code == 2:
+        # A usage error (e.g. a renamed flag) must fail loudly, not count as the pinned bug.
+        pytest.fail(f"usage error instead of a write error: {result.output}")
+    assert_clean_failure(result, 1)
