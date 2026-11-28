@@ -7,6 +7,7 @@ test_cli_edge_cases.py); this file checks the contract across commands.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -88,24 +89,53 @@ def test_bad_usage_exits_two(args: list[str]) -> None:
     assert_clean_failure(invoke(args), 2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug: an unwritable --output or --report path escapes as a Python traceback",
-)
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["analyze", "--input", CHECKOUT, "--output"],
-        ["analyze", "--input", CHECKOUT, "--report"],
-        [*DURATION, "--output"],
-        [*POWER, "--output"],
-        ["schema", "--all", "--output"],
-    ],
-    ids=["analyze-output", "analyze-report", "duration-output", "power-output", "schema-output"],
-)
+WRITE_ARGS = [
+    ["analyze", "--input", CHECKOUT, "--output"],
+    ["analyze", "--input", CHECKOUT, "--report"],
+    [*DURATION, "--output"],
+    [*POWER, "--output"],
+    ["schema", "--all", "--output"],
+    ["srm", "--visitors", "50000,48500", "--output"],
+]
+WRITE_IDS = [
+    "analyze-output",
+    "analyze-report",
+    "duration-output",
+    "power-output",
+    "schema-output",
+    "srm-output",
+]
+
+
+@pytest.mark.parametrize("args", WRITE_ARGS, ids=WRITE_IDS)
 def test_unwritable_output_is_a_clean_error(args: list[str], tmp_path: Path) -> None:
     # A path under a regular file cannot be created even by root, unlike a chmod-ed directory.
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("")
-    assert_clean_failure(invoke([*args, str(blocker / "out.json")]), 1)
+    target = blocker / "out.json"
+    result = invoke([*args, str(target)])
+    assert_clean_failure(result, 1)
+    assert f"Error: Could not write {target}: {blocker} is not a directory" in result.output
+
+
+@pytest.mark.parametrize("args", WRITE_ARGS, ids=WRITE_IDS)
+def test_output_path_that_is_a_directory_is_a_clean_error(args: list[str], tmp_path: Path) -> None:
+    result = invoke([*args, str(tmp_path)])
+    assert_clean_failure(result, 1)
+    assert f"Error: Could not write {tmp_path}: Is a directory" in result.output
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root can write to read-only dirs"
+)
+def test_output_in_a_read_only_directory_is_a_clean_error(tmp_path: Path) -> None:
+    read_only = tmp_path / "read-only"
+    read_only.mkdir()
+    read_only.chmod(0o500)
+    try:
+        target = read_only / "out.json"
+        result = invoke([*POWER, "--output", str(target)])
+    finally:
+        read_only.chmod(0o700)
+    assert_clean_failure(result, 1)
+    assert f"Error: Could not write {target}: Permission denied" in result.output
