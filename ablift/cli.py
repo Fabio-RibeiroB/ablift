@@ -52,6 +52,10 @@ Examples:
 
 
 def _write_text(path: str, content: str) -> None:
+    """Write ``content`` to ``path``, or to stdout when ``path`` is ``'-'``."""
+    if path == "-":
+        click.echo(content, nl=False)
+        return
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(content, encoding="utf-8")
@@ -63,9 +67,7 @@ def _emit_analysis(result, output_path: str | None, report_path: str | None) -> 
         _write_text(output_path, result_json + "\n")
     else:
         click.echo(result_json)
-    if report_path == "-":
-        click.echo(build_markdown_report(result), nl=False)
-    elif report_path:
+    if report_path:
         _write_text(report_path, build_markdown_report(result))
 
 
@@ -680,8 +682,8 @@ def cli() -> None:
     "--output",
     "output_path",
     required=False,
-    type=click.Path(),
-    help="Path to output JSON. If omitted, writes to stdout.",
+    type=click.Path(allow_dash=True),
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
 @click.option(
     "--report",
@@ -946,8 +948,8 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
     "--output",
     "output_path",
     required=False,
-    type=click.Path(),
-    help="Path to output JSON. If omitted, writes to stdout.",
+    type=click.Path(allow_dash=True),
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
 @click.option(
     "--input",
@@ -1308,9 +1310,9 @@ Examples:
 @click.option(
     "--output",
     "output_path",
-    type=click.Path(),
+    type=click.Path(allow_dash=True),
     default=None,
-    help="Path to output JSON. If omitted, writes to stdout.",
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
 def power(
     metric: str,
@@ -1430,8 +1432,8 @@ Examples:
     "--output",
     "output_path",
     required=False,
-    type=click.Path(),
-    help="Path to write JSON Schema output. If omitted, writes to stdout.",
+    type=click.Path(allow_dash=True),
+    help="Path to write JSON Schema output. If omitted or '-', writes to stdout.",
 )
 def schema(target: str | None, show_all: bool, output_path: str | None) -> None:
     """Print JSON Schema (Draft 2020-12) for ablift input and output contracts."""

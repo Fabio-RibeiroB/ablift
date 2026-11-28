@@ -19,7 +19,7 @@ ablift schema analyze-output --output analyze-output.schema.json
 ## Agent playbook
 
 1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `duration-input` / `duration-output` / `power-output`).
-2. Run `ablift analyze <file>` (or `ablift analyze --input <file>`) with a JSON, CSV, or XLSX file, or pipe JSON/CSV directly into `ablift analyze` (or `ablift analyze --input -`) without temporary files; stdin auto-detects JSON vs CSV when `--input-format` is omitted. Pass `--report report.md` for a Markdown summary, or `--report - --output result.json` to print Markdown to stdout while writing JSON to a file (passing `--report -` without `--output` exits with code 2).
+2. Run `ablift analyze <file>` (or `ablift analyze --input <file>`) with a JSON, CSV, or XLSX file, or pipe JSON/CSV directly into `ablift analyze` (or `ablift analyze --input -`) without temporary files; stdin auto-detects JSON vs CSV when `--input-format` is omitted. Pass `--report report.md` for a Markdown summary, or `--report - --output result.json` to print Markdown to stdout while writing JSON to a file (passing `--report -` without `--output FILE` exits with code 2). Every `--output` also accepts `-` for stdout.
 3. For CSV/XLSX (or piped CSV), format data with positional columns (see [CSV/XLSX input](inputs.md#csvxlsx-input)).
 4. Inspect `srm.passed`, `guardrails_passed`, top-level `risk_flags`, and `comparisons` (plus `bayesian_arms` in Bayesian mode).
 5. If `srm_detected` or `covariate_imbalance` is in `risk_flags`, resolve tracking or randomization issues before acting on lift estimates.

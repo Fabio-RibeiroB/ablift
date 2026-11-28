@@ -128,6 +128,23 @@ class OutputFileTests(TmpDirCase):
         self.assertIn("--output", result.output)
         self.assertFalse(dash_exists, "must not create a literal '-' file")
 
+    def test_output_dash_prints_json_to_stdout_for_every_command(self):
+        src = self.write("in.csv", CSV_BASIC)
+        commands = [
+            ["analyze", src, "--samples", 2000],
+            ["duration", "--method", "fixed", *DURATION_ARGS],
+            ["power", "--method", "fixed", "--baseline-rate", "0.08", "--n-per-variant", 10000],
+            ["schema", "power-output"],
+        ]
+        for args in commands:
+            with self.subTest(command=args[0]), chdir(self.dir):
+                plain = self.run_cli(args)
+                dashed = self.run_cli([*args, "--output", "-"])
+                dash_exists = (self.dir / "-").exists()
+            self.assertEqual(dashed.exit_code, 0, dashed.output)
+            self.assertFalse(dash_exists, "must not create a literal '-' file")
+            self.assertEqual(json.loads(dashed.output), json.loads(plain.output))
+
     def test_duration_output_creates_nested_dirs(self):
         out = self.dir / "x" / "y" / "plan.json"
         result = self.run_cli(
