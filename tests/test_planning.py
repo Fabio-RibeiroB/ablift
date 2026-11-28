@@ -14,12 +14,14 @@ class PlanningTests(unittest.TestCase):
     def test_fixed_horizon_matches_textbook_value(self):
         # 4% -> 4.2%, alpha=0.05 two-sided, power=0.8: ~154k per arm.
         plan = fixed_horizon_duration_conversion(0.04, 0.05, 50000)
+        assert plan.n_per_variant is not None and plan.estimated_days is not None
         self.assertTrue(150_000 < plan.n_per_variant < 158_000, plan.n_per_variant)
         self.assertAlmostEqual(plan.estimated_days, plan.n_per_variant / 25000)
 
     def test_bonferroni_increases_sample_size(self):
         two = fixed_horizon_duration_conversion(0.04, 0.05, 50000, n_variants=2)
         three = fixed_horizon_duration_conversion(0.04, 0.05, 50000, n_variants=3)
+        assert three.n_per_variant is not None and two.n_per_variant is not None
         self.assertGreater(three.n_per_variant, two.n_per_variant)
         self.assertAlmostEqual(three.diagnostics["alpha_per_comparison"], 0.025)
 
@@ -27,6 +29,7 @@ class PlanningTests(unittest.TestCase):
         baseline, mde, power = 0.05, 0.2, 0.8
         plan = sequential_duration_conversion(baseline, mde, 10000, power=power)
         n = plan.n_per_variant
+        assert n is not None
         tau = plan.assumptions["sequential_tau"]
         rng = np.random.default_rng(1)
         sims = 2000

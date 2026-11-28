@@ -1,5 +1,6 @@
 import math
 import unittest
+from typing import Any
 
 import numpy as np
 from scipy.stats import chi2, chisquare
@@ -35,6 +36,7 @@ class EngineTests(unittest.TestCase):
         }
 
         result = analyze(parse_payload(payload))
+        assert result.recommendation is not None
         self.assertTrue(result.recommendation.action.startswith("ship_"))
         self.assertGreaterEqual(result.recommendation.decision_confidence, 0.9)
 
@@ -60,11 +62,12 @@ class EngineTests(unittest.TestCase):
         }
 
         result = analyze(parse_payload(payload))
+        assert result.recommendation is not None
         self.assertEqual(result.recommendation.action, "do_not_ship")
         self.assertIn("guardrail_failure", result.recommendation.risk_flags)
 
     def test_srm_failure_blocks_decision(self):
-        payload = {
+        payload: dict[str, Any] = {
             "experiment_name": "exp",
             "method": "bayesian",
             "variants": [
@@ -82,6 +85,7 @@ class EngineTests(unittest.TestCase):
 
         payload["decision_policy"] = {"enabled": True}
         result = analyze(parse_payload(payload))
+        assert result.recommendation is not None
         self.assertEqual(result.recommendation.action, "investigate_data_quality")
 
     def test_bayesian_without_decision_policy_returns_no_recommendation(self):
@@ -132,7 +136,7 @@ class EngineTests(unittest.TestCase):
         result = analyze(parse_payload(payload))
         comp = result.comparisons[0]
         self.assertEqual(comp.metric, "arpu")
-        self.assertIsNotNone(comp.probability_beats_control)
+        assert comp.probability_beats_control is not None
         self.assertGreater(comp.probability_beats_control, 0.5)
 
     def test_multi_variant_selects_best_treatment(self):
@@ -159,6 +163,7 @@ class EngineTests(unittest.TestCase):
         }
         result = analyze(parse_payload(payload))
         self.assertEqual(len(result.comparisons), 2)
+        assert result.recommendation is not None
         self.assertEqual(result.recommendation.action, "ship_treatment_b")
 
     def test_srm_matches_scipy_chi_square_tail(self):
@@ -179,7 +184,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.expected_proportions, [0.5, 0.5])
 
     def test_srm_unequal_splits_match_scipy_chisquare(self):
-        cases = [
+        cases: list[tuple[list[tuple[str, int]], list[float], bool]] = [
             # 2-arm 90/10 matching
             ([("control", 9012), ("v1", 988)], [0.9, 0.1], True),
             # 2-arm 90/10 skewed (passes weights in percentage scale)
@@ -248,12 +253,12 @@ class EngineTests(unittest.TestCase):
         }
         result = analyze(parse_payload(payload))
         comp = result.comparisons[0]
-        self.assertIsNotNone(comp.e_value)
-        self.assertIsNotNone(comp.e_threshold)
+        assert comp.e_value is not None
+        assert comp.e_threshold is not None
         self.assertAlmostEqual(comp.e_threshold, 20.0)  # 1/0.05
         self.assertTrue(comp.significant)
-        self.assertIsNotNone(comp.ci_low)
-        self.assertIsNotNone(comp.ci_high)
+        assert comp.ci_low is not None
+        assert comp.ci_high is not None
         self.assertGreater(comp.ci_low, 0)  # always-valid CI excludes zero for clear winner
 
     def test_msprt_statistic_increases_with_effect_size(self):
@@ -296,6 +301,7 @@ class SequentialGuaranteeTests(unittest.TestCase):
         ]
         result = analyze(parse_payload(self._payload(variants)))
         for comp in result.comparisons:
+            assert comp.e_threshold is not None
             self.assertAlmostEqual(comp.e_threshold, 40.0)  # 1 / (0.05 / 2)
         mc = result.analysis_settings.multiple_comparisons
         self.assertEqual(mc["correction"], "bonferroni")
@@ -308,6 +314,8 @@ class SequentialGuaranteeTests(unittest.TestCase):
                 {"name": "v1", "visitors": 20000, "conversions": treat_conv},
             ]
             comp = analyze(parse_payload(self._payload(variants))).comparisons[0]
+            assert comp.p_value is not None and comp.e_value is not None
+            assert comp.ci_low is not None and comp.ci_high is not None
             self.assertAlmostEqual(comp.p_value, min(1.0, 1.0 / comp.e_value))
             # Always-valid CI excludes zero exactly when the mSPRT rejects.
             excludes_zero = comp.ci_low > 0 or comp.ci_high < 0
@@ -350,6 +358,8 @@ class BayesianOutputTests(unittest.TestCase):
             "samples": 20000,
         }
         comp = analyze(parse_payload(payload)).comparisons[0]
+        assert comp.ci_low is not None and comp.ci_high is not None
+        assert comp.relative_ci_low is not None and comp.relative_ci_high is not None
         self.assertLess(comp.ci_low, comp.absolute_lift)
         self.assertGreater(comp.ci_high, comp.absolute_lift)
         self.assertLess(comp.relative_ci_low, comp.relative_lift)
@@ -363,7 +373,7 @@ class BayesianOutputTests(unittest.TestCase):
             parse_payload({"method": "bayesian", "variants": [{"name": "a", "bogus": 1}]})
 
     def test_two_variant_probability_best_matches_pairwise_for_cr_and_arpu(self):
-        cr_payload = {
+        cr_payload: dict[str, Any] = {
             "experiment_name": "two_arm_cr",
             "method": "bayesian",
             "primary_metric": "conversion_rate",
@@ -374,7 +384,7 @@ class BayesianOutputTests(unittest.TestCase):
             "samples": 20000,
             "random_seed": 13,
         }
-        arpu_payload = {
+        arpu_payload: dict[str, Any] = {
             "experiment_name": "two_arm_arpu",
             "method": "bayesian",
             "primary_metric": "arpu",
@@ -404,7 +414,6 @@ class BayesianOutputTests(unittest.TestCase):
             with self.subTest(metric=payload["primary_metric"]):
                 result = analyze(parse_payload(payload))
                 comp = result.comparisons[0]
-                self.assertIsNotNone(result.bayesian_arms)
                 assert result.bayesian_arms is not None
                 self.assertEqual(
                     [arm.variant for arm in result.bayesian_arms],
@@ -413,6 +422,10 @@ class BayesianOutputTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     sum(arm.probability_best for arm in result.bayesian_arms), 1.0, places=12
                 )
+                assert comp.probability_best is not None
+                assert comp.probability_beats_control is not None
+                assert comp.multi_arm_expected_loss is not None
+                assert comp.expected_loss is not None
                 self.assertAlmostEqual(
                     comp.probability_best, comp.probability_beats_control, places=12
                 )
@@ -521,7 +534,9 @@ class BayesianOutputTests(unittest.TestCase):
         self.assertGreater(
             by_name["noisy_high"].absolute_lift, by_name["clean_winner"].absolute_lift
         )
-        self.assertLess(by_name["noisy_high"].probability_beats_control, 0.95)
+        noisy_prob = by_name["noisy_high"].probability_beats_control
+        assert noisy_prob is not None
+        self.assertLess(noisy_prob, 0.95)
         self.assertIsNotNone(result.recommendation)
         assert result.recommendation is not None
         self.assertEqual(result.recommendation.action, "ship_clean_winner")

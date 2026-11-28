@@ -86,7 +86,9 @@ class AdjustedSequentialPValue(unittest.TestCase):
                 "decision_policy": {"enabled": True},
             }
             res = analyze(parse_payload(payload))
+            assert res.recommendation is not None
             for comp in res.comparisons:
+                assert comp.p_value is not None and comp.e_value is not None
                 self.assertAlmostEqual(comp.p_value, min(1.0, 2.0 / comp.e_value))
                 self.assertEqual(comp.p_value <= 0.05, comp.significant, conv)
                 self.assertGreaterEqual(res.recommendation.decision_confidence, 0.0)
@@ -230,6 +232,7 @@ class PayloadAndCliCorrectnessTests(unittest.TestCase):
                     ],
                 }
                 result = analyze(parse_payload(payload))
+                assert result.recommendation is not None
                 self.assertEqual(result.recommendation.action, "ship_v1")
 
     def test_output_help_and_schema_epilog_are_populated(self):

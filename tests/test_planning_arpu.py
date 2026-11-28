@@ -5,6 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from statistics import NormalDist
+from typing import Any
 
 import numpy as np
 from click.testing import CliRunner
@@ -65,6 +66,7 @@ class ArpuPlanningTests(unittest.TestCase):
                     )
                 )
                 self.assertEqual(plan.method, "fixed_horizon")
+                assert plan.n_per_variant is not None and plan.estimated_days is not None
                 self.assertEqual(plan.n_per_variant, expected_textbook)
                 self.assertAlmostEqual(plan.n_per_variant, expected_statsmodels, delta=1)
                 self.assertAlmostEqual(
@@ -81,6 +83,7 @@ class ArpuPlanningTests(unittest.TestCase):
         fixed_sd = fixed_horizon_duration_arpu(mean, mde, traffic, baseline_sd=sd)
         fixed_cv = fixed_horizon_duration_arpu(mean, mde, traffic, baseline_cv=cv)
         self.assertEqual(fixed_sd.n_per_variant, fixed_cv.n_per_variant)
+        assert fixed_sd.estimated_days is not None and fixed_cv.estimated_days is not None
         self.assertAlmostEqual(fixed_sd.estimated_days, fixed_cv.estimated_days)
         self.assertEqual(fixed_cv.assumptions["baseline_cv"], cv)
         self.assertAlmostEqual(fixed_cv.assumptions["baseline_sd"], sd)
@@ -142,10 +145,11 @@ class ArpuPlanningTests(unittest.TestCase):
         wide = sequential_duration_arpu(10.0, 0.10, 20_000, baseline_sd=20.0, sequential_tau=100.0)
         self.assertAlmostEqual(default.assumptions["sequential_tau"], 1.0)
         self.assertEqual(default.n_per_variant, same.n_per_variant)
+        assert wide.n_per_variant is not None and default.n_per_variant is not None
         self.assertGreater(wide.n_per_variant, default.n_per_variant)
 
     def test_bayesian_arpu_determinism_assurance_and_speed(self):
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "baseline_mean": 10.0,
             "baseline_sd": 15.0,
             "relative_mde": 0.10,

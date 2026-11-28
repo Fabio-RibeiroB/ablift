@@ -417,8 +417,9 @@ class TestCupedMethodsAndDiagnostics:
             assert res.comparisons[0].degrees_of_freedom is not None
             assert "Welch t-statistic:" in report
         elif method == "sequential":
-            assert res.comparisons[0].e_value is not None
-            assert res.comparisons[0].e_value > res.comparisons[0].e_threshold
+            e_value, e_threshold = res.comparisons[0].e_value, res.comparisons[0].e_threshold
+            assert e_value is not None and e_threshold is not None
+            assert e_value > e_threshold
         else:
             assert res.analysis_settings.priors["family"] == "cuped_normal_inverse_gamma"
             assert res.bayesian_arms is not None

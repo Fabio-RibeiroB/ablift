@@ -79,9 +79,11 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
 [tool.ty.environment]
 # Check against the oldest supported Python so 3.12+-only APIs fail locally, not in CI.
 python-version = "3.11"
+# tests/test_docs.py imports scripts/render_demo.py by putting scripts/ on sys.path.
+extra-paths = ["scripts"]
 
 [tool.ty.src]
-include = ["ablift", "scripts"]
+include = ["ablift", "scripts", "tests"]
 
 [tool.ablift]
 method = "bayesian"

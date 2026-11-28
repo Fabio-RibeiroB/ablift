@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from statistics import NormalDist
+from typing import Any
 
 import numpy as np
 import pytest
@@ -32,7 +34,7 @@ from ablift.schemas import get_schema
 def _independent_fixed_two_proportion_n(
     p1: float,
     p2: float,
-    split: list[float],
+    split: Sequence[float],
     alpha: float = 0.05,
     power: float = 0.8,
 ) -> tuple[list[int], int]:
@@ -331,6 +333,7 @@ def test_no_split_output_is_unchanged() -> None:
     assert fixed_conv_eq.assumptions["expected_split"] == [0.5, 0.5]
     assert fixed_conv.n_per_variant == fixed_conv_eq.n_per_variant
     assert fixed_conv.n_by_variant == [fixed_conv.n_per_variant, fixed_conv.n_per_variant]
+    assert fixed_conv.n_per_variant is not None
     assert fixed_conv.n_total == fixed_conv.n_per_variant * 2
     assert fixed_conv.estimated_days == pytest.approx(fixed_conv_eq.estimated_days)
 
@@ -883,7 +886,9 @@ def test_round_trip_sweep_never_underpowers(seed: int) -> None:
 
 def test_bayesian_conversion_sizes_for_smallest_treatment_arm() -> None:
     """With three arms, the smaller treatment share must drive the duration."""
-    kwargs = dict(baseline_rate=0.05, relative_mde=0.2, daily_total_traffic=5_000, n_variants=3)
+    kwargs: dict[str, Any] = dict(
+        baseline_rate=0.05, relative_mde=0.2, daily_total_traffic=5_000, n_variants=3
+    )
     uneven = bayesian_duration_conversion(**kwargs, expected_split=[0.6, 0.3, 0.1], max_days=120)
     even = bayesian_duration_conversion(**kwargs, expected_split=[0.6, 0.2, 0.2], max_days=120)
     assert uneven.estimated_days is not None and even.estimated_days is not None
@@ -895,7 +900,7 @@ def test_bayesian_arpu_treatment_noise_uses_treatment_n() -> None:
 
     Holding the control share at 50% isolates the treatment arm's own sample size.
     """
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         baseline_mean=50.0,
         baseline_sd=100.0,
         relative_mde=0.1,

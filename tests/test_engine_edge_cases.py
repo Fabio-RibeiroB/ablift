@@ -2,6 +2,7 @@
 
 import math
 import unittest
+from typing import Any
 
 import numpy as np
 
@@ -172,7 +173,7 @@ class ValidateInputErrors(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing required field"):
             parse_payload({})
         with self.assertRaisesRegex(ValueError, "JSON object"):
-            parse_payload([])  # type: ignore[arg-type]
+            parse_payload([])  # ty: ignore[invalid-argument-type]
         with self.assertRaisesRegex(ValueError, "Invalid input structure"):
             parse_payload({"variants": [{"name": "a", "visitors": 1, "bogus": 2}]})
 
@@ -917,6 +918,7 @@ class RealisticScenarios(unittest.TestCase):
 class PlanningEdgeCases(unittest.TestCase):
     def test_tiny_mde_gives_huge_n(self):
         plan = fixed_horizon_duration_conversion(0.04, 0.001, 100_000)
+        assert plan.n_per_variant is not None and plan.estimated_days is not None
         self.assertGreater(plan.n_per_variant, 10_000_000)
         self.assertGreater(plan.estimated_days, 100)
 
@@ -926,15 +928,18 @@ class PlanningEdgeCases(unittest.TestCase):
         except ValueError as exc:
             self.assertIn("too small", str(exc))
         else:
+            assert plan.n_per_variant is not None
             self.assertGreater(plan.n_per_variant, 10**9)
 
     def test_negative_relative_mde_is_symmetric_ish(self):
         up = fixed_horizon_duration_conversion(0.05, 0.10, 10_000)
         down = fixed_horizon_duration_conversion(0.05, -0.10, 10_000)
+        assert up.n_per_variant is not None and down.n_per_variant is not None
         self.assertEqual(down.diagnostics["p_treatment"], 0.05 * 0.9)
         self.assertGreater(down.diagnostics["absolute_delta"], 0)
         self.assertAlmostEqual(up.n_per_variant, down.n_per_variant, delta=0.2 * up.n_per_variant)
         seq = sequential_duration_conversion(0.05, -0.10, 10_000)
+        assert seq.n_per_variant is not None
         self.assertGreater(seq.n_per_variant, 0)
 
     def test_extreme_negative_mde_clamped(self):
@@ -950,13 +955,14 @@ class PlanningEdgeCases(unittest.TestCase):
             bayesian_duration_conversion(0.04, 0.1, 1000, n_variants=1)
 
     def test_alpha_and_power_validation(self):
+        cases: tuple[tuple[dict[str, Any], str], ...] = (
+            ({"alpha": 0.0}, "alpha"),
+            ({"alpha": 1.0}, "alpha"),
+            ({"power": 0.0}, "power"),
+            ({"power": 1.0}, "power"),
+        )
         for fn in (fixed_horizon_duration_conversion, sequential_duration_conversion):
-            for kw, msg in (
-                ({"alpha": 0.0}, "alpha"),
-                ({"alpha": 1.0}, "alpha"),
-                ({"power": 0.0}, "power"),
-                ({"power": 1.0}, "power"),
-            ):
+            for kw, msg in cases:
                 with self.subTest(fn=fn.__name__, kw=kw):
                     with self.assertRaisesRegex(ValueError, msg):
                         fn(0.04, 0.1, 1000, **kw)
@@ -979,6 +985,7 @@ class PlanningEdgeCases(unittest.TestCase):
         self.assertEqual(tight.assumptions["sequential_tau"], 0.004)
         self.assertEqual(tight.n_per_variant, default.n_per_variant)
         self.assertNotEqual(wide.n_per_variant, default.n_per_variant)
+        assert wide.n_per_variant is not None and default.n_per_variant is not None
         self.assertGreater(wide.n_per_variant, default.n_per_variant)
 
     def test_sequential_negative_tau_rejected(self):
@@ -994,6 +1001,7 @@ class PlanningEdgeCases(unittest.TestCase):
         a = fixed_horizon_duration_conversion(0.04, 0.1, 10_000)
         b = fixed_horizon_duration_conversion(0.04, 0.1, 20_000)
         self.assertEqual(a.n_per_variant, b.n_per_variant)
+        assert a.estimated_days is not None and b.estimated_days is not None
         self.assertAlmostEqual(a.estimated_days, 2 * b.estimated_days)
 
     def test_bayesian_max_days_too_small_returns_none(self):
@@ -1008,7 +1016,7 @@ class PlanningEdgeCases(unittest.TestCase):
         plan = bayesian_duration_conversion(
             0.10, 0.5, 20_000, max_days=10, sims=40, posterior_draws=500, seed=1
         )
-        self.assertIsNotNone(plan.estimated_days)
+        assert plan.estimated_days is not None
         self.assertLessEqual(plan.estimated_days, 10)
         self.assertGreaterEqual(plan.diagnostics["assurance_at_selected_day"], 0.8)
 

@@ -377,6 +377,7 @@ class AggregatedInput(unittest.TestCase):
             rows, {"method": "sequential", "decision_policy": {"enabled": True}}
         )
         res = analyze(parse_payload(payload))
+        assert res.recommendation is not None
         self.assertEqual(res.recommendation.action, "ship_express_pay")
 
 
@@ -560,7 +561,9 @@ class DurationRequests(unittest.TestCase):
         self.assertEqual(out, {"alpha": 0.1})
 
     def test_none_header_from_extra_cells_is_ignored(self):
-        out = build_duration_request_from_rows([{None: ["stray"], "alpha": "0.1"}])
+        # csv.DictReader puts surplus cells under a None key, outside the declared str keys.
+        rows = [{None: ["stray"], "alpha": "0.1"}]
+        out = build_duration_request_from_rows(rows)  # ty: ignore[invalid-argument-type]
         self.assertEqual(out, {"alpha": 0.1})
 
     def test_non_numeric_value_is_value_error(self):

@@ -142,6 +142,7 @@ class RobustArpuStatsTests(unittest.TestCase):
         payload = build_payload_from_rows(rows, defaults={"method": "fixed"})
         res = analyze(parse_payload(payload))
         comp = res.comparisons[0]
+        assert comp.ci_low is not None and comp.ci_high is not None
         self.assertAlmostEqual(lo, comp.ci_low, delta=0.12)
         self.assertAlmostEqual(hi, comp.ci_high, delta=0.12)
 
