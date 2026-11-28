@@ -1,7 +1,9 @@
 """Edge-case tests for CSV/XLSX parsing and payload building in ablift.connectors."""
 
+import datetime
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -187,6 +189,130 @@ class ReadTableXlsx(TempDirCase):
         # openpyxl refuses macro-less files with a .xlsm suffix only when keep_vba is set;
         # reading values must work.
         self.assertEqual(read_table(str(renamed)), [{"a": 1}])
+
+
+class XlsxCellKinds(TempDirCase):
+    """Formulas, dates and merged headers as openpyxl hands them to the connector."""
+
+    def _with_cached_values(self, path: str, cached: dict[str, str]) -> str:
+        # openpyxl writes formulas with an empty cached value; Excel stores the last result.
+        # Patch the cached results in, as a workbook saved by Excel would carry them.
+        src = Path(path)
+        out = src.with_name("cached_" + src.name)
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out, "w") as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "xl/worksheets/sheet1.xml":
+                    xml = data.decode()
+                    for formula, value in cached.items():
+                        xml = xml.replace(
+                            f"<f>{formula}</f><v />", f"<f>{formula}</f><v>{value}</v>"
+                        )
+                    data = xml.encode()
+                zout.writestr(item, data)
+        return str(out)
+
+    def formula_sheet(self) -> str:
+        return self.write_xlsx(
+            {
+                "Sheet1": [
+                    ["variant", "visitors", "conversions"],
+                    ["c", 1000, "=B2*0.04"],
+                    ["v", 1000, "=40+5"],
+                ]
+            }
+        )
+
+    def test_formula_cells_read_their_cached_result(self):
+        path = self._with_cached_values(self.formula_sheet(), {"B2*0.04": "40", "40+5": "45"})
+        payload = build_payload_from_rows(read_table(path))
+        self.assertEqual(by_name(payload)["c"]["conversions"], 40)
+        self.assertEqual(by_name(payload)["v"]["conversions"], 45)
+
+    def test_formula_without_cached_result_is_a_clean_error(self):
+        # A script-written workbook never recalculated: the value is unknown, not zero.
+        rows = read_table(self.formula_sheet())
+        self.assertIsNone(rows[0]["conversions"])
+        with self.assertRaisesRegex(ValueError, "conversions"):
+            build_payload_from_rows(rows)
+
+    def test_date_in_count_column_is_rejected(self):
+        path = self.write_xlsx(
+            {
+                "Sheet": [
+                    ["variant", "visitors", "conversions"],
+                    ["c", datetime.datetime(2024, 1, 1), 40],
+                    ["v", 1000, 50],
+                ]
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "'visitors' must be numeric"):
+            build_payload_from_rows(read_table(path))
+
+    def test_date_variant_names_become_their_string_form(self):
+        path = self.write_xlsx(
+            {
+                "Sheet": [
+                    ["variant", "visitors", "conversions"],
+                    [datetime.date(2024, 1, 1), 1000, 40],
+                    [datetime.date(2024, 1, 2), 1000, 50],
+                ]
+            }
+        )
+        payload = build_payload_from_rows(read_table(path))
+        names = [v["name"] for v in payload["variants"]]
+        self.assertEqual(names, ["2024-01-01 00:00:00", "2024-01-02 00:00:00"])
+
+    def test_merged_header_keeps_first_column_and_drops_the_rest(self):
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.append(["variant", "traffic", None, "conversions"])
+        ws.merge_cells("B1:C1")
+        ws.append(["c", 1000, "note", 40])
+        ws.append(["v", 1000, "note", 50])
+        path = self.dir / "merged.xlsx"
+        wb.save(path)
+
+        rows = read_table(str(path))
+        self.assertEqual(rows[0], {"variant": "c", "traffic": 1000, "conversions": 40})
+        payload = build_payload_from_rows(rows)
+        self.assertEqual(by_name(payload)["v"]["visitors"], 1000)
+
+    def test_mixed_text_and_number_cells_in_one_column(self):
+        path = self.write_xlsx(
+            {
+                "Sheet": [
+                    ["variant", "visitors", "conversions"],
+                    ["c", "1000", 40],
+                    ["v", 1000.0, " 50 "],
+                ]
+            }
+        )
+        payload = build_payload_from_rows(read_table(path))
+        self.assertEqual(
+            [(v["visitors"], v["conversions"]) for v in payload["variants"]],
+            [(1000, 40), (1000, 50)],
+        )
+
+    def test_huge_counts_survive_parsing_and_analysis(self):
+        path = self.write_xlsx(
+            {
+                "Sheet": [
+                    ["variant", "visitors", "conversions"],
+                    ["c", 10**12, 4 * 10**10],
+                    ["v", 10**12, 4 * 10**10 + 10**7],
+                ]
+            }
+        )
+        payload = build_payload_from_rows(read_table(path))
+        self.assertEqual(by_name(payload)["c"]["visitors"], 10**12)
+        for method in ("fixed", "sequential", "bayesian"):
+            with self.subTest(method=method):
+                res = analyze(parse_payload({**payload, "method": method}))
+                comp = res.comparisons[0]
+                self.assertAlmostEqual(comp.absolute_lift, 1e-5, places=15)
+                self.assertTrue(res.srm.passed)
 
 
 class AggregatedInput(unittest.TestCase):
