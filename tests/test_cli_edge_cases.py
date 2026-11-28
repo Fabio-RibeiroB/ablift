@@ -90,6 +90,44 @@ class OutputFileTests(TmpDirCase):
         self.assertTrue(out.exists())
         self.assertTrue(report.read_text(encoding="utf-8").startswith("# A/B Analysis Report"))
 
+    def test_report_dash_prints_markdown_to_stdout_when_output_given(self):
+        src = self.write("in.csv", CSV_BASIC)
+        out = self.dir / "result.json"
+        report_file = self.dir / "expected.md"
+        with chdir(self.dir):
+            ref = self.run_cli(
+                [
+                    "analyze",
+                    "--input",
+                    src,
+                    "--output",
+                    out,
+                    "--report",
+                    report_file,
+                    "--samples",
+                    2000,
+                ]
+            )
+            self.assertEqual(ref.exit_code, 0, ref.output)
+            result = self.run_cli(
+                ["analyze", "--input", src, "--output", out, "--report", "-", "--samples", 2000]
+            )
+            dash_file = self.dir / "-"
+            dash_exists = dash_file.exists()
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertFalse(dash_exists, "must not create a literal '-' file")
+        self.assertEqual(result.output, report_file.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["experiment_name"], "in")
+
+    def test_report_dash_without_output_exits_2_and_creates_no_file(self):
+        src = self.write("in.csv", CSV_BASIC)
+        with chdir(self.dir):
+            result = self.run_cli(["analyze", "--input", src, "--report", "-", "--samples", 2000])
+            dash_exists = (self.dir / "-").exists()
+        self.assert_clean_error(result, code=2)
+        self.assertIn("--output", result.output)
+        self.assertFalse(dash_exists, "must not create a literal '-' file")
+
     def test_duration_output_creates_nested_dirs(self):
         out = self.dir / "x" / "y" / "plan.json"
         result = self.run_cli(

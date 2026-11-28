@@ -62,7 +62,9 @@ def _emit_analysis(result, output_path: str | None, report_path: str | None) -> 
         _write_text(output_path, result_json + "\n")
     else:
         click.echo(result_json)
-    if report_path:
+    if report_path == "-":
+        click.echo(build_markdown_report(result), nl=False)
+    elif report_path:
         _write_text(report_path, build_markdown_report(result))
 
 
@@ -645,8 +647,11 @@ def cli() -> None:
     "--report",
     "report_path",
     required=False,
-    type=click.Path(),
-    help="Optional path to markdown report output.",
+    type=click.Path(allow_dash=True),
+    help=(
+        "Optional path to markdown report output, or '-' to print to stdout "
+        "(requires --output FILE for the JSON)."
+    ),
 )
 def analyze(
     input_path: str,
@@ -671,6 +676,11 @@ def analyze(
     report_path: str | None,
 ) -> None:
     """Analyze JSON, CSV, XLSX, or stdin experiment input."""
+    if report_path == "-" and (not output_path or output_path == "-"):
+        raise click.UsageError(
+            "--report '-' writes Markdown to stdout, which would collide with JSON output. "
+            "Pass --output FILE to write the JSON to a file."
+        )
     _validate_sheet_option(input_path, input_format, sheet)
 
     if winsorize is not None and (not math.isfinite(winsorize) or not (0.5 < winsorize < 1.0)):

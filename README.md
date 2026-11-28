@@ -48,7 +48,7 @@ ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --d
 ablift power --method fixed --baseline-rate 0.08 --n-per-variant 10000
 ```
 
-Add `--report report.md` to any `analyze` run for a human-readable Markdown summary.
+Add `--report report.md` to any `analyze` run for a human-readable Markdown summary (or `--report - --output result.json` to print the Markdown report to stdout).
 
 ## What it supports
 
