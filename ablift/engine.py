@@ -1502,21 +1502,27 @@ def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, floa
     return p_value, z, unpooled_se
 
 
+_ZERO_VARIANCE_ULPS = 64
+
+
 def mean_and_var_from_aggregates(
     n: int, value_sum: float, value_sum_squares: float
 ) -> tuple[float, float]:
     """Mean and sample variance from ``n``, the sum and the sum of squares.
 
-    Summing ``n`` values carries a relative rounding error of up to about ``n * eps``, so a
-    centred sum of squares below ``n * eps * value_sum_squares`` cannot be told apart from 0 and
-    is reported as zero variance. Without this, an arm where every user spent the same amount
-    (1000 x 0.70) gets a round-off variance of about 1e-13 and a Welch t of about 1e9.
+    For an arm where every user spent the same amount, the centred sum of squares is pure
+    rounding error: a few ulps of ``value_sum_squares`` when the aggregates come from pairwise
+    summation (``np.sum``, warehouses). Below ``_ZERO_VARIANCE_ULPS * eps * value_sum_squares``
+    it is reported as zero variance, so 1000 x 0.70 is exact rather than a round-off variance of
+    about 1e-13 and a Welch t of about 1e9. The bound must stay this tight: one scaled by ``n``
+    would erase real variance at A/B scale (1e6 users paying 9.99, ~100 paying 10.00).
+    Rounding that slips past it still gives a huge t, and so p of about 0 or 1, not a crash.
     """
     mean = value_sum / max(n, 1)
     if n <= 1:
         return mean, 0.0
     centered = value_sum_squares - (value_sum * value_sum) / n
-    if centered <= n * _EPS * abs(value_sum_squares):
+    if centered <= _ZERO_VARIANCE_ULPS * _EPS * abs(value_sum_squares):
         return mean, 0.0
     return mean, centered / (n - 1)
 
@@ -1607,7 +1613,7 @@ _STUDENT_T_LARGE_DF = 1e5
 def student_t_two_sided_p(t_stat: float, df: float) -> float:
     """Two-sided p-value ``P(|T| >= |t_stat|)`` for Student's t with ``df`` degrees of freedom.
 
-    Finite with about 1e-12 relative accuracy for any ``df > 0`` (including ``df < 1`` and
+    Finite with a relative accuracy of a few 1e-12 for any ``df > 0`` (including ``df < 1`` and
     ``df = inf``) and any ``t_stat``: it tends to 1 as ``t_stat -> 0`` and to 0 (underflowing
     to 0.0 below the smallest double) as ``|t_stat| -> inf``.
     """

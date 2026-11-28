@@ -59,7 +59,6 @@ def test_student_t_two_sided_p_matches_scipy(df: float, t: float) -> None:
     expected = 2.0 * stats.t.sf(t, df)
     assert student_t_two_sided_p(t, df) == pytest.approx(expected, rel=1e-10)
     assert student_t_two_sided_p(-t, df) == student_t_two_sided_p(t, df)
-    assert student_t_two_sided_p(-t, df) == student_t_two_sided_p(t, df)
 
 
 # Closed forms where scipy itself under- or overflows: Cauchy, df = 2, and the normal limit.

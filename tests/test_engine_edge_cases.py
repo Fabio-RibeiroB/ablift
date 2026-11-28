@@ -294,7 +294,14 @@ class DegenerateData(unittest.TestCase):
     def test_constant_spend_at_the_same_price_is_not_a_difference(self):
         # 999 x 0.70 and 1000 x 0.70 have means one ulp apart. With zero variance that used to
         # count as an exact, significant difference (p = 0) in the fixed-horizon test.
-        for price, n1, n2 in ((0.7, 999, 1000), (24.99, 2, 4097), (0.1, 2, 3), (1e8, 7, 100_001)):
+        cases = (
+            (0.7, 999, 1000),
+            (24.99, 2, 4097),
+            (0.1, 2, 3),
+            (1e8, 7, 100_001),
+            (1e8 + 0.37, 2, 4097),
+        )
+        for price, n1, n2 in cases:
             c_sum, t_sum = float(np.full(n1, price).sum()), float(np.full(n2, price).sum())
             c_sq, t_sq = (
                 float((np.full(n1, price) ** 2).sum()),
@@ -316,6 +323,26 @@ class DegenerateData(unittest.TestCase):
                     assert c.ci_low is not None and c.ci_high is not None
                     self.assertLessEqual(c.ci_low, 0.0)
                     self.assertGreaterEqual(c.ci_high, 0.0)
+
+    def test_tiny_real_variance_at_ab_scale_is_not_collapsed_to_zero(self):
+        # 1e6 users per arm paying 9.99, with ~100 paying 10.00: a real variance of about 1e-8
+        # (CV ~1e-5). Treating it as rounding error made p = 0 and "significant", while Welch's
+        # test on the raw values says p ~ 0.49.
+        n = 1_000_000
+        control = np.full(n, 9.99)
+        control[:100] = 10.00
+        treatment = np.full(n, 9.99)
+        treatment[:110] = 10.00
+        arms = [
+            var("control", n, n, True, rev=float(control.sum()), sq=float((control**2).sum())),
+            var("v1", n, n, rev=float(treatment.sum()), sq=float((treatment**2).sum())),
+        ]
+        expected = ttest_ind(treatment, control, equal_var=False).pvalue
+        fixed = run(arms, primary_metric="arpu", method="fixed").comparisons[0]
+        self.assertAlmostEqual(fixed.p_value, expected, delta=1e-6)
+        self.assertFalse(fixed.significant)
+        sequential = run(arms, primary_metric="arpu", method="sequential").comparisons[0]
+        self.assertFalse(sequential.significant)
 
     def test_constant_spend_at_different_prices_is_certain_in_every_method(self):
         n = 1000
