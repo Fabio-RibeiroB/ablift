@@ -268,15 +268,15 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 
 ## Stdin input
 
-`ablift analyze` accepts a positional `INPUT` path (or `--input` as an alias, not both), or reads piped stdin implicitly when neither is passed and stdin is not a TTY. Both `ablift analyze` and `ablift duration` also accept `--input -` explicitly:
+`ablift analyze` takes a positional `INPUT` path (or `--input` as an alias, not both). Pass `-` to read stdin; `ablift duration` and `ablift srm` use `--input -`. Stdin is never read unless you ask for it with `-`, so a caller whose stdin is an open pipe (common for agents and CI jobs) gets an immediate usage error instead of a hang:
 
 ```bash
 # Analyze a file using the positional INPUT argument
 ablift analyze examples/checkout_test.csv
 
-# Analyze piped JSON or CSV without --input or --input-format (auto-detected)
-ablift example-input | ablift analyze
-cat examples/conversion_multivariant.csv | ablift analyze
+# Analyze piped JSON or CSV with '-' (format auto-detected)
+ablift example-input | ablift analyze -
+cat examples/conversion_multivariant.csv | ablift analyze -
 
 # Explicit --input - and --input-format still work
 cat examples/conversion_multivariant.csv | ablift analyze --input - --input-format csv
@@ -287,8 +287,9 @@ cat examples/duration_inputs.csv | ablift duration --input - --input-format csv
 ```
 
 Notes:
-- When reading stdin in `analyze` or `duration`, omitting `--input-format` auto-detects JSON when the trimmed input starts with `{`, and treats other input as CSV. For piped CSV in `analyze`, `experiment_name` defaults to `"stdin"` unless `--experiment-name` is passed.
-- Running `ablift analyze` with no `INPUT` / `--input` on a TTY (or with no piped data) exits with code 2. Passing both a positional `INPUT` and `--input` also exits with code 2.
+- When reading stdin in `analyze` or `duration`, omitting `--input-format` auto-detects JSON when the trimmed input starts with `{` or `[`, and treats other input as CSV. For piped CSV in `analyze`, `experiment_name` defaults to `"stdin"` unless `--experiment-name` is passed.
+- Running `ablift analyze` with no `INPUT` / `--input` exits with code 2, even when data is piped in (pass `-` to read it). Passing both a positional `INPUT` and `--input` also exits with code 2.
+- With `-`, empty or whitespace-only stdin is an input error (exit code 1, `Stdin input is empty.`).
 - `--input-format {json,csv}` can also be used with file paths when the extension does not indicate the format.
 - `--sheet` is only valid for `.xlsx`/`.xlsm` files and is rejected with exit code 2 on stdin.
 

@@ -37,11 +37,11 @@ uv tool install --prerelease=allow ablift   # or: pip install --pre ablift
 <!-- docs-test: run -->
 ```bash
 # Analyze a starter JSON experiment (Bayesian by default)
-ablift example-input | ablift analyze
+ablift example-input | ablift analyze -
 
 # Pipe in a CSV and run a sequential test you can re-check every day
 printf 'variant,visitors,conversions\ncontrol,30000,1200\nnew_checkout,30000,1410\n' \
-  | ablift analyze --method sequential
+  | ablift analyze - --method sequential
 
 # Plan how long a sequential test needs to run (duration and power need --method)
 ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000

@@ -68,7 +68,7 @@ class SrmCommandTests(unittest.TestCase):
                 split = [] if weights is None else ["--expected-split", _fmt(weights)]
                 analyzed = self.runner.invoke(
                     cli,
-                    ["analyze", "--method", "fixed", "--no-config", *split],
+                    ["analyze", "-", "--method", "fixed", "--no-config", *split],
                     input=f"variant,visitors,conversions\n{rows}\n",
                 )
                 self.assertEqual(analyzed.exit_code, 0, analyzed.output)
@@ -111,6 +111,14 @@ class SrmCommandTests(unittest.TestCase):
             self.assertEqual(written.stdout, "")
             self.assertEqual(json.loads(out.read_text(encoding="utf-8")), from_file)
         self.assertEqual(from_file, flags)
+
+    def test_expected_split_flag_overrides_the_input_files_split(self):
+        payload = '{"visitors": [90000, 10000], "expected_split": [50, 50]}'
+        overridden = self.srm_json("--input", "-", "--expected-split", "90,10", input=payload)
+        by_flags = self.srm_json("--visitors", "90000,10000", "--expected-split", "90,10")
+        self.assertEqual(overridden, by_flags)
+        self.assertTrue(overridden["passed"])
+        self.assertFalse(self.srm_json("--input", "-", input=payload)["passed"])
 
     def test_bad_flag_values_exit_2(self):
         cases = {

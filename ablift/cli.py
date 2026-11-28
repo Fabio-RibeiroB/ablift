@@ -47,9 +47,8 @@ Examples:
   ablift analyze experiment.xlsx --sheet Results
   ablift analyze experiment.csv --recommend --prob-threshold 0.9 --max-expected-loss 0.005
   ablift analyze experiment.json --report report.md
-  ablift example-input | ablift analyze
-  cat experiment.csv | ablift analyze
-  ablift example-input | ablift analyze --input -
+  ablift example-input | ablift analyze -
+  cat experiment.csv | ablift analyze -
 """
 
 
@@ -310,27 +309,26 @@ def _drop_unused_method_settings(
     return {k: v for k, v in settings.items() if k not in unused}
 
 
-def _resolve_analyze_input(
-    input_arg: str | None,
-    input_opt: str | None,
-) -> tuple[str, str | None]:
-    """Return ``(input_path, preloaded_stdin)`` for ``ablift analyze``."""
+def _resolve_analyze_input(input_arg: str | None, input_opt: str | None) -> str:
+    """Return the input path for ``ablift analyze``; ``'-'`` means stdin.
+
+    Stdin is read only when asked for with ``-``. Reading it implicitly would hang
+    callers such as agents and CI jobs whose stdin is an open pipe that never closes.
+    """
     if input_arg is not None and input_opt is not None:
         raise click.UsageError("Specify input as a positional INPUT or --input, not both.")
-    explicit = input_arg if input_arg is not None else input_opt
-    if explicit is not None:
-        return explicit, None
-    stdin = click.get_text_stream("stdin")
-    if stdin.isatty():
+    path = input_arg if input_arg is not None else input_opt
+    if path is None:
         raise click.UsageError(
-            "Missing input. Pass an INPUT path, --input FILE, or pipe data to stdin."
+            "Missing input. Pass an INPUT path or --input FILE, "
+            "or '-' to read stdin (e.g. cat data.csv | ablift analyze -)."
         )
-    raw = stdin.read().lstrip("\ufeff")
-    if not raw.strip():
-        raise click.UsageError(
-            "Missing input. Pass an INPUT path, --input FILE, or pipe data to stdin."
-        )
-    return "-", raw
+    return path
+
+
+def _stdin_format(raw: str, input_format: str | None) -> str:
+    """``--input-format`` if given, else JSON when stdin starts with ``{`` or ``[``."""
+    return input_format or ("json" if raw.lstrip().startswith(("{", "[")) else "csv")
 
 
 def _load_analysis_payload(
@@ -340,7 +338,6 @@ def _load_analysis_payload(
     sheet: str | None,
     defaults: dict[str, Any],
     config_payload: dict[str, Any],
-    stdin_raw: str | None = None,
 ) -> dict[str, Any]:
     bootstrap = defaults.get("bootstrap_samples") is not None
 
@@ -364,9 +361,8 @@ def _load_analysis_payload(
         defaults,
     )
     if input_path == "-":
-        raw = stdin_raw if stdin_raw is not None else _read_stdin()
-        fmt = input_format or ("json" if raw.lstrip().startswith("{") else "csv")
-        if fmt == "json":
+        raw = _read_stdin()
+        if _stdin_format(raw, input_format) == "json":
             return load_json(raw)
         rows = read_csv_text(raw)
         payload = build_payload_from_rows(rows, defaults=merged_defaults)
@@ -399,8 +395,7 @@ def _load_duration_request(
 ) -> dict[str, Any]:
     if input_path == "-":
         raw = _read_stdin()
-        fmt = input_format or ("json" if raw.lstrip().startswith("{") else "csv")
-        if fmt == "json":
+        if _stdin_format(raw, input_format) == "json":
             return build_duration_request_from_dict(json.loads(raw))
         return build_duration_request_from_rows(read_csv_text(raw))
 
@@ -791,7 +786,7 @@ def analyze(
             "--report '-' writes Markdown to stdout, which would collide with JSON output. "
             "Pass --output FILE to write the JSON to a file."
         )
-    input_path, stdin_raw = _resolve_analyze_input(input_arg, input_opt)
+    input_path = _resolve_analyze_input(input_arg, input_opt)
     _validate_sheet_option(input_path, input_format, sheet)
 
     if winsorize is not None and (not math.isfinite(winsorize) or not (0.5 < winsorize < 1.0)):
@@ -838,7 +833,6 @@ def analyze(
             sheet=sheet,
             defaults=defaults,
             config_payload=config_payload,
-            stdin_raw=stdin_raw,
         )
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
