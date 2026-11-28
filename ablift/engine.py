@@ -1570,29 +1570,87 @@ def _betacf(x: float, a: float, b: float) -> float:
     return h
 
 
+def _softplus(r: float) -> float:
+    """``log(1 + exp(r))`` without overflow for large ``r`` or underflow for very negative ``r``."""
+    if r > 0.0:
+        return r + math.log1p(math.exp(-r))
+    return math.log1p(math.exp(r))
+
+
+def _log_gamma_ratio_half(a: float) -> float:
+    """``log(Gamma(a + 1/2) / Gamma(a))``, accurate to about 1e-15 for every ``a > 0``.
+
+    Subtracting two ``lgamma`` values loses ``eps * lgamma(a)`` absolute accuracy, about 1e-8
+    at ``a = 5e6``, so large ``a`` uses the difference of the two Stirling series instead.
+    """
+    if a < 100.0:
+        return math.lgamma(a + 0.5) - math.lgamma(a)
+
+    def stirling_tail(z: float) -> float:
+        z2 = z * z
+        return (1.0 / 12.0 - (1.0 / 360.0 - 1.0 / (1260.0 * z2)) / z2) / z
+
+    return (
+        a * math.log1p(0.5 / a)
+        - 0.5
+        + 0.5 * math.log(a)
+        + stirling_tail(a + 0.5)
+        - stirling_tail(a)
+    )
+
+
+# Above this many degrees of freedom the continued fraction loses accuracy (about 3e-11 relative
+# at df = 1e6 and worse beyond), while Hill's expansion is accurate to about 1e-13.
+_STUDENT_T_LARGE_DF = 1e5
+
+
 def student_t_two_sided_p(t_stat: float, df: float) -> float:
-    """Two-sided p-value for Student's t distribution with ``df`` degrees of freedom."""
+    """Two-sided p-value ``P(|T| >= |t_stat|)`` for Student's t with ``df`` degrees of freedom.
+
+    Finite with about 1e-12 relative accuracy for any ``df > 0`` (including ``df < 1`` and
+    ``df = inf``) and any ``t_stat``: it tends to 1 as ``t_stat -> 0`` and to 0 (underflowing
+    to 0.0 below the smallest double) as ``|t_stat| -> inf``.
+    """
     if df <= 0:
         return 1.0
     if not math.isfinite(t_stat):
         return 0.0
-    if df > 1e7:
-        return 2.0 * (1.0 - NormalDist().cdf(abs(t_stat)))
-    t2 = t_stat * t_stat
-    if t2 == 0.0:
+    t = abs(t_stat)
+    if t == 0.0:
         return 1.0
-    x = df / (df + t2)
-    y = t2 / (df + t2)
+    if math.isinf(df):
+        return math.erfc(t / math.sqrt(2.0))
+    # Squaring t overflows above 1e154 and underflows below 1e-154, so work with
+    # r = log(t^2 / df) instead.
+    r = 2.0 * math.log(t) - math.log(df)
+    if df >= _STUDENT_T_LARGE_DF:
+        # Hill (1970), CACM Algorithm 395: a normal deviate z with P(|T| >= t) = P(|Z| >= z).
+        a = df - 0.5
+        b = 48.0 * a * a
+        y = a * _softplus(r)  # a * log(1 + t^2 / df)
+        if y > 1e4:
+            # z > 100, far past where erfc underflows to 0.0 (z > 38.5).
+            return 0.0
+        z = (
+            ((((-0.4 * y - 3.3) * y - 24.0) * y - 85.5) / (0.8 * y * y + 100.0 + b) + y + 3.0) / b
+            + 1.0
+        ) * math.sqrt(y)
+        return math.erfc(z / math.sqrt(2.0))
+
+    # p = I_x(df/2, 1/2) with x = df / (df + t^2) and y = 1 - x. Forming x and y directly
+    # rounds y to 1 for huge t and x to 1 for tiny t, so take their logs from r.
+    log_x = -_softplus(r)
+    log_y = -_softplus(-r)
+    x = math.exp(log_x)
+    y = math.exp(log_y)
     a = df / 2.0
     b = 0.5
-    log_bt = (
-        math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log1p(-y) + b * math.log(y)
-    )
-    bt = math.exp(log_bt)
+    log_beta = 0.5 * math.log(math.pi) - _log_gamma_ratio_half(a)
+    front = math.exp(a * log_x + b * log_y - log_beta)
     if x < (a + 1.0) / (a + b + 2.0):
-        p = bt * _betacf(x, a, b) / a
+        p = front * _betacf(x, a, b) / a
     else:
-        p = 1.0 - bt * _betacf(y, b, a) / b
+        p = 1.0 - front * _betacf(y, b, a) / b
     return min(1.0, max(0.0, p))
 
 

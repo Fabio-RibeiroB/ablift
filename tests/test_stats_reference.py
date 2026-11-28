@@ -6,6 +6,7 @@ from an ablift helper, so a wrong formula in the code under test cannot also fix
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -37,14 +38,51 @@ def test_chi2_survival_at_zero_is_one() -> None:
     assert chi2_survival(0.0, 3) == 1.0
 
 
-# df spans the Cauchy (1) and closed-form (2) special cases, fractional Welch df, and the
-# normal limit above 1e7.
-@pytest.mark.parametrize("df", [0.7, 1.0, 1.5, 2.0, 3.0, 7.3, 30.0, 1e3, 1e6, 2e7])
-@pytest.mark.parametrize("t", [-12.0, -2.1, -0.3, 0.05, 1.0, 1.96, 4.5, 40.0])
+# df spans df < 1, the Cauchy (1) and closed-form (2) cases, fractional Welch df, both sides of
+# the switch to Hill's large-df expansion at 1e5, and df far beyond any real experiment.
+T_DFS = [0.05, 0.3, 0.7, 0.999, 1.0, 1.5, 2.0, 3.0, 7.3, 30.0, 199.0, 201.0, 1e3, 99_999.0, 1e5]
+T_DFS += [4e5, 1e6, 2e7, 1e9, 1e12, 1e15]
+T_VALUES = [1e-6, 0.05, 0.3, 1.0, 1.3, 1.96, 2.1, 4.5, 12.0, 37.0, 1e3, 1e6, 1e9]
+
+
+# scipy underflows to 0 below 1e-300 (even where the true value is ~0.01 at df = 0.05) and
+# rounds p-values within 1e-9 of 1 (2.4e-9 off at df = 1, t = 1e-8); the closed-form test
+# below covers those points.
+T_GRID = [
+    (df, t) for df in T_DFS for t in T_VALUES if 1e-300 < 2.0 * stats.t.sf(t, df) < 1.0 - 1e-9
+]
+
+
+@pytest.mark.parametrize(("df", "t"), T_GRID)
 def test_student_t_two_sided_p_matches_scipy(df: float, t: float) -> None:
-    # Above 1e7 df the code uses the normal tail on purpose (t and normal differ by O(1/df)).
-    expected = 2.0 * (stats.norm.sf(abs(t)) if df > 1e7 else stats.t.sf(abs(t), df))
-    assert student_t_two_sided_p(t, df) == pytest.approx(expected, rel=1e-8, abs=1e-14)
+    expected = 2.0 * stats.t.sf(t, df)
+    assert student_t_two_sided_p(t, df) == pytest.approx(expected, rel=1e-10)
+    assert student_t_two_sided_p(-t, df) == student_t_two_sided_p(t, df)
+    assert student_t_two_sided_p(-t, df) == student_t_two_sided_p(t, df)
+
+
+# Closed forms where scipy itself under- or overflows: Cauchy, df = 2, and the normal limit.
+@pytest.mark.parametrize("t", [1e-300, 1e-160, 1e-8, 0.5, 3.0, 1e9, 1e150, 1e300])
+def test_student_t_two_sided_p_matches_closed_forms_at_extreme_t(t: float) -> None:
+    cauchy = 2.0 / math.pi * math.atan(1.0 / t)
+    assert student_t_two_sided_p(t, 1.0) == pytest.approx(cauchy, rel=1e-12)
+    # df = 2: p = 1 - t / sqrt(2 + t^2) = 2 / (s * (s + t)) with s = sqrt(2 + t^2).
+    s = t * math.sqrt(1.0 + 2.0 / (t * t)) if t > 1.0 else math.sqrt(2.0 + t * t)
+    df2 = 2.0 / (s * (s + t)) if t < 1e154 else 0.0  # true value < 1e-308
+    assert student_t_two_sided_p(t, 2.0) == pytest.approx(df2, rel=1e-12, abs=1e-300)
+    assert student_t_two_sided_p(t, math.inf) == pytest.approx(
+        math.erfc(t / math.sqrt(2.0)), rel=1e-15
+    )
+
+
+@pytest.mark.parametrize("df", T_DFS)
+def test_student_t_two_sided_p_is_monotone_from_one_to_zero(df: float) -> None:
+    ts = [0.0, 1e-300, 1e-160, 1e-20, *T_VALUES, 1e100, 1e200, 1e300, math.inf]
+    ps = [student_t_two_sided_p(t, df) for t in ts]
+    assert all(math.isfinite(p) and 0.0 <= p <= 1.0 for p in ps)
+    assert ps[0] == ps[1] == 1.0
+    assert ps[-1] == 0.0
+    assert all(later <= earlier for earlier, later in itertools.pairwise(ps))
 
 
 def test_student_t_two_sided_p_degenerate_inputs() -> None:
@@ -251,22 +289,12 @@ def test_arpu_posterior_probability_matches_student_t_marginals() -> None:
     assert comp.probability_beats_control == pytest.approx(p_win, abs=0.006)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="bug: student_t_two_sided_p computes log1p(-1) once t**2 / (df + t**2) rounds to 1",
-)
 @pytest.mark.parametrize(("t", "df"), [(1e9, 1.0), (1e9, 30.0), (-3e9, 5.0)])
 def test_student_t_two_sided_p_handles_huge_t(t: float, df: float) -> None:
     expected = 2.0 * stats.t.sf(abs(t), df)
-    assert student_t_two_sided_p(t, df) == pytest.approx(expected, rel=1e-6, abs=1e-300)
+    assert student_t_two_sided_p(t, df) == pytest.approx(expected, rel=1e-10)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="bug: student_t_two_sided_p computes log(0) once t**2 / (df + t**2) underflows to 0",
-)
 def test_student_t_two_sided_p_handles_vanishing_t() -> None:
     # t**2 = 1e-320 is a nonzero subnormal, but dividing by df = 1e5 underflows to 0.0.
     assert student_t_two_sided_p(1e-160, 1e5) == 1.0
