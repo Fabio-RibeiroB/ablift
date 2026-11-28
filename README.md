@@ -9,9 +9,11 @@
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 
-**Statistical analysis and planning for A/B/n experiments from the command line, with structured JSON output for agents and pipelines.**
+**The A/B testing maths toolkit for agents and pipelines: analysis, power, sample size and data-quality checks in one CLI, with JSON in and JSON out.**
 
-![ablift running a sequential analysis on a three-variant checkout test](https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/docs/demo.svg)
+ablift computes the numbers (lifts, intervals, posterior probabilities, e-values, p-values, power) so your agent can make decisions against its own requirements. It never forces a verdict; a rule-based recommendation is opt-in.
+
+![ablift computing lifts, intervals and win probabilities for a three-variant test, then the smallest lift a planned test can detect](https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/docs/demo.svg)
 
 > **Alpha.** The statistics are tested against reference implementations, but the CLI and output format may still change before 1.0.
 
