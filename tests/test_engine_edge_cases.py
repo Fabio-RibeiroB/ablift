@@ -6,7 +6,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-from scipy.stats import chisquare
+from scipy.stats import chisquare, fisher_exact, ttest_ind
+from statsmodels.stats.proportion import confint_proportions_2indep, proportions_ztest
 
 from ablift.engine import (
     always_valid_ci_margin,
@@ -348,6 +349,92 @@ class DegenerateData(unittest.TestCase):
             method="sequential",
         )
         all_finite(self, res.comparisons[0])
+
+
+class ExtremeDesigns(unittest.TestCase):
+    """Many arms, lopsided arms, extreme mixing parameters and single outliers."""
+
+    def test_eleven_treatments_use_bonferroni_alpha_over_eleven(self):
+        conversions = [400, 400, 410, 420, 430, 440, 450, 460, 470, 480, 500, 520]
+        variants = [
+            var("control" if i == 0 else f"v{i}", 10_000, x, i == 0)
+            for i, x in enumerate(conversions)
+        ]
+        m = len(conversions) - 1
+        fixed = run(variants, method="fixed", decision_policy={"enabled": False})
+        self.assertAlmostEqual(
+            fixed.analysis_settings.multiple_comparisons["alpha_per_comparison"], 0.05 / m
+        )
+        for comp, x in zip(fixed.comparisons, conversions[1:], strict=True):
+            _, ref_p = proportions_ztest([x, 400], [10_000, 10_000])
+            ref_lo, ref_hi = confint_proportions_2indep(
+                x, 10_000, 400, 10_000, method="newcombe", compare="diff", alpha=0.05 / m
+            )
+            assert comp.raw_p_value is not None and comp.p_value is not None
+            self.assertAlmostEqual(comp.raw_p_value, float(ref_p), places=10)
+            self.assertAlmostEqual(comp.p_value, min(1.0, float(ref_p) * m), places=10)
+            self.assertEqual(comp.significant, float(ref_p) * m <= 0.05)
+            assert comp.ci_low is not None and comp.ci_high is not None
+            self.assertAlmostEqual(comp.ci_low, float(ref_lo), places=10)
+            self.assertAlmostEqual(comp.ci_high, float(ref_hi), places=10)
+        # 520 vs 400 of 10k: raw p ~= 1e-4 rejects at 0.05/11; 460 vs 400 (raw p ~= 0.04) does not.
+        by = {c.treatment: c.significant for c in fixed.comparisons}
+        self.assertEqual((by["v11"], by["v7"]), (True, False))
+
+        sequential = run(variants, method="sequential", decision_policy={"enabled": False})
+        for comp in sequential.comparisons:
+            assert comp.e_threshold is not None
+            self.assertAlmostEqual(comp.e_threshold, m / 0.05)
+
+    def test_tiny_arm_next_to_huge_arm_uses_fisher_exact(self):
+        res = run(
+            [var("control", 10**7, 4 * 10**5, True), var("v1", 50, 6)],
+            method="fixed",
+            expected_split=[10**7, 50],
+        )
+        comp = res.comparisons[0]
+        expected = fisher_exact([[6, 44], [4 * 10**5, 10**7 - 4 * 10**5]]).pvalue
+        assert comp.raw_p_value is not None
+        self.assertAlmostEqual(comp.raw_p_value, float(expected), places=10)
+        self.assertIsNone(comp.test_statistic)
+        self.assertIn("sparse_conversions", res.risk_flags)
+        self.assertTrue(res.srm.passed)
+
+    def test_extreme_sequential_tau(self):
+        variants = two_arm(4000, 4600)
+        default = run(variants, method="sequential").comparisons[0]
+        self.assertTrue(default.significant)
+        # tau -> 0 puts all prior mass on "no effect": the e-value tends to 1 and never rejects.
+        tiny = run(variants, method="sequential", sequential_tau=1e-9).comparisons[0]
+        assert tiny.e_value is not None
+        self.assertAlmostEqual(tiny.e_value, 1.0, places=6)
+        self.assertFalse(tiny.significant)
+        # A huge tau spreads the prior so thin that a 15% lift is no longer conclusive.
+        huge = run(variants, method="sequential", sequential_tau=1e6).comparisons[0]
+        self.assertFalse(huge.significant)
+        for comp in (tiny, huge):
+            all_finite(self, comp)
+            assert comp.ci_low is not None and comp.ci_high is not None
+            self.assertLess(comp.ci_low, comp.absolute_lift)
+            self.assertGreater(comp.ci_high, comp.absolute_lift)
+
+    def test_single_whale_does_not_make_arpu_significant(self):
+        rng = np.random.default_rng(8)
+        n = 10_000
+        control = rng.exponential(10.0, n)
+        treatment = rng.exponential(10.0, n)
+        treatment[0] = 1e6  # one customer spends 100x the whole arm's typical total
+        variants = [
+            var("control", n, n, True, float(control.sum()), float((control**2).sum())),
+            var("v1", n, n, rev=float(treatment.sum()), sq=float((treatment**2).sum())),
+        ]
+        fixed = run(variants, primary_metric="arpu", method="fixed").comparisons[0]
+        ref = ttest_ind(treatment, control, equal_var=False)
+        assert fixed.raw_p_value is not None
+        self.assertAlmostEqual(fixed.raw_p_value, float(ref.pvalue), places=8)
+        self.assertFalse(fixed.significant)
+        sequential = run(variants, primary_metric="arpu", method="sequential").comparisons[0]
+        self.assertFalse(sequential.significant)
 
 
 class SrmBehaviour(unittest.TestCase):
