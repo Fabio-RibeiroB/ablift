@@ -58,8 +58,15 @@ def _write_text(path: str, content: str) -> None:
         click.echo(content, nl=False)
         return
     out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(content, encoding="utf-8")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(content, encoding="utf-8")
+    except FileExistsError as exc:
+        # mkdir(exist_ok=True) raises this only when a parent on the path is a file.
+        reason = f"{exc.filename} is not a directory"
+        raise click.ClickException(f"Could not write {path}: {reason}") from exc
+    except OSError as exc:
+        raise click.ClickException(f"Could not write {path}: {exc.strerror or exc}") from exc
 
 
 def _emit_analysis(result, output_path: str | None, report_path: str | None) -> None:

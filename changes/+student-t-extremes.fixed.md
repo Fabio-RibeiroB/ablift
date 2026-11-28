@@ -1,0 +1,1 @@
+The Student t p-value behind fixed-horizon ARPU no longer raises `math domain error` for huge (about 1e9) or vanishing (about 1e-160) t statistics, and stays accurate to within a few 1e-12 for any degrees of freedom, where it previously lost precision far in the tail and returned 0 above 1e7 degrees of freedom.

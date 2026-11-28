@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from statistics import NormalDist
 from typing import Any
 
@@ -33,6 +34,8 @@ from .stats import (
 )
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio"}
+
+_EPS = sys.float_info.epsilon
 
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
 # per array; the default of 50,000 samples is far below this.
@@ -1399,7 +1402,11 @@ def analyze_sequential_arpu(
         if control.visitors < 2 or treatment.visitors < 2:
             se = 0.0
         else:
-            se = math.sqrt(max((c_var / control.visitors) + (t_var / treatment.visitors), 1e-18))
+            # With zero variance in both arms the floor makes any difference beyond rounding
+            # error decisive, and a rounding-sized difference no evidence at all.
+            rounding = _mean_rounding_error(control.visitors, c_mean, treatment.visitors, t_mean)
+            v = (c_var / control.visitors) + (t_var / treatment.visitors)
+            se = math.sqrt(max(v, 1e-18, rounding * rounding))
         out.append(
             _sequential_comparison(
                 inp=inp,
@@ -1495,15 +1502,38 @@ def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, floa
     return p_value, z, unpooled_se
 
 
+_ZERO_VARIANCE_ULPS = 64
+
+
 def mean_and_var_from_aggregates(
     n: int, value_sum: float, value_sum_squares: float
 ) -> tuple[float, float]:
+    """Mean and sample variance from ``n``, the sum and the sum of squares.
+
+    For an arm where every user spent the same amount, the centred sum of squares is pure
+    rounding error: a few ulps of ``value_sum_squares`` when the aggregates come from pairwise
+    summation (``np.sum``, warehouses). Below ``_ZERO_VARIANCE_ULPS * eps * value_sum_squares``
+    it is reported as zero variance, so 1000 x 0.70 is exact rather than a round-off variance of
+    about 1e-13 and a Welch t of about 1e9. The bound must stay this tight: one scaled by ``n``
+    would erase real variance at A/B scale (1e6 users paying 9.99, ~100 paying 10.00).
+    Rounding that slips past it still gives a huge t, and so p of about 0 or 1, not a crash.
+    """
     mean = value_sum / max(n, 1)
     if n <= 1:
         return mean, 0.0
     centered = value_sum_squares - (value_sum * value_sum) / n
-    variance = max(centered / (n - 1), 0.0)
-    return mean, variance
+    if centered <= _ZERO_VARIANCE_ULPS * _EPS * abs(value_sum_squares):
+        return mean, 0.0
+    return mean, centered / (n - 1)
+
+
+def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
+    """Bound on the rounding error of ``mean2 - mean1`` when each mean is ``sum / n``.
+
+    Two arms where every user spent the same amount can have means a few ulps apart
+    (999 x 0.70 vs 1000 x 0.70); a difference this small is not a real difference.
+    """
+    return (n1 + n2) * _EPS * max(abs(mean1), abs(mean2))
 
 
 def _betacf(x: float, a: float, b: float) -> float:
@@ -1546,29 +1576,87 @@ def _betacf(x: float, a: float, b: float) -> float:
     return h
 
 
+def _softplus(r: float) -> float:
+    """``log(1 + exp(r))`` without overflow for large ``r`` or underflow for very negative ``r``."""
+    if r > 0.0:
+        return r + math.log1p(math.exp(-r))
+    return math.log1p(math.exp(r))
+
+
+def _log_gamma_ratio_half(a: float) -> float:
+    """``log(Gamma(a + 1/2) / Gamma(a))``, accurate to about 1e-15 for every ``a > 0``.
+
+    Subtracting two ``lgamma`` values loses ``eps * lgamma(a)`` absolute accuracy, about 1e-8
+    at ``a = 5e6``, so large ``a`` uses the difference of the two Stirling series instead.
+    """
+    if a < 100.0:
+        return math.lgamma(a + 0.5) - math.lgamma(a)
+
+    def stirling_tail(z: float) -> float:
+        z2 = z * z
+        return (1.0 / 12.0 - (1.0 / 360.0 - 1.0 / (1260.0 * z2)) / z2) / z
+
+    return (
+        a * math.log1p(0.5 / a)
+        - 0.5
+        + 0.5 * math.log(a)
+        + stirling_tail(a + 0.5)
+        - stirling_tail(a)
+    )
+
+
+# Above this many degrees of freedom the continued fraction loses accuracy (about 3e-11 relative
+# at df = 1e6 and worse beyond), while Hill's expansion is accurate to about 1e-13.
+_STUDENT_T_LARGE_DF = 1e5
+
+
 def student_t_two_sided_p(t_stat: float, df: float) -> float:
-    """Two-sided p-value for Student's t distribution with ``df`` degrees of freedom."""
+    """Two-sided p-value ``P(|T| >= |t_stat|)`` for Student's t with ``df`` degrees of freedom.
+
+    Finite with a relative accuracy of a few 1e-12 for any ``df > 0`` (including ``df < 1`` and
+    ``df = inf``) and any ``t_stat``: it tends to 1 as ``t_stat -> 0`` and to 0 (underflowing
+    to 0.0 below the smallest double) as ``|t_stat| -> inf``.
+    """
     if df <= 0:
         return 1.0
     if not math.isfinite(t_stat):
         return 0.0
-    if df > 1e7:
-        return 2.0 * (1.0 - NormalDist().cdf(abs(t_stat)))
-    t2 = t_stat * t_stat
-    if t2 == 0.0:
+    t = abs(t_stat)
+    if t == 0.0:
         return 1.0
-    x = df / (df + t2)
-    y = t2 / (df + t2)
+    if math.isinf(df):
+        return math.erfc(t / math.sqrt(2.0))
+    # Squaring t overflows above 1e154 and underflows below 1e-154, so work with
+    # r = log(t^2 / df) instead.
+    r = 2.0 * math.log(t) - math.log(df)
+    if df >= _STUDENT_T_LARGE_DF:
+        # Hill (1970), CACM Algorithm 395: a normal deviate z with P(|T| >= t) = P(|Z| >= z).
+        a = df - 0.5
+        b = 48.0 * a * a
+        y = a * _softplus(r)  # a * log(1 + t^2 / df)
+        if y > 1e4:
+            # z > 100, far past where erfc underflows to 0.0 (z > 38.5).
+            return 0.0
+        z = (
+            ((((-0.4 * y - 3.3) * y - 24.0) * y - 85.5) / (0.8 * y * y + 100.0 + b) + y + 3.0) / b
+            + 1.0
+        ) * math.sqrt(y)
+        return math.erfc(z / math.sqrt(2.0))
+
+    # p = I_x(df/2, 1/2) with x = df / (df + t^2) and y = 1 - x. Forming x and y directly
+    # rounds y to 1 for huge t and x to 1 for tiny t, so take their logs from r.
+    log_x = -_softplus(r)
+    log_y = -_softplus(-r)
+    x = math.exp(log_x)
+    y = math.exp(log_y)
     a = df / 2.0
     b = 0.5
-    log_bt = (
-        math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log1p(-y) + b * math.log(y)
-    )
-    bt = math.exp(log_bt)
+    log_beta = 0.5 * math.log(math.pi) - _log_gamma_ratio_half(a)
+    front = math.exp(a * log_x + b * log_y - log_beta)
     if x < (a + 1.0) / (a + b + 2.0):
-        p = bt * _betacf(x, a, b) / a
+        p = front * _betacf(x, a, b) / a
     else:
-        p = 1.0 - bt * _betacf(y, b, a) / b
+        p = 1.0 - front * _betacf(y, b, a) / b
     return min(1.0, max(0.0, p))
 
 
@@ -1636,15 +1724,22 @@ def welch_t_test_from_moments(
     v2 = var2 / n2
     v = v1 + v2
     if v <= 0.0:
+        # Zero variance in both arms: every user in an arm has the same value, so the
+        # difference in means is known exactly. It is certain (p = 0, interval collapsed to
+        # the difference) unless the means agree to within rounding (p = 1).
         df = float(n1 + n2 - 2)
-        if diff == 0.0:
+        if abs(diff) <= _mean_rounding_error(n1, mean1, n2, mean2):
             return 1.0, 0.0, df, 0.0
         return 0.0, None, df, 0.0
 
     se = math.sqrt(v)
     t_stat = diff / se
-    df_denom = (v1 * v1) / (n1 - 1) + (v2 * v2) / (n2 - 1)
-    df = (v * v) / df_denom
+    # Welch-Satterthwaite df, (v1 + v2)^2 / (v1^2 / (n1 - 1) + v2^2 / (n2 - 1)), written in
+    # shares of v so that squaring tiny variances cannot underflow to 0 / 0. The shares sum to
+    # 1, so the denominator is at least 1 / (4 * (max(n1, n2) - 1)).
+    w1 = v1 / v
+    w2 = v2 / v
+    df = 1.0 / ((w1 * w1) / (n1 - 1) + (w2 * w2) / (n2 - 1))
     raw_p = student_t_two_sided_p(t_stat, df)
     return raw_p, t_stat, df, se
 
@@ -1786,7 +1881,11 @@ def _fixed_welch_comparison(
     if df is None:
         ci_low, ci_high = None, None
     elif se <= 0.0:
+        # Zero variance in both arms. When the means agree to within rounding (p = 1) the
+        # interval spans 0 and the rounding difference, so it agrees with "not significant".
         ci_low, ci_high = float(diff), float(diff)
+        if raw_p == 1.0:
+            ci_low, ci_high = min(ci_low, 0.0), max(ci_high, 0.0)
     else:
         t_crit = student_t_ppf(1.0 - alpha_adj / 2.0, df)
         ci_low = float(diff - t_crit * se)

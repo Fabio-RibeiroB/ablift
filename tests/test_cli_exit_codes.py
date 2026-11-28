@@ -7,6 +7,7 @@ test_cli_edge_cases.py); this file checks the contract across commands.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,13 @@ POWER += ["--relative-mde", "0.05"]
 
 def invoke(args: list[str], stdin: str | None = None) -> Result:
     return CliRunner().invoke(cli, args, input=stdin)
+
+
+def assert_write_error(result: Result) -> None:
+    if result.exit_code == 2:
+        # A usage error (e.g. a renamed flag) must fail loudly, not pass as a write error.
+        pytest.fail(f"usage error instead of a write error: {result.output}")
+    assert_clean_failure(result, 1)
 
 
 def assert_clean_failure(result: Result, code: int) -> None:
@@ -96,36 +104,53 @@ def test_bad_usage_exits_two(args: list[str]) -> None:
     assert_clean_failure(invoke(args), 2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug: an unwritable --output or --report path escapes as a Python traceback",
-)
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["analyze", "--input", CHECKOUT, "--output"],
-        ["analyze", "--input", CHECKOUT, "--report"],
-        [*DURATION, "--output"],
-        [*POWER, "--output"],
-        ["schema", "--all", "--output"],
-        ["srm", "--visitors", "100,100", "--output"],
-    ],
-    ids=[
-        "analyze-output",
-        "analyze-report",
-        "duration-output",
-        "power-output",
-        "schema-output",
-        "srm-output",
-    ],
-)
+WRITE_ARGS = [
+    ["analyze", "--input", CHECKOUT, "--output"],
+    ["analyze", "--input", CHECKOUT, "--report"],
+    [*DURATION, "--output"],
+    [*POWER, "--output"],
+    ["schema", "--all", "--output"],
+    ["srm", "--visitors", "50000,48500", "--output"],
+]
+WRITE_IDS = [
+    "analyze-output",
+    "analyze-report",
+    "duration-output",
+    "power-output",
+    "schema-output",
+    "srm-output",
+]
+
+
+@pytest.mark.parametrize("args", WRITE_ARGS, ids=WRITE_IDS)
 def test_unwritable_output_is_a_clean_error(args: list[str], tmp_path: Path) -> None:
     # A path under a regular file cannot be created even by root, unlike a chmod-ed directory.
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("")
-    result = invoke([*args, str(blocker / "out.json")])
-    if result.exit_code == 2:
-        # A usage error (e.g. a renamed flag) must fail loudly, not count as the pinned bug.
-        pytest.fail(f"usage error instead of a write error: {result.output}")
-    assert_clean_failure(result, 1)
+    target = blocker / "out.json"
+    result = invoke([*args, str(target)])
+    assert_write_error(result)
+    assert f"Error: Could not write {target}: {blocker} is not a directory" in result.output
+
+
+@pytest.mark.parametrize("args", WRITE_ARGS, ids=WRITE_IDS)
+def test_output_path_that_is_a_directory_is_a_clean_error(args: list[str], tmp_path: Path) -> None:
+    result = invoke([*args, str(tmp_path)])
+    assert_write_error(result)
+    assert f"Error: Could not write {tmp_path}: Is a directory" in result.output
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root can write to read-only dirs"
+)
+def test_output_in_a_read_only_directory_is_a_clean_error(tmp_path: Path) -> None:
+    read_only = tmp_path / "read-only"
+    read_only.mkdir()
+    read_only.chmod(0o500)
+    try:
+        target = read_only / "out.json"
+        result = invoke([*POWER, "--output", str(target)])
+    finally:
+        read_only.chmod(0o700)
+    assert_write_error(result)
+    assert f"Error: Could not write {target}: Permission denied" in result.output
