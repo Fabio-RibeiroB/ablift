@@ -8,3 +8,19 @@ What `ablift` computes under each `--method`, and how it handles multiple varian
 - **Fixed-horizon frequentist (`--method fixed`):** two-proportion z-test (Fisher's exact test when any expected cell count is below 5, flagged `sparse_conversions`) with Newcombe hybrid score confidence intervals for `conversion_rate`, and Welch's two-sample t-test (Welch-Satterthwaite degrees of freedom) with t-based confidence intervals for `arpu`. Only valid when evaluated **once** at the planned experiment end; do not peek repeatedly.
 - **Multiple variants:** in both sequential and fixed-horizon modes, alpha is Bonferroni-corrected: `alpha_per_comparison = alpha / number_of_treatments` (with `e_threshold = 1 / alpha_per_comparison` for sequential, and `p_value = min(1, raw_p_value * number_of_treatments)` plus simultaneous Bonferroni-adjusted CIs for fixed-horizon). Bayesian mode applies no alpha correction and reports joint multi-arm probabilities (`probability_best`, summing to `1.0` across control and all treatments) and `multi_arm_expected_loss = E[max_j(theta_j) - theta_i]`. Both are reported in `analysis_settings.multiple_comparisons`.
 - **SRM:** chi-square goodness-of-fit of the visitor counts against the configured expected traffic proportions (defaults to an equal `1/k` split; configurable via `expected_split`, per-variant `expected_share`, or `--expected-split`). Failure when `p < 0.001`.
+
+## Standalone SRM check
+
+`ablift srm` runs the same SRM check from visitor counts alone, so you don't need conversions or a full analysis input to ask "is a 50,000 vs 48,500 split a mismatch?":
+
+```bash
+ablift srm --visitors 50000,48500
+ablift srm --visitors 90400,9600 --expected-split 90,10
+ablift srm --visitors control=50000,treatment=48500 --expected-split control=1,treatment=1
+echo '{"visitors": [50000, 48500], "expected_split": [1, 1]}' | ablift srm --input -
+```
+
+- `--visitors` takes counts in assignment order (`50000,48500`) or `name=count` pairs. `--expected-split` is parsed like `analyze --expected-split`; `name=weight` pairs need named counts. Omit it for an equal split.
+- `--input FILE` (or `-` for stdin) reads a JSON object with `visitors` (a list of counts or an object of `name: count`) and an optional `expected_split`. A `--expected-split` flag overrides the file's. Pass either `--visitors` or `--input`, not both.
+- The output is the `srm` object from `analyze` (`passed`, `p_value`, `observed`, `expected`, `expected_proportions`, `reason`) plus `schema_version`, and is identical to it for the same counts and split. Its schema is `ablift schema srm-output`. `--output FILE` writes it to a file.
+- `passed` is `false` when `p < 0.001`; the command still exits `0`, so check `passed`. Fewer than 2 arms, counts that are not integers `>= 0`, all-zero counts, or a split that doesn't match the arms exit `2` when they come from flags, and `1` when they come from an input file.

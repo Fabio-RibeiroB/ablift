@@ -17,12 +17,14 @@ from .connectors import (
     build_duration_request_from_dict,
     build_duration_request_from_rows,
     build_payload_from_rows,
+    build_srm_request_from_dict,
+    parse_visitor_counts,
     read_csv_text,
     read_table,
 )
 from .engine import analyze as run_analysis
-from .engine import parse_payload
-from .models import SCHEMA_VERSION
+from .engine import evaluate_srm, parse_payload
+from .models import SCHEMA_VERSION, VariantInput
 from .planning import (
     _resolve_split,
     bayesian_duration_arpu,
@@ -38,19 +40,23 @@ from .schemas import SCHEMA_NAMES, get_all_schemas, get_schema
 
 ANALYZE_EPILOG = """\b
 Examples:
-  ablift analyze --input experiment.json
+  ablift analyze experiment.csv
   ablift analyze --input experiment.csv
-  ablift analyze --input experiment.csv --method fixed
-  ablift analyze --input experiment.csv --expected-split 0.9,0.1
-  ablift analyze --input experiment.xlsx --sheet Results
-  ablift analyze --input experiment.csv --recommend --prob-threshold 0.9 --max-expected-loss 0.005
-  ablift analyze --input experiment.json --report report.md
-  ablift example-input | ablift analyze --input -
-  cat experiment.csv | ablift analyze --input - --input-format csv
+  ablift analyze experiment.csv --method fixed
+  ablift analyze experiment.csv --expected-split 0.9,0.1
+  ablift analyze experiment.xlsx --sheet Results
+  ablift analyze experiment.csv --recommend --prob-threshold 0.9 --max-expected-loss 0.005
+  ablift analyze experiment.json --report report.md
+  ablift example-input | ablift analyze -
+  cat experiment.csv | ablift analyze -
 """
 
 
 def _write_text(path: str, content: str) -> None:
+    """Write ``content`` to ``path``, or to stdout when ``path`` is ``'-'``."""
+    if path == "-":
+        click.echo(content, nl=False)
+        return
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(content, encoding="utf-8")
@@ -64,6 +70,54 @@ def _emit_analysis(result, output_path: str | None, report_path: str | None) -> 
         click.echo(result_json)
     if report_path:
         _write_text(report_path, build_markdown_report(result))
+
+
+# `--help` sections for commands with many options. Order here is the order in --help.
+IO = "Input/Output"
+METHOD = "Method"
+ASSUMPTIONS = "Planning assumptions"
+FIXED_SEQ = "Fixed and sequential"
+BAYES = "Bayesian"
+SEQ = "Sequential"
+VR = "Variance reduction"
+ROBUST = "Robustness"
+RECS = "Recommendations"
+HELP_SECTIONS: tuple[str, ...] = (IO, METHOD, ASSUMPTIONS, FIXED_SEQ, SEQ, BAYES, VR, ROBUST, RECS)
+
+
+class SectionedOption(click.Option):
+    """A Click option that names the ``--help`` section it is listed under."""
+
+    def __init__(self, *args: Any, help_section: str, **kwargs: Any) -> None:
+        if help_section not in HELP_SECTIONS:
+            raise ValueError(f"Unknown help section {help_section!r}; add it to HELP_SECTIONS.")
+        super().__init__(*args, **kwargs)
+        self.help_section = help_section
+
+
+def _option(section: str, *param_decls: str, **attrs: Any):
+    """``click.option`` for a ``SectionedCommand``: ``section`` picks its ``--help`` heading."""
+    return click.option(*param_decls, cls=SectionedOption, help_section=section, **attrs)
+
+
+class SectionedCommand(click.Command):
+    """A command whose ``--help`` lists options under ``HELP_SECTIONS`` headings.
+
+    Declare options with ``_option(SECTION, "--flag", ...)``; anything else, such as
+    ``--help``, is listed last under "Options".
+    """
+
+    def format_options(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        rows: dict[str, list[tuple[str, str]]] = {}
+        for param in self.get_params(ctx):
+            record = param.get_help_record(ctx)
+            if record is not None:
+                section = getattr(param, "help_section", "Options")
+                rows.setdefault(section, []).append(record)
+        for title in (*HELP_SECTIONS, "Options"):
+            if title in rows:
+                with formatter.section(title):
+                    formatter.write_dl(rows[title])
 
 
 _ATOMIC_MERGE_KEYS = {"expected_split"}
@@ -255,6 +309,28 @@ def _drop_unused_method_settings(
     return {k: v for k, v in settings.items() if k not in unused}
 
 
+def _resolve_analyze_input(input_arg: str | None, input_opt: str | None) -> str:
+    """Return the input path for ``ablift analyze``; ``'-'`` means stdin.
+
+    Stdin is read only when asked for with ``-``. Reading it implicitly would hang
+    callers such as agents and CI jobs whose stdin is an open pipe that never closes.
+    """
+    if input_arg is not None and input_opt is not None:
+        raise click.UsageError("Specify input as a positional INPUT or --input, not both.")
+    path = input_arg if input_arg is not None else input_opt
+    if path is None:
+        raise click.UsageError(
+            "Missing input. Pass an INPUT path or --input FILE, "
+            "or '-' to read stdin (e.g. cat data.csv | ablift analyze -)."
+        )
+    return path
+
+
+def _stdin_format(raw: str, input_format: str | None) -> str:
+    """``--input-format`` if given, else JSON when stdin starts with ``{`` or ``[``."""
+    return input_format or ("json" if raw.lstrip().startswith(("{", "[")) else "csv")
+
+
 def _load_analysis_payload(
     *,
     input_path: str,
@@ -286,8 +362,7 @@ def _load_analysis_payload(
     )
     if input_path == "-":
         raw = _read_stdin()
-        fmt = input_format or "json"
-        if fmt == "json":
+        if _stdin_format(raw, input_format) == "json":
             return load_json(raw)
         rows = read_csv_text(raw)
         payload = build_payload_from_rows(rows, defaults=merged_defaults)
@@ -320,8 +395,7 @@ def _load_duration_request(
 ) -> dict[str, Any]:
     if input_path == "-":
         raw = _read_stdin()
-        fmt = input_format or ("json" if raw.lstrip().startswith("{") else "csv")
-        if fmt == "json":
+        if _stdin_format(raw, input_format) == "json":
             return build_duration_request_from_dict(json.loads(raw))
         return build_duration_request_from_rows(read_csv_text(raw))
 
@@ -506,30 +580,44 @@ def cli() -> None:
     """
 
 
-@cli.command(epilog=ANALYZE_EPILOG)
-@click.option(
-    "--input",
-    "input_path",
-    required=True,
+@cli.command(cls=SectionedCommand, epilog=ANALYZE_EPILOG)
+@click.argument(
+    "input_arg",
+    metavar="[INPUT]",
+    required=False,
     type=click.Path(exists=True, allow_dash=True),
-    help="Path to input .json, .csv, .xlsx, or .xlsm, or '-' to read from stdin.",
 )
-@click.option(
+@_option(
+    IO,
+    "--input",
+    "input_opt",
+    required=False,
+    default=None,
+    type=click.Path(exists=True, allow_dash=True),
+    help=(
+        "Path to input .json, .csv, .xlsx, or .xlsm, or '-' to read from stdin "
+        "(alias for positional INPUT)."
+    ),
+)
+@_option(
+    IO,
     "--input-format",
     type=click.Choice(["json", "csv"]),
     default=None,
-    help="Input format for stdin (defaults to json) or to override file extension.",
+    help="Input format for stdin (auto-detected if omitted) or to override file extension.",
 )
-@click.option(
-    "--sheet", required=False, default=None, help="Excel sheet name for .xlsx/.xlsm input."
+@_option(
+    IO, "--sheet", required=False, default=None, help="Excel sheet name for .xlsx/.xlsm input."
 )
-@click.option(
+@_option(
+    IO,
     "--experiment-name",
     required=False,
     default=None,
     help="Optional experiment name override (applies to JSON, CSV/XLSX, and stdin inputs).",
 )
-@click.option(
+@_option(
+    METHOD,
     "--method",
     type=click.Choice(["bayesian", "sequential", "fixed"]),
     default=None,
@@ -539,7 +627,8 @@ def cli() -> None:
         "[default: bayesian]"
     ),
 )
-@click.option(
+@_option(
+    METHOD,
     "--primary-metric",
     type=click.Choice(["conversion_rate", "arpu", "ratio"]),
     default=None,
@@ -548,7 +637,8 @@ def cli() -> None:
         "[default: conversion_rate]"
     ),
 )
-@click.option(
+@_option(
+    ROBUST,
     "--winsorize",
     type=float,
     default=None,
@@ -557,7 +647,8 @@ def cli() -> None:
         "Rejected on aggregated or non-ARPU inputs."
     ),
 )
-@click.option(
+@_option(
+    ROBUST,
     "--bootstrap-samples",
     type=int,
     default=None,
@@ -565,7 +656,8 @@ def cli() -> None:
         "Optional percentile bootstrap resample count (>= 100) for row-level ARPU CI cross-check."
     ),
 )
-@click.option(
+@_option(
+    VR,
     "--covariate-column",
     type=str,
     default=None,
@@ -574,7 +666,8 @@ def cli() -> None:
         "reduction on row-level conversion_rate or arpu CSV/XLSX input."
     ),
 )
-@click.option(
+@_option(
+    RECS,
     "--recommend/--no-recommend",
     "recommend",
     default=None,
@@ -583,43 +676,50 @@ def cli() -> None:
         "(off by default across all methods; overrides input and config)."
     ),
 )
-@click.option(
+@_option(
+    RECS,
     "--prob-threshold",
     type=float,
     default=None,
     help="Bayesian probability-to-win threshold for recommendations (implies --recommend). [default: 0.95]",
 )
-@click.option(
+@_option(
+    RECS,
     "--max-expected-loss",
     type=float,
     default=None,
     help="Bayesian expected-loss threshold for recommendations (implies --recommend). [default: 0.001]",
 )
-@click.option(
+@_option(
+    METHOD,
     "--alpha",
     type=float,
     default=None,
     help="Family-wise alpha override (overrides input and config). [default: 0.05]",
 )
-@click.option(
+@_option(
+    SEQ,
     "--sequential-tau",
     type=float,
     default=None,
     help="mSPRT mixing parameter (prior std on effect size; sequential only). Defaults to 10% of control baseline.",
 )
-@click.option(
+@_option(
+    BAYES,
     "--samples",
     type=int,
     default=None,
     help="Bayesian posterior sample count override. [default: 50000]",
 )
-@click.option(
+@_option(
+    BAYES,
     "--random-seed",
     type=int,
     default=None,
     help="Random seed override for Bayesian sampling or ARPU bootstrap. [default: 7]",
 )
-@click.option(
+@_option(
+    METHOD,
     "--expected-split",
     type=str,
     default=None,
@@ -628,7 +728,8 @@ def cli() -> None:
         "(e.g. '0.9,0.1' or '90,10') or name=weight pairs (e.g. 'control=0.8,v1=0.2')."
     ),
 )
-@click.option(
+@_option(
+    IO,
     "--no-config",
     "no_config",
     is_flag=True,
@@ -637,22 +738,28 @@ def cli() -> None:
         "reports the config file that was applied."
     ),
 )
-@click.option(
+@_option(
+    IO,
     "--output",
     "output_path",
     required=False,
-    type=click.Path(),
-    help="Path to output JSON. If omitted, writes to stdout.",
+    type=click.Path(allow_dash=True),
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
-@click.option(
+@_option(
+    IO,
     "--report",
     "report_path",
     required=False,
-    type=click.Path(),
-    help="Optional path to markdown report output.",
+    type=click.Path(allow_dash=True),
+    help=(
+        "Optional path to markdown report output, or '-' to print to stdout "
+        "(requires --output FILE for the JSON)."
+    ),
 )
 def analyze(
-    input_path: str,
+    input_arg: str | None,
+    input_opt: str | None,
     input_format: str | None,
     sheet: str | None,
     experiment_name: str | None,
@@ -674,6 +781,12 @@ def analyze(
     report_path: str | None,
 ) -> None:
     """Analyze JSON, CSV, XLSX, or stdin experiment input."""
+    if report_path == "-" and (not output_path or output_path == "-"):
+        raise click.UsageError(
+            "--report '-' writes Markdown to stdout, which would collide with JSON output. "
+            "Pass --output FILE to write the JSON to a file."
+        )
+    input_path = _resolve_analyze_input(input_arg, input_opt)
     _validate_sheet_option(input_path, input_format, sheet)
 
     if winsorize is not None and (not math.isfinite(winsorize) or not (0.5 < winsorize < 1.0)):
@@ -809,14 +922,16 @@ _ARPU_ONLY = ("baseline_mean", "baseline_sd", "baseline_cv")
 _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
 
 
-@cli.command(epilog=DURATION_EPILOG)
-@click.option(
+@cli.command(cls=SectionedCommand, epilog=DURATION_EPILOG)
+@_option(
+    METHOD,
     "--metric",
     type=click.Choice(["conversion_rate", "arpu"]),
     default=None,
     help="Primary metric to plan for. [default: conversion_rate]",
 )
-@click.option(
+@_option(
+    METHOD,
     "--method",
     type=click.Choice(["sequential", "fixed", "bayesian"]),
     default=None,
@@ -824,40 +939,57 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
     "matches 'analyze --method sequential' (mSPRT), 'fixed' a single planned look, "
     "'bayesian' 'analyze --method bayesian'.",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--baseline-rate",
     type=float,
     default=None,
     help="Baseline conversion rate, decimal (e.g. 0.04; for --metric conversion_rate).",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--baseline-mean",
     type=float,
     default=None,
     help="Baseline ARPU mean (for --metric arpu).",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--baseline-sd",
     type=float,
     default=None,
     help="Baseline ARPU standard deviation (for --metric arpu; mutually exclusive with --baseline-cv).",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--baseline-cv",
     type=float,
     default=None,
     help="Baseline ARPU coefficient of variation, sd / |mean| (for --metric arpu; mutually exclusive with --baseline-sd).",
 )
-@click.option(
-    "--relative-mde", type=float, default=None, help="Relative MDE, decimal (e.g. 0.05 for +5%)."
+@_option(
+    ASSUMPTIONS,
+    "--relative-mde",
+    type=float,
+    default=None,
+    help="Relative MDE, decimal (e.g. 0.05 for +5%).",
 )
-@click.option(
-    "--daily-traffic", type=int, default=None, help="Total daily traffic across all variants."
+@_option(
+    ASSUMPTIONS,
+    "--daily-traffic",
+    type=int,
+    default=None,
+    help="Total daily traffic across all variants.",
 )
-@click.option(
-    "--n-variants", type=int, default=None, help="Variants including control. [default: 2]"
+@_option(
+    ASSUMPTIONS,
+    "--n-variants",
+    type=int,
+    default=None,
+    help="Variants including control. [default: 2]",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--expected-split",
     type=str,
     default=None,
@@ -866,40 +998,45 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
         "positive numbers (e.g. '0.9,0.1' or '80,10,10'). Normalized to sum to 1."
     ),
 )
-@click.option("--alpha", type=float, default=None, help="Family-wise alpha. [default: 0.05]")
-@click.option("--power", type=float, default=None, help="Target power. [default: 0.8]")
-@click.option(
+@_option(FIXED_SEQ, "--alpha", type=float, default=None, help="Family-wise alpha. [default: 0.05]")
+@_option(FIXED_SEQ, "--power", type=float, default=None, help="Target power. [default: 0.8]")
+@_option(
+    SEQ,
     "--sequential-tau",
     type=float,
     default=None,
     help="mSPRT mixing parameter. Defaults to 10% of the baseline rate or mean.",
 )
-@click.option(
-    "--prob-threshold", type=float, default=None, help="Bayesian P(win) threshold. [default: 0.95]"
+@_option(
+    BAYES,
+    "--prob-threshold",
+    type=float,
+    default=None,
+    help="Bayesian P(win) threshold. [default: 0.95]",
 )
-@click.option(
+@_option(
+    BAYES,
     "--max-expected-loss",
     type=float,
     default=None,
     help="Bayesian expected-loss threshold. [default: 0.001]",
 )
-@click.option(
+@_option(
+    BAYES,
     "--assurance-target",
     type=float,
     default=None,
     help="Bayesian probability of reaching a decision. [default: 0.8]",
 )
-@click.option(
-    "--max-days", type=int, default=None, help="Bayesian search horizon in days. [default: 60]"
+@_option(
+    BAYES,
+    "--max-days",
+    type=int,
+    default=None,
+    help="Bayesian search horizon in days. [default: 60]",
 )
-@click.option(
-    "--output",
-    "output_path",
-    required=False,
-    type=click.Path(),
-    help="Path to output JSON. If omitted, writes to stdout.",
-)
-@click.option(
+@_option(
+    IO,
     "--input",
     "input_path",
     required=False,
@@ -907,13 +1044,22 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
     help="CSV/XLSX/JSON file or '-' for stdin (metric, baseline_rate / baseline_mean + "
     "baseline_sd|cv, relative_mde, daily_traffic, ...). CLI flags override input values.",
 )
-@click.option(
+@_option(
+    IO,
     "--input-format",
     type=click.Choice(["json", "csv"]),
     default=None,
     help="Input format for stdin (auto-detected if omitted) or to override file extension.",
 )
-@click.option("--sheet", required=False, default=None, help="Excel sheet name for duration input.")
+@_option(IO, "--sheet", required=False, default=None, help="Excel sheet name for duration input.")
+@_option(
+    IO,
+    "--output",
+    "output_path",
+    required=False,
+    type=click.Path(allow_dash=True),
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
+)
 def duration(
     metric: str | None,
     method: str | None,
@@ -1166,15 +1312,22 @@ def duration(
 
 @cli.command()
 @click.option("--strict", is_flag=True, help="Exit non-zero if any check fails.")
+@click.option("--text", is_flag=True, help="Print human-readable text instead of JSON.")
 @click.option(
-    "--json-output", "json_output", is_flag=True, help="Print machine-readable JSON output."
-)
-def doctor(strict: bool, json_output: bool) -> None:
-    """Run environment and dependency checks for agents/CI."""
-    result = run_doctor()
+    "--json-output", "json_output", is_flag=True, hidden=True
+)  # deprecated no-op; remove next release
+def doctor(strict: bool, text: bool, json_output: bool) -> None:
+    """Run environment and dependency checks for agents/CI (JSON by default)."""
     if json_output:
-        click.echo(json.dumps(result, indent=2))
-    else:
+        if text:
+            raise click.UsageError("--json-output and --text conflict; drop --json-output.")
+        click.echo(
+            "Warning: --json-output is deprecated and will be removed; doctor prints JSON "
+            "by default.",
+            err=True,
+        )
+    result = run_doctor()
+    if text:
         status = "OK" if result["ok"] else "FAIL"
         click.echo(f"Doctor status: {status}")
         for check in result["checks"]:
@@ -1182,6 +1335,8 @@ def doctor(strict: bool, json_output: bool) -> None:
             click.echo(
                 f"- {icon} {check['name']}: {check['detail']} (required {check['required']})"
             )
+    else:
+        click.echo(json.dumps({"schema_version": SCHEMA_VERSION, **result}, indent=2))
     if strict and not result["ok"]:
         raise SystemExit(1)
 
@@ -1258,9 +1413,9 @@ Examples:
 @click.option(
     "--output",
     "output_path",
-    type=click.Path(),
+    type=click.Path(allow_dash=True),
     default=None,
-    help="Path to output JSON. If omitted, writes to stdout.",
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
 def power(
     metric: str,
@@ -1350,6 +1505,94 @@ def power(
         click.echo(rendered)
 
 
+SRM_EPILOG = """\b
+Examples:
+  ablift srm --visitors 50000,48500
+  ablift srm --visitors 90400,9600 --expected-split 90,10
+  ablift srm --visitors control=50000,treatment=48500
+  echo '{"visitors": [50000, 48500]}' | ablift srm --input -
+"""
+
+
+@cli.command(epilog=SRM_EPILOG)
+@click.option(
+    "--visitors",
+    type=str,
+    default=None,
+    help=(
+        "Visitors per arm, as comma-separated counts in assignment order (e.g. '50000,48500') "
+        "or name=count pairs (e.g. 'control=50000,treatment=48500')."
+    ),
+)
+@click.option(
+    "--expected-split",
+    type=str,
+    default=None,
+    help=(
+        "Expected traffic split weights, parsed like 'analyze --expected-split' (e.g. '90,10' "
+        "or 'control=0.9,treatment=0.1'). [default: equal split]"
+    ),
+)
+@click.option(
+    "--input",
+    "input_path",
+    type=click.Path(exists=True, allow_dash=True),
+    default=None,
+    help="JSON file or '-' for stdin with 'visitors' and optional 'expected_split' fields.",
+)
+@click.option(
+    "--output",
+    "output_path",
+    type=click.Path(allow_dash=True),
+    default=None,
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
+)
+def srm(
+    visitors: str | None,
+    expected_split: str | None,
+    input_path: str | None,
+    output_path: str | None,
+) -> None:
+    """Check visitor counts for a sample ratio mismatch (the SRM check in analyze)."""
+    if (visitors is None) == (input_path is None):
+        raise click.UsageError("Give exactly one of --visitors or --input.")
+    try:
+        split = _parse_expected_split_option(expected_split) if expected_split is not None else None
+        if visitors is not None:
+            counts = parse_visitor_counts(visitors)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    if input_path is not None:
+        try:
+            raw = _read_stdin() if input_path == "-" else Path(input_path).read_text("utf-8-sig")
+            request = build_srm_request_from_dict(json.loads(raw))
+        except ValueError as exc:  # includes json.JSONDecodeError
+            source = "stdin" if input_path == "-" else input_path
+            raise click.ClickException(f"Could not read {source}: {exc}") from exc
+        counts = request["visitors"]
+        if split is None:
+            split = request["expected_split"]
+
+    # A bad split/count combination is a usage error (exit 2) when a flag supplied either part.
+    error = (
+        click.UsageError
+        if input_path is None or expected_split is not None
+        else click.ClickException
+    )
+    try:
+        if isinstance(split, dict) and isinstance(counts, list):
+            raise ValueError(
+                "A name=weight expected split needs named visitor counts (name=count)."
+            )
+        named = counts.items() if isinstance(counts, dict) else enumerate(counts, 1)
+        arms = [VariantInput(name=str(name), visitors=n) for name, n in named]
+        result = evaluate_srm(arms, expected_split=split)
+    except ValueError as exc:
+        raise error(str(exc)) from exc
+    rendered = json.dumps({"schema_version": SCHEMA_VERSION, **asdict(result)}, indent=2)
+    _write_text(output_path or "-", rendered + "\n")
+
+
 @cli.command("example-input")
 def example_input() -> None:
     """Print an example input JSON to stdout."""
@@ -1363,6 +1606,7 @@ Examples:
   ablift schema duration-input
   ablift schema duration-output
   ablift schema power-output
+  ablift schema srm-output
   ablift schema --all
   ablift schema analyze-input --output analyze-input.schema.json
 """
@@ -1380,8 +1624,8 @@ Examples:
     "--output",
     "output_path",
     required=False,
-    type=click.Path(),
-    help="Path to write JSON Schema output. If omitted, writes to stdout.",
+    type=click.Path(allow_dash=True),
+    help="Path to write JSON Schema output. If omitted or '-', writes to stdout.",
 )
 def schema(target: str | None, show_all: bool, output_path: str | None) -> None:
     """Print JSON Schema (Draft 2020-12) for ablift input and output contracts."""

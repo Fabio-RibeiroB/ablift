@@ -13,6 +13,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "duration-input",
     "duration-output",
     "power-output",
+    "srm-output",
 )
 
 
@@ -460,6 +461,42 @@ def build_analyze_input_schema() -> dict[str, Any]:
     }
 
 
+def _srm_result_schema() -> dict[str, Any]:
+    """Schema for the SRM check, shared by ``analyze`` (its ``srm`` field) and ``srm``."""
+    return {
+        "type": "object",
+        "properties": {
+            "passed": {"type": "boolean"},
+            "p_value": {"type": "number", "minimum": 0, "maximum": 1},
+            "observed": {
+                "type": "array",
+                "minItems": 2,
+                "items": {"type": "integer", "minimum": 0},
+            },
+            "expected": {
+                "type": "array",
+                "minItems": 2,
+                "items": {"type": "number", "exclusiveMinimum": 0},
+            },
+            "expected_proportions": {
+                "type": "array",
+                "minItems": 2,
+                "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+            },
+            "reason": {"type": "string"},
+        },
+        "required": [
+            "passed",
+            "p_value",
+            "observed",
+            "expected",
+            "expected_proportions",
+            "reason",
+        ],
+        "additionalProperties": False,
+    }
+
+
 def build_analyze_output_schema() -> dict[str, Any]:
     """Return the JSON Schema for ``ablift analyze`` JSON output payloads."""
     return {
@@ -600,38 +637,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "required": ["name", "metric", "comparisons", "bayesian_arms"],
                 "additionalProperties": False,
             },
-            "SrmResult": {
-                "type": "object",
-                "properties": {
-                    "passed": {"type": "boolean"},
-                    "p_value": {"type": "number", "minimum": 0, "maximum": 1},
-                    "observed": {
-                        "type": "array",
-                        "minItems": 2,
-                        "items": {"type": "integer", "minimum": 0},
-                    },
-                    "expected": {
-                        "type": "array",
-                        "minItems": 2,
-                        "items": {"type": "number", "exclusiveMinimum": 0},
-                    },
-                    "expected_proportions": {
-                        "type": "array",
-                        "minItems": 2,
-                        "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
-                    },
-                    "reason": {"type": "string"},
-                },
-                "required": [
-                    "passed",
-                    "p_value",
-                    "observed",
-                    "expected",
-                    "expected_proportions",
-                    "reason",
-                ],
-                "additionalProperties": False,
-            },
+            "SrmResult": _srm_result_schema(),
             "Recommendation": {
                 "type": "object",
                 "properties": {
@@ -1002,12 +1008,34 @@ def build_power_output_schema() -> dict[str, Any]:
     }
 
 
+def build_srm_output_schema() -> dict[str, Any]:
+    """Return the JSON Schema for ``ablift srm`` JSON output payloads."""
+    srm = _srm_result_schema()
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/v{SCHEMA_VERSION}/srm-output.json",
+        "title": "ablift srm output",
+        "description": (
+            f"Output JSON contract for 'ablift srm' (schema_version {SCHEMA_VERSION}): the same "
+            "object as the 'srm' field of 'ablift analyze' output, plus schema_version."
+        ),
+        "type": "object",
+        "properties": {
+            "schema_version": {"type": "string", "const": SCHEMA_VERSION},
+            **srm["properties"],
+        },
+        "required": ["schema_version", *srm["required"]],
+        "additionalProperties": False,
+    }
+
+
 _SCHEMA_BUILDERS = {
     "analyze-input": build_analyze_input_schema,
     "analyze-output": build_analyze_output_schema,
     "duration-input": build_duration_input_schema,
     "duration-output": build_duration_output_schema,
     "power-output": build_power_output_schema,
+    "srm-output": build_srm_output_schema,
 }
 
 
