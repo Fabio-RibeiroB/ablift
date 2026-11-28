@@ -276,7 +276,7 @@ def _resolve_analyze_input(
             "Missing input. Pass an INPUT path, --input FILE, or pipe data to stdin."
         )
     raw = stdin.read().lstrip("\ufeff")
-    if raw == "":
+    if not raw.strip():
         raise click.UsageError(
             "Missing input. Pass an INPUT path, --input FILE, or pipe data to stdin."
         )
@@ -314,12 +314,7 @@ def _load_analysis_payload(
         defaults,
     )
     if input_path == "-":
-        if stdin_raw is not None:
-            raw = stdin_raw
-            if not raw.strip():
-                raise ValueError("Stdin input is empty.")
-        else:
-            raw = _read_stdin()
+        raw = stdin_raw if stdin_raw is not None else _read_stdin()
         fmt = input_format or ("json" if raw.lstrip().startswith("{") else "csv")
         if fmt == "json":
             return load_json(raw)

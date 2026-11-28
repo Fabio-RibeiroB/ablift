@@ -438,9 +438,10 @@ class StdinCliTests(unittest.TestCase):
         self.assertIn("--input", res.output)
 
     def test_analyze_implicit_stdin_whitespace_and_sheet_errors(self):
-        ws = self.runner.invoke(cli, ["analyze"], input="   \n\t  ")
-        self.assert_clean_error(ws, code=1)
-        self.assertIn("empty", ws.output.lower())
+        for blank in ("", "   \n\t  "):
+            res = self.runner.invoke(cli, ["analyze"], input=blank)
+            self.assert_clean_error(res, code=2)
+            self.assertIn("Missing input", res.output)
 
         sheet = self.runner.invoke(cli, ["analyze", "--sheet", "Sheet1"], input=CSV_AGGREGATED)
         self.assert_clean_error(sheet, code=2)
