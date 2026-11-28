@@ -38,15 +38,16 @@ from .schemas import SCHEMA_NAMES, get_all_schemas, get_schema
 
 ANALYZE_EPILOG = """\b
 Examples:
-  ablift analyze --input experiment.json
+  ablift analyze experiment.csv
   ablift analyze --input experiment.csv
-  ablift analyze --input experiment.csv --method fixed
-  ablift analyze --input experiment.csv --expected-split 0.9,0.1
-  ablift analyze --input experiment.xlsx --sheet Results
-  ablift analyze --input experiment.csv --recommend --prob-threshold 0.9 --max-expected-loss 0.005
-  ablift analyze --input experiment.json --report report.md
+  ablift analyze experiment.csv --method fixed
+  ablift analyze experiment.csv --expected-split 0.9,0.1
+  ablift analyze experiment.xlsx --sheet Results
+  ablift analyze experiment.csv --recommend --prob-threshold 0.9 --max-expected-loss 0.005
+  ablift analyze experiment.json --report report.md
+  ablift example-input | ablift analyze
+  cat experiment.csv | ablift analyze
   ablift example-input | ablift analyze --input -
-  cat experiment.csv | ablift analyze --input - --input-format csv
 """
 
 
@@ -257,6 +258,29 @@ def _drop_unused_method_settings(
     return {k: v for k, v in settings.items() if k not in unused}
 
 
+def _resolve_analyze_input(
+    input_arg: str | None,
+    input_opt: str | None,
+) -> tuple[str, str | None]:
+    """Return ``(input_path, preloaded_stdin)`` for ``ablift analyze``."""
+    if input_arg is not None and input_opt is not None:
+        raise click.UsageError("Specify input as a positional INPUT or --input, not both.")
+    explicit = input_arg if input_arg is not None else input_opt
+    if explicit is not None:
+        return explicit, None
+    stdin = click.get_text_stream("stdin")
+    if stdin.isatty():
+        raise click.UsageError(
+            "Missing input. Pass an INPUT path, --input FILE, or pipe data to stdin."
+        )
+    raw = stdin.read().lstrip("\ufeff")
+    if raw == "":
+        raise click.UsageError(
+            "Missing input. Pass an INPUT path, --input FILE, or pipe data to stdin."
+        )
+    return "-", raw
+
+
 def _load_analysis_payload(
     *,
     input_path: str,
@@ -264,6 +288,7 @@ def _load_analysis_payload(
     sheet: str | None,
     defaults: dict[str, Any],
     config_payload: dict[str, Any],
+    stdin_raw: str | None = None,
 ) -> dict[str, Any]:
     bootstrap = defaults.get("bootstrap_samples") is not None
 
@@ -287,8 +312,13 @@ def _load_analysis_payload(
         defaults,
     )
     if input_path == "-":
-        raw = _read_stdin()
-        fmt = input_format or "json"
+        if stdin_raw is not None:
+            raw = stdin_raw
+            if not raw.strip():
+                raise ValueError("Stdin input is empty.")
+        else:
+            raw = _read_stdin()
+        fmt = input_format or ("json" if raw.lstrip().startswith("{") else "csv")
         if fmt == "json":
             return load_json(raw)
         rows = read_csv_text(raw)
@@ -506,18 +536,28 @@ def cli() -> None:
 
 
 @cli.command(epilog=ANALYZE_EPILOG)
+@click.argument(
+    "input_arg",
+    metavar="[INPUT]",
+    required=False,
+    type=click.Path(exists=True, allow_dash=True),
+)
 @click.option(
     "--input",
-    "input_path",
-    required=True,
+    "input_opt",
+    required=False,
+    default=None,
     type=click.Path(exists=True, allow_dash=True),
-    help="Path to input .json, .csv, .xlsx, or .xlsm, or '-' to read from stdin.",
+    help=(
+        "Path to input .json, .csv, .xlsx, or .xlsm, or '-' to read from stdin "
+        "(alias for positional INPUT)."
+    ),
 )
 @click.option(
     "--input-format",
     type=click.Choice(["json", "csv"]),
     default=None,
-    help="Input format for stdin (defaults to json) or to override file extension.",
+    help="Input format for stdin (auto-detected if omitted) or to override file extension.",
 )
 @click.option(
     "--sheet", required=False, default=None, help="Excel sheet name for .xlsx/.xlsm input."
@@ -654,7 +694,8 @@ def cli() -> None:
     ),
 )
 def analyze(
-    input_path: str,
+    input_arg: str | None,
+    input_opt: str | None,
     input_format: str | None,
     sheet: str | None,
     experiment_name: str | None,
@@ -681,6 +722,7 @@ def analyze(
             "--report '-' writes Markdown to stdout, which would collide with JSON output. "
             "Pass --output FILE to write the JSON to a file."
         )
+    input_path, stdin_raw = _resolve_analyze_input(input_arg, input_opt)
     _validate_sheet_option(input_path, input_format, sheet)
 
     if winsorize is not None and (not math.isfinite(winsorize) or not (0.5 < winsorize < 1.0)):
@@ -727,6 +769,7 @@ def analyze(
             sheet=sheet,
             defaults=defaults,
             config_payload=config_payload,
+            stdin_raw=stdin_raw,
         )
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc

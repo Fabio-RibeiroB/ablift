@@ -363,6 +363,89 @@ class StdinCliTests(unittest.TestCase):
         self.assertIn("--input-format", duration_help.output)
         self.assertIn("--input -", duration_help.output)
 
+    def test_analyze_positional_input_matches_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "exp.csv"
+            csv_path.write_text(CSV_AGGREGATED, encoding="utf-8")
+            json_path = Path(tmp) / "exp.json"
+            json_path.write_text(json.dumps(JSON_PAYLOAD), encoding="utf-8")
+
+            pos_csv = self.runner.invoke(cli, ["analyze", str(csv_path), "--samples", "2000"])
+            opt_csv = self.runner.invoke(
+                cli, ["analyze", "--input", str(csv_path), "--samples", "2000"]
+            )
+            pos_json = self.runner.invoke(cli, ["analyze", str(json_path)])
+            opt_json = self.runner.invoke(cli, ["analyze", "--input", str(json_path)])
+
+        for res in (pos_csv, opt_csv, pos_json, opt_json):
+            self.assertEqual(res.exit_code, 0, res.output)
+        self.assertEqual(json.loads(pos_csv.output), json.loads(opt_csv.output))
+        self.assertEqual(json.loads(pos_json.output), json.loads(opt_json.output))
+
+    def test_analyze_both_positional_and_flag_is_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "exp.csv"
+            path.write_text(CSV_AGGREGATED, encoding="utf-8")
+            res = self.runner.invoke(cli, ["analyze", str(path), "--input", str(path)])
+        self.assert_clean_error(res, code=2)
+        self.assertIn("not both", res.output)
+
+    def test_analyze_implicit_stdin_auto_detects_json_and_csv(self):
+        json_raw = "\n  " + json.dumps(JSON_PAYLOAD) + "\n"
+        res_json = self.runner.invoke(cli, ["analyze"], input=json_raw)
+        self.assertEqual(res_json.exit_code, 0, res_json.output)
+        self.assertEqual(json.loads(res_json.output)["experiment_name"], "stdin_json_exp")
+
+        res_csv = self.runner.invoke(
+            cli, ["analyze", "--samples", "2000"], input="\ufeff" + CSV_AGGREGATED
+        )
+        self.assertEqual(res_csv.exit_code, 0, res_csv.output)
+        csv_data = json.loads(res_csv.output)
+        self.assertEqual(csv_data["experiment_name"], "stdin")
+        self.assertEqual(csv_data["analysis_settings"]["primary_metric"], "conversion_rate")
+
+        res_dash_csv = self.runner.invoke(
+            cli, ["analyze", "-", "--samples", "2000"], input=CSV_ROW_LEVEL_CONVERSION
+        )
+        self.assertEqual(res_dash_csv.exit_code, 0, res_dash_csv.output)
+        self.assertEqual(
+            json.loads(res_dash_csv.output)["analysis_settings"]["input_interpretation"][
+                "source_type"
+            ],
+            "row_level",
+        )
+
+        res_opt_dash_csv = self.runner.invoke(
+            cli, ["analyze", "--input", "-", "--samples", "2000"], input=CSV_AGGREGATED
+        )
+        self.assertEqual(res_opt_dash_csv.exit_code, 0, res_opt_dash_csv.output)
+        self.assertEqual(json.loads(res_opt_dash_csv.output), csv_data)
+
+    def test_analyze_missing_input_on_tty_exits_2_without_reading(self):
+        from unittest.mock import patch
+
+        class FakeTty:
+            def isatty(self) -> bool:
+                return True
+
+            def read(self) -> str:
+                raise AssertionError("TTY stdin must not be read")
+
+        with patch("ablift.cli.click.get_text_stream", return_value=FakeTty()):
+            res = self.runner.invoke(cli, ["analyze"])
+        self.assert_clean_error(res, code=2)
+        self.assertIn("Missing input", res.output)
+        self.assertIn("--input", res.output)
+
+    def test_analyze_implicit_stdin_whitespace_and_sheet_errors(self):
+        ws = self.runner.invoke(cli, ["analyze"], input="   \n\t  ")
+        self.assert_clean_error(ws, code=1)
+        self.assertIn("empty", ws.output.lower())
+
+        sheet = self.runner.invoke(cli, ["analyze", "--sheet", "Sheet1"], input=CSV_AGGREGATED)
+        self.assert_clean_error(sheet, code=2)
+        self.assertIn("--sheet", sheet.output)
+
 
 if __name__ == "__main__":
     unittest.main()

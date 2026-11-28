@@ -268,13 +268,17 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 
 ## Stdin input
 
-Both `ablift analyze` and `ablift duration` accept `--input -` to read from stdin without creating temporary files:
+`ablift analyze` accepts a positional `INPUT` path (or `--input` as an alias, not both), or reads piped stdin implicitly when neither is passed and stdin is not a TTY. Both `ablift analyze` and `ablift duration` also accept `--input -` explicitly:
 
 ```bash
-# Analyze piped JSON (default format for analyze --input -)
-ablift example-input | ablift analyze --input -
+# Analyze a file using the positional INPUT argument
+ablift analyze examples/checkout_test.csv
 
-# Analyze piped CSV (pass --input-format csv)
+# Analyze piped JSON or CSV without --input or --input-format (auto-detected)
+ablift example-input | ablift analyze
+cat examples/conversion_multivariant.csv | ablift analyze
+
+# Explicit --input - and --input-format still work
 cat examples/conversion_multivariant.csv | ablift analyze --input - --input-format csv
 
 # Plan duration from piped JSON or CSV (auto-detected if --input-format is omitted)
@@ -283,8 +287,8 @@ cat examples/duration_inputs.csv | ablift duration --input - --input-format csv
 ```
 
 Notes:
-- For `analyze --input -`, stdin defaults to JSON. Pass `--input-format csv` for piped CSV (aggregated or row-level); `experiment_name` defaults to `"stdin"` unless `--experiment-name` is passed.
-- For `duration --input -`, omitting `--input-format` auto-detects JSON when the trimmed input starts with `{`, and treats other input as CSV.
+- When reading stdin in `analyze` or `duration`, omitting `--input-format` auto-detects JSON when the trimmed input starts with `{`, and treats other input as CSV. For piped CSV in `analyze`, `experiment_name` defaults to `"stdin"` unless `--experiment-name` is passed.
+- Running `ablift analyze` with no `INPUT` / `--input` on a TTY (or with no piped data) exits with code 2. Passing both a positional `INPUT` and `--input` also exits with code 2.
 - `--input-format {json,csv}` can also be used with file paths when the extension does not indicate the format.
 - `--sheet` is only valid for `.xlsx`/`.xlsm` files and is rejected with exit code 2 on stdin.
 
