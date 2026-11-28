@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: If you use ablift in research or a publication, please cite it as below.
-title: "ablift: Bayesian and sequential A/B/n experiment decisions from the command line"
+title: "ablift: an A/B testing maths toolkit for agents and pipelines"
 type: software
 authors:
   - name: Fabio-RibeiroB
