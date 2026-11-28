@@ -197,8 +197,9 @@ class SchemaCliTests(unittest.TestCase):
     def test_analyze_help_reflects_json_and_csv_overrides(self):
         res = self.runner.invoke(cli, ["analyze", "--help"])
         self.assertEqual(res.exit_code, 0, res.output)
-        self.assertNotIn("for CSV/XLSX input", res.output)
-        self.assertIn("JSON, CSV/XLSX, and stdin", res.output)
+        text = " ".join(res.output.split())  # independent of --help line wrapping
+        self.assertNotIn("for CSV/XLSX input", text)
+        self.assertIn("JSON, CSV/XLSX, and stdin", text)
 
 
 class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
@@ -398,6 +399,21 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             res = self.runner.invoke(cli, ["duration", "--input", "-"], input=json.dumps(req))
             self.assertEqual(res.exit_code, 0, f"{req}: {res.output}")
             self._assert_valid(json.loads(res.output), "duration-output")
+
+    def test_srm_output_validates_and_shares_the_analyze_srm_contract(self):
+        schema = self.schemas["srm-output"]
+        for visitors in ("50000,48500", "1,0,5", "control=900,treatment=100"):
+            res = self.runner.invoke(cli, ["srm", "--visitors", visitors])
+            self.assertEqual(res.exit_code, 0, res.output)
+            self._assert_valid(json.loads(res.output), "srm-output")
+        analyze_srm = self.schemas["analyze-output"]["$defs"]["SrmResult"]
+        self.assertEqual(
+            {k: v for k, v in schema["properties"].items() if k != "schema_version"},
+            analyze_srm["properties"],
+        )
+        self.assertEqual(schema["required"], ["schema_version", *analyze_srm["required"]])
+        srm_fields = [f.name for f in dataclasses.fields(SrmResult)]
+        self.assertEqual(sorted(analyze_srm["properties"]), sorted(srm_fields))
 
     def test_schemas_reject_invalid_payloads(self):
         self.assertTrue(validate_json_schema({}, self.schemas["analyze-input"]))

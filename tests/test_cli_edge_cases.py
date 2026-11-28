@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from click.testing import CliRunner
 from openpyxl import Workbook
@@ -89,6 +90,67 @@ class OutputFileTests(TmpDirCase):
         self.assertEqual(result.output.strip(), "")
         self.assertTrue(out.exists())
         self.assertTrue(report.read_text(encoding="utf-8").startswith("# A/B Analysis Report"))
+
+    def test_report_dash_prints_markdown_to_stdout_when_output_given(self):
+        src = self.write("in.csv", CSV_BASIC)
+        out = self.dir / "result.json"
+        report_file = self.dir / "expected.md"
+        with chdir(self.dir):
+            ref = self.run_cli(
+                [
+                    "analyze",
+                    "--input",
+                    src,
+                    "--output",
+                    out,
+                    "--report",
+                    report_file,
+                    "--samples",
+                    2000,
+                ]
+            )
+            self.assertEqual(ref.exit_code, 0, ref.output)
+            result = self.run_cli(
+                ["analyze", "--input", src, "--output", out, "--report", "-", "--samples", 2000]
+            )
+            dash_file = self.dir / "-"
+            dash_exists = dash_file.exists()
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertFalse(dash_exists, "must not create a literal '-' file")
+        self.assertEqual(result.output, report_file.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["experiment_name"], "in")
+
+    def test_report_dash_without_output_exits_2_and_creates_no_file(self):
+        src = self.write("in.csv", CSV_BASIC)
+        with chdir(self.dir):
+            result = self.run_cli(["analyze", "--input", src, "--report", "-", "--samples", 2000])
+            dash_exists = (self.dir / "-").exists()
+        self.assert_clean_error(result, code=2)
+        self.assertIn("--output", result.output)
+        self.assertFalse(dash_exists, "must not create a literal '-' file")
+
+        # --output - sends JSON to stdout too, so it collides with --report - the same way.
+        both = self.run_cli(["analyze", src, "--output", "-", "--report", "-", "--samples", 2000])
+        self.assert_clean_error(both, code=2)
+        self.assertIn("--output", both.output)
+
+    def test_output_dash_prints_json_to_stdout_for_every_command(self):
+        src = self.write("in.csv", CSV_BASIC)
+        commands = [
+            ["analyze", src, "--samples", 2000],
+            ["duration", "--method", "fixed", *DURATION_ARGS],
+            ["power", "--method", "fixed", "--baseline-rate", "0.08", "--n-per-variant", 10000],
+            ["schema", "power-output"],
+            ["srm", "--visitors", "10,12"],
+        ]
+        for args in commands:
+            with self.subTest(command=args[0]), chdir(self.dir):
+                plain = self.run_cli(args)
+                dashed = self.run_cli([*args, "--output", "-"])
+                dash_exists = (self.dir / "-").exists()
+            self.assertEqual(dashed.exit_code, 0, dashed.output)
+            self.assertFalse(dash_exists, "must not create a literal '-' file")
+            self.assertEqual(json.loads(dashed.output), json.loads(plain.output))
 
     def test_duration_output_creates_nested_dirs(self):
         out = self.dir / "x" / "y" / "plan.json"
@@ -495,21 +557,56 @@ class MetaCommandTests(TmpDirCase):
         section = result.output.split("Commands:")[1]
         names = [line.split()[0] for line in section.strip().splitlines() if line.strip()]
         self.assertEqual(
-            sorted(names), ["analyze", "doctor", "duration", "example-input", "power", "schema"]
+            sorted(names),
+            ["analyze", "doctor", "duration", "example-input", "power", "schema", "srm"],
         )
         self.assertNotIn("analyze-file", result.output)
         self.assertNotIn("example-duration-prompt", result.output)
 
-    def test_doctor_json_output(self):
-        result = self.run_cli(["doctor", "--json-output", "--strict"])
+    def test_doctor_prints_json_by_default(self):
+        result = self.run_cli(["doctor", "--strict"])
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertTrue(json.loads(result.output)["ok"])
+        data = json.loads(result.stdout)
+        self.assertEqual(next(iter(data)), "schema_version")
+        self.assertEqual(data["schema_version"], "1")
+        self.assertTrue(data["ok"])
+        self.assertIn("python_version", {c["name"] for c in data["checks"]})
 
     def test_doctor_text_output(self):
-        result = self.run_cli(["doctor"])
+        result = self.run_cli(["doctor", "--text"])
         self.assertEqual(result.exit_code, 0)
         self.assertIn("Doctor status: OK", result.output)
         self.assertIn("PASS python_version", result.output)
+
+    def test_doctor_json_output_is_a_hidden_deprecated_alias(self):
+        result = self.run_cli(["doctor", "--json-output", "--strict"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout), json.loads(self.run_cli(["doctor"]).stdout))
+        self.assertIn("deprecated", result.stderr)
+        self.assertNotIn("--json-output", self.run_cli(["doctor", "--help"]).output)
+        self.assert_clean_error(self.run_cli(["doctor", "--json-output", "--text"]), code=2)
+
+    def test_doctor_strict_exits_1_on_failure_in_both_formats(self):
+        failing = {
+            "ok": False,
+            "checks": [
+                {
+                    "name": "python_version",
+                    "passed": False,
+                    "detail": "3.10.0",
+                    "required": ">=3.11",
+                }
+            ],
+        }
+        with patch("ablift.cli.run_doctor", return_value=failing):
+            as_json = self.run_cli(["doctor", "--strict"])
+            as_text = self.run_cli(["doctor", "--strict", "--text"])
+            lenient = self.run_cli(["doctor"])
+        self.assertEqual(as_json.exit_code, 1)
+        self.assertFalse(json.loads(as_json.stdout)["ok"])
+        self.assertEqual(as_text.exit_code, 1)
+        self.assertIn("FAIL python_version", as_text.output)
+        self.assertEqual(lenient.exit_code, 0)
 
     def test_example_input_round_trips_through_analyze(self):
         example = self.run_cli(["example-input"])

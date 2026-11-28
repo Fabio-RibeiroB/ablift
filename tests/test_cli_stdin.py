@@ -356,12 +356,142 @@ class StdinCliTests(unittest.TestCase):
         analyze_help = self.runner.invoke(cli, ["analyze", "--help"])
         self.assertEqual(analyze_help.exit_code, 0, analyze_help.output)
         self.assertIn("--input-format", analyze_help.output)
-        self.assertIn("--input -", analyze_help.output)
+        self.assertIn("| ablift analyze -", analyze_help.output)
 
         duration_help = self.runner.invoke(cli, ["duration", "--help"])
         self.assertEqual(duration_help.exit_code, 0, duration_help.output)
         self.assertIn("--input-format", duration_help.output)
         self.assertIn("--input -", duration_help.output)
+
+    def test_analyze_positional_input_matches_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "exp.csv"
+            csv_path.write_text(CSV_AGGREGATED, encoding="utf-8")
+            json_path = Path(tmp) / "exp.json"
+            json_path.write_text(json.dumps(JSON_PAYLOAD), encoding="utf-8")
+
+            pos_csv = self.runner.invoke(cli, ["analyze", str(csv_path), "--samples", "2000"])
+            opt_csv = self.runner.invoke(
+                cli, ["analyze", "--input", str(csv_path), "--samples", "2000"]
+            )
+            pos_json = self.runner.invoke(cli, ["analyze", str(json_path)])
+            opt_json = self.runner.invoke(cli, ["analyze", "--input", str(json_path)])
+
+        for res in (pos_csv, opt_csv, pos_json, opt_json):
+            self.assertEqual(res.exit_code, 0, res.output)
+        self.assertEqual(json.loads(pos_csv.output), json.loads(opt_csv.output))
+        self.assertEqual(json.loads(pos_json.output), json.loads(opt_json.output))
+
+    def test_analyze_both_positional_and_flag_is_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "exp.csv"
+            path.write_text(CSV_AGGREGATED, encoding="utf-8")
+            res = self.runner.invoke(cli, ["analyze", str(path), "--input", str(path)])
+        self.assert_clean_error(res, code=2)
+        self.assertIn("not both", res.output)
+
+    def test_analyze_dash_auto_detects_json_and_csv(self):
+        json_raw = "\n  " + json.dumps(JSON_PAYLOAD) + "\n"
+        res_json = self.runner.invoke(cli, ["analyze", "-"], input=json_raw)
+        self.assertEqual(res_json.exit_code, 0, res_json.output)
+        self.assertEqual(json.loads(res_json.output)["experiment_name"], "stdin_json_exp")
+
+        # A UTF-8 BOM must not hide the leading "{" from auto-detection.
+        res_bom_json = self.runner.invoke(cli, ["analyze", "-"], input="\ufeff" + json_raw)
+        self.assertEqual(res_bom_json.exit_code, 0, res_bom_json.output)
+        self.assertEqual(json.loads(res_bom_json.output)["experiment_name"], "stdin_json_exp")
+
+        res_csv = self.runner.invoke(
+            cli, ["analyze", "-", "--samples", "2000"], input="\ufeff" + CSV_AGGREGATED
+        )
+        self.assertEqual(res_csv.exit_code, 0, res_csv.output)
+        csv_data = json.loads(res_csv.output)
+        self.assertEqual(csv_data["experiment_name"], "stdin")
+        self.assertEqual(csv_data["analysis_settings"]["primary_metric"], "conversion_rate")
+
+        res_dash_csv = self.runner.invoke(
+            cli, ["analyze", "-", "--samples", "2000"], input=CSV_ROW_LEVEL_CONVERSION
+        )
+        self.assertEqual(res_dash_csv.exit_code, 0, res_dash_csv.output)
+        self.assertEqual(
+            json.loads(res_dash_csv.output)["analysis_settings"]["input_interpretation"][
+                "source_type"
+            ],
+            "row_level",
+        )
+
+        res_opt_dash_csv = self.runner.invoke(
+            cli, ["analyze", "--input", "-", "--samples", "2000"], input=CSV_AGGREGATED
+        )
+        self.assertEqual(res_opt_dash_csv.exit_code, 0, res_opt_dash_csv.output)
+        self.assertEqual(json.loads(res_opt_dash_csv.output), csv_data)
+
+    def test_analyze_dash_detects_a_json_array_as_json(self):
+        res = self.runner.invoke(cli, ["analyze", "-"], input="[1, 2]")
+        self.assert_clean_error(res, code=1)
+        self.assertIn("'variants'", res.output)
+
+    def test_analyze_without_input_never_reads_stdin(self):
+        # Piped data is ignored unless asked for with '-': implicit reads hang callers
+        # whose stdin is an open pipe that never closes.
+        res = self.runner.invoke(cli, ["analyze"], input=CSV_AGGREGATED)
+        self.assert_clean_error(res, code=2)
+        self.assertIn("Missing input", res.output)
+        self.assertIn("'-'", res.output)
+
+    def test_analyze_without_input_exits_promptly_when_stdin_is_held_open(self):
+        import subprocess
+        import sys
+
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "ablift.cli", "analyze"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            code = proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            self.fail("ablift analyze with no input hung on an open stdin pipe")
+        finally:
+            assert proc.stdin is not None
+            proc.stdin.close()
+        assert proc.stderr is not None
+        stderr = proc.stderr.read()
+        proc.stdout and proc.stdout.close()
+        proc.stderr.close()
+        self.assertEqual(code, 2, stderr)
+        self.assertIn("Missing input", stderr)
+
+    def test_analyze_missing_input_on_tty_exits_2_without_reading(self):
+        from unittest.mock import patch
+
+        class FakeTty:
+            def isatty(self) -> bool:
+                return True
+
+            def read(self) -> str:
+                raise AssertionError("TTY stdin must not be read")
+
+        with patch("ablift.cli.click.get_text_stream", return_value=FakeTty()):
+            res = self.runner.invoke(cli, ["analyze"])
+        self.assert_clean_error(res, code=2)
+        self.assertIn("Missing input", res.output)
+        self.assertIn("--input", res.output)
+
+    def test_analyze_dash_with_blank_stdin_and_sheet_errors(self):
+        # '-' asked for stdin, so empty stdin is an input error (exit 1), not a usage error.
+        for blank in ("", "   \n\t  "):
+            res = self.runner.invoke(cli, ["analyze", "-"], input=blank)
+            self.assert_clean_error(res, code=1)
+            self.assertIn("Stdin input is empty", res.output)
+
+        sheet = self.runner.invoke(cli, ["analyze", "-", "--sheet", "Sheet1"], input=CSV_AGGREGATED)
+        self.assert_clean_error(sheet, code=2)
+        self.assertIn("--sheet", sheet.output)
 
 
 if __name__ == "__main__":
