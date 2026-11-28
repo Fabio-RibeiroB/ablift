@@ -11,11 +11,11 @@ from ablift.planning import (
 
 
 class PlanningTests(unittest.TestCase):
-    def test_fixed_horizon_matches_textbook_value(self):
-        # 4% -> 4.2%, alpha=0.05 two-sided, power=0.8: ~154k per arm.
+    def test_fixed_horizon_days_follow_per_arm_traffic(self):
+        # 154,304 = ceil(statsmodels samplesize_proportions_2indep_onetail); see test_stats_reference.py.
         plan = fixed_horizon_duration_conversion(0.04, 0.05, 50000)
         assert plan.n_per_variant is not None and plan.estimated_days is not None
-        self.assertTrue(150_000 < plan.n_per_variant < 158_000, plan.n_per_variant)
+        self.assertEqual(plan.n_per_variant, 154_304)
         self.assertAlmostEqual(plan.estimated_days, plan.n_per_variant / 25000)
 
     def test_bonferroni_increases_sample_size(self):
@@ -39,6 +39,7 @@ class PlanningTests(unittest.TestCase):
         for ci, ti in zip(c, t, strict=True):
             _, _, se = two_proportion_test(int(ci), n, int(ti), n)
             hits += msprt_statistic(ti / n - ci / n, se, tau) >= 20
+        # Seeded; Monte Carlo SE = sqrt(0.8 * 0.2 / 2000) ~= 0.009, so 0.04 is ~4.5 SE.
         self.assertAlmostEqual(hits / sims, power, delta=0.04)
         self.assertGreater(n, plan.diagnostics["fixed_horizon_n_per_variant"])
 
@@ -60,7 +61,22 @@ class PlanningTests(unittest.TestCase):
             sims=120,
             posterior_draws=800,
         )
-        self.assertIn("assurance_at_selected_day", plan.diagnostics)
+        # The first day reaching 80% assurance at 30k users/arm/day is day 2 (seeded).
+        self.assertEqual(plan.estimated_days, 2.0)
+        self.assertEqual(plan.n_per_variant, 60_000)
+        self.assertEqual(plan.n_total, 120_000)
+        self.assertGreaterEqual(plan.diagnostics["assurance_at_selected_day"], 0.8)
+        # Day 1 alone does not reach the target, so day 2 really is the first qualifying day.
+        one_day = bayesian_duration_conversion(
+            baseline_rate=0.04,
+            relative_mde=0.08,
+            daily_total_traffic=60000,
+            max_days=1,
+            sims=120,
+            posterior_draws=800,
+        )
+        self.assertIsNone(one_day.estimated_days)
+        self.assertIsNone(one_day.diagnostics["assurance_at_selected_day"])
 
 
 if __name__ == "__main__":
