@@ -87,6 +87,8 @@ class EngineTests(unittest.TestCase):
         result = analyze(parse_payload(payload))
         assert result.recommendation is not None
         self.assertEqual(result.recommendation.action, "investigate_data_quality")
+        self.assertEqual(result.recommendation.risk_flags, ["srm_detected"])
+        self.assertEqual(result.risk_flags, result.recommendation.risk_flags)
 
     def test_bayesian_without_decision_policy_returns_no_recommendation(self):
         payload = {
@@ -334,7 +336,8 @@ class SequentialGuaranteeTests(unittest.TestCase):
                 if msprt_statistic(t[k] / n - c[k] / n, se, 0.1 * p) >= 1 / alpha:
                     rejected += 1
                     break
-        # Peeking 50 times with a naive z-test gives roughly 25-30% false positives.
+        # Peeking 50 times with a naive z-test gives roughly 25-30% false positives. Seeded;
+        # 2000 sims give a Monte Carlo SE of ~0.005 at 5%, so alpha + 0.01 is ~2 SE of slack.
         self.assertLess(rejected / sims, alpha + 0.01)
 
     def test_rejects_invalid_tau(self):

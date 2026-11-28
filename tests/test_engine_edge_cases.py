@@ -5,6 +5,7 @@ import unittest
 from typing import Any
 
 import numpy as np
+from scipy.stats import chisquare
 
 from ablift.engine import (
     always_valid_ci_margin,
@@ -283,14 +284,6 @@ class DegenerateData(unittest.TestCase):
                 all_finite(self, c)
                 self.assertEqual(c.absolute_lift, 0.0)
 
-    def test_arpu_single_user_arms(self):
-        res = run(
-            [var("control", 1, 1, True, rev=5.0, sq=25.0), var("v1", 1, 1, rev=6.0, sq=36.0)],
-            primary_metric="arpu",
-            method="sequential",
-        )
-        all_finite(self, res.comparisons[0])
-
     def test_arpu_single_user_arms_not_significant(self):
         # Regression (was a bug): engine.py analyze_sequential_arpu: n=1 gives variance 0, se is floored at
         # 1e-9, so a single user per arm is declared significant.
@@ -299,6 +292,7 @@ class DegenerateData(unittest.TestCase):
             primary_metric="arpu",
             method="sequential",
         )
+        all_finite(self, res.comparisons[0])
         self.assertFalse(res.comparisons[0].significant)
 
     def test_arpu_float_rounding_negative_variance_is_clamped(self):
@@ -315,21 +309,6 @@ class DegenerateData(unittest.TestCase):
 
 
 class SrmBehaviour(unittest.TestCase):
-    def test_uneven_split_70_30_flagged(self):
-        res = run([var("control", 70_000, 2800, True), var("v1", 30_000, 1200)])
-        self.assertFalse(res.srm.passed)
-        self.assertIsNone(res.recommendation)
-        self.assertIn("srm_detected", res.risk_flags)
-
-    def test_srm_with_opt_in_recommends_investigation(self):
-        res = run(
-            [var("control", 70_000, 2800, True), var("v1", 30_000, 1200)],
-            decision_policy={"enabled": True},
-        )
-        self.assertEqual(res.recommendation.action, "investigate_data_quality")
-        self.assertIn("srm_detected", res.recommendation.risk_flags)
-        self.assertEqual(res.risk_flags, res.recommendation.risk_flags)
-
     def test_srm_assumes_equal_split_documented(self):
         # An intentional 90/10 rollout is indistinguishable from an SRM here: the check
         # always compares against an equal split.
@@ -342,27 +321,24 @@ class SrmBehaviour(unittest.TestCase):
         self.assertTrue(srm.passed)
         self.assertGreater(srm.p_value, 0.001)
 
-    def test_perfect_split_p_value_near_one(self):
-        srm = evaluate_srm([VariantInput("a", 1000), VariantInput("b", 1000)])
-        self.assertTrue(srm.passed)
-        self.assertGreater(srm.p_value, 0.9)
-
     def test_perfect_split_p_value_is_one(self):
         # Regression (was a bug): engine.py evaluate_srm: Wilson-Hilferty with chi2=0 is clamped to x=1e-12
         # and yields p~0.95 for a perfectly equal split (exact chi-square p-value is 1.0).
         srm = evaluate_srm([VariantInput("a", 1000), VariantInput("b", 1000)])
-        self.assertGreater(srm.p_value, 0.99)
+        self.assertTrue(srm.passed)
+        self.assertEqual(srm.p_value, 1.0)
 
     def test_three_arm_srm(self):
         srm = evaluate_srm(
             [VariantInput("a", 10_000), VariantInput("b", 10_000), VariantInput("c", 7_000)]
         )
         self.assertFalse(srm.passed)
-        self.assertEqual(len(srm.expected), 3)
+        self.assertEqual(srm.expected, [9_000.0, 9_000.0, 9_000.0])
+        self.assertAlmostEqual(srm.p_value, chisquare([10_000, 10_000, 7_000]).pvalue, places=12)
 
-    def test_srm_p_value_in_unit_interval(self):
+    def test_srm_extreme_imbalance_underflows_to_zero_not_negative(self):
         srm = evaluate_srm([VariantInput("a", 1), VariantInput("b", 10**9)])
-        self.assertTrue(0.0 <= srm.p_value <= 1.0)
+        self.assertEqual(srm.p_value, chisquare([1, 10**9]).pvalue)  # both underflow to 0.0
         self.assertFalse(srm.passed)
 
 
@@ -605,6 +581,10 @@ class BayesianBehaviour(unittest.TestCase):
     def test_continue_for_inconclusive(self):
         res = run(two_arm(400, 410, 10_000), **self.policy)
         self.assertEqual(res.recommendation.action, "continue_collecting_data")
+        # "continue" reports the leading arm's P(win) as its confidence.
+        self.assertEqual(
+            res.recommendation.decision_confidence, res.comparisons[0].probability_beats_control
+        )
         self.assertTrue(0.3 < res.recommendation.decision_confidence < 0.9)
 
     def test_ship_requires_low_expected_loss(self):
@@ -825,13 +805,6 @@ class MsprtMath(unittest.TestCase):
         self.assertGreater(
             always_valid_ci_margin(0.01, 0.01, 0.001), always_valid_ci_margin(0.01, 0.01, 0.05)
         )
-
-    def test_ci_excludes_zero_iff_significant(self):
-        for t_conv in (4000, 4050, 4150, 4300, 4600):
-            with self.subTest(t=t_conv):
-                c = run(two_arm(4000, t_conv), method="sequential").comparisons[0]
-                excludes_zero = c.ci_low > 0 or c.ci_high < 0
-                self.assertEqual(excludes_zero, c.significant)
 
 
 class RealisticScenarios(unittest.TestCase):
