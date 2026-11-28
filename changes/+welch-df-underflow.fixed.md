@@ -1,1 +1,0 @@
-Fixed-horizon ARPU no longer crashes with a `ZeroDivisionError` traceback when an arm's revenue variance is tiny enough (below about 1e-150) for its square to underflow in the Welch-Satterthwaite degrees of freedom.
