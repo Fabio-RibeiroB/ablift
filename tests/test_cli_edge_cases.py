@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from click.testing import CliRunner
 from openpyxl import Workbook
@@ -555,16 +556,48 @@ class MetaCommandTests(TmpDirCase):
         self.assertNotIn("analyze-file", result.output)
         self.assertNotIn("example-duration-prompt", result.output)
 
-    def test_doctor_json_output(self):
-        result = self.run_cli(["doctor", "--json-output", "--strict"])
+    def test_doctor_prints_json_by_default(self):
+        result = self.run_cli(["doctor", "--strict"])
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertTrue(json.loads(result.output)["ok"])
+        data = json.loads(result.stdout)
+        self.assertTrue(data["ok"])
+        self.assertIn("python_version", {c["name"] for c in data["checks"]})
 
     def test_doctor_text_output(self):
-        result = self.run_cli(["doctor"])
+        result = self.run_cli(["doctor", "--text"])
         self.assertEqual(result.exit_code, 0)
         self.assertIn("Doctor status: OK", result.output)
         self.assertIn("PASS python_version", result.output)
+
+    def test_doctor_json_output_is_a_hidden_deprecated_alias(self):
+        result = self.run_cli(["doctor", "--json-output", "--strict"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout), json.loads(self.run_cli(["doctor"]).stdout))
+        self.assertIn("deprecated", result.stderr)
+        self.assertNotIn("--json-output", self.run_cli(["doctor", "--help"]).output)
+        self.assert_clean_error(self.run_cli(["doctor", "--json-output", "--text"]), code=2)
+
+    def test_doctor_strict_exits_1_on_failure_in_both_formats(self):
+        failing = {
+            "ok": False,
+            "checks": [
+                {
+                    "name": "python_version",
+                    "passed": False,
+                    "detail": "3.10.0",
+                    "required": ">=3.11",
+                }
+            ],
+        }
+        with patch("ablift.cli.run_doctor", return_value=failing):
+            as_json = self.run_cli(["doctor", "--strict"])
+            as_text = self.run_cli(["doctor", "--strict", "--text"])
+            lenient = self.run_cli(["doctor"])
+        self.assertEqual(as_json.exit_code, 1)
+        self.assertFalse(json.loads(as_json.stdout)["ok"])
+        self.assertEqual(as_text.exit_code, 1)
+        self.assertIn("FAIL python_version", as_text.output)
+        self.assertEqual(lenient.exit_code, 0)
 
     def test_example_input_round_trips_through_analyze(self):
         example = self.run_cli(["example-input"])

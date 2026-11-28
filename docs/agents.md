@@ -31,9 +31,11 @@ When aggregating raw exposure and event tables in SQL before piping into `ablift
 Before running analyses in CI or an agent sandbox, check the environment:
 
 ```bash
-ablift doctor --strict        # exit 1 if any check fails
-ablift doctor --json-output   # machine-readable results
+ablift doctor --strict   # JSON results; exit 1 if any check fails
+ablift doctor --text     # human-readable results
 ```
+
+`doctor` prints JSON (`ok` plus a `checks` list) like every other command. The old `--json-output` flag is now a hidden, deprecated no-op that prints a warning on stderr; it will be removed in the next release.
 
 Exit codes:
 - `0`: success

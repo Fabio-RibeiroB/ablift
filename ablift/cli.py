@@ -1313,15 +1313,22 @@ def duration(
 
 @cli.command()
 @click.option("--strict", is_flag=True, help="Exit non-zero if any check fails.")
+@click.option("--text", is_flag=True, help="Print human-readable text instead of JSON.")
 @click.option(
-    "--json-output", "json_output", is_flag=True, help="Print machine-readable JSON output."
-)
-def doctor(strict: bool, json_output: bool) -> None:
-    """Run environment and dependency checks for agents/CI."""
-    result = run_doctor()
+    "--json-output", "json_output", is_flag=True, hidden=True
+)  # deprecated no-op; remove next release
+def doctor(strict: bool, text: bool, json_output: bool) -> None:
+    """Run environment and dependency checks for agents/CI (JSON by default)."""
     if json_output:
-        click.echo(json.dumps(result, indent=2))
-    else:
+        if text:
+            raise click.UsageError("--json-output and --text conflict; drop --json-output.")
+        click.echo(
+            "Warning: --json-output is deprecated and will be removed; doctor prints JSON "
+            "by default.",
+            err=True,
+        )
+    result = run_doctor()
+    if text:
         status = "OK" if result["ok"] else "FAIL"
         click.echo(f"Doctor status: {status}")
         for check in result["checks"]:
@@ -1329,6 +1336,8 @@ def doctor(strict: bool, json_output: bool) -> None:
             click.echo(
                 f"- {icon} {check['name']}: {check['detail']} (required {check['required']})"
             )
+    else:
+        click.echo(json.dumps(result, indent=2))
     if strict and not result["ok"]:
         raise SystemExit(1)
 

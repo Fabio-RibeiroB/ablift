@@ -77,7 +77,7 @@ Also included:
 | `ablift power` | Power for a given sample size, or the smallest lift it can detect |
 | `ablift schema` | Print the JSON Schema for inputs and outputs |
 | `ablift example-input` | Print a starter JSON input |
-| `ablift doctor` | Check the environment (`--strict` fails CI on problems, `--json-output` for agents) |
+| `ablift doctor` | Check the environment as JSON (`--strict` fails CI on problems, `--text` for humans) |
 
 Run `ablift <command> --help` for every option.
 
