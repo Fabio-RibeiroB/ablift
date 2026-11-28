@@ -208,6 +208,7 @@ class TestCupedStatisticalProperties:
                     false_positives += 1
                     break
         # alpha = 0.05 and mSPRT is always-valid, so peeking 10 times must not inflate it.
+        # Seeded, so deterministic; a naive z-test peeking 10 times would sit near 0.15-0.20.
         assert false_positives / trials <= 0.05
 
     def test_type_i_error_preserved_under_null_arpu_and_conversion(self) -> None:
@@ -417,8 +418,9 @@ class TestCupedMethodsAndDiagnostics:
             assert res.comparisons[0].degrees_of_freedom is not None
             assert "Welch t-statistic:" in report
         elif method == "sequential":
-            assert res.comparisons[0].e_value is not None
-            assert res.comparisons[0].e_value > res.comparisons[0].e_threshold
+            e_value, e_threshold = res.comparisons[0].e_value, res.comparisons[0].e_threshold
+            assert e_value is not None and e_threshold is not None
+            assert e_value > e_threshold
         else:
             assert res.analysis_settings.priors["family"] == "cuped_normal_inverse_gamma"
             assert res.bayesian_arms is not None

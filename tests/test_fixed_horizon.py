@@ -69,6 +69,9 @@ class FixedHorizonConversionTests(unittest.TestCase):
                     x2, n2, x1, n1, method="newcombe", compare="diff", alpha=alpha
                 )
 
+                assert comp.test_statistic is not None and comp.p_value is not None
+                assert comp.raw_p_value is not None
+                assert comp.ci_low is not None and comp.ci_high is not None
                 self.assertAlmostEqual(comp.test_statistic, float(ref_z), places=10)
                 self.assertAlmostEqual(comp.raw_p_value, float(ref_p), places=10)
                 self.assertAlmostEqual(comp.p_value, float(ref_p), places=10)
@@ -129,11 +132,15 @@ class FixedHorizonConversionTests(unittest.TestCase):
             alpha=0.05,
         )
 
+        two_arm_raw_p = two_arm.comparisons[0].raw_p_value
+        assert two_arm_raw_p is not None
         self.assertTrue(two_arm.comparisons[0].significant)
-        self.assertGreater(two_arm.comparisons[0].raw_p_value, 0.025)
-        self.assertLess(two_arm.comparisons[0].raw_p_value, 0.05)
+        self.assertGreater(two_arm_raw_p, 0.025)
+        self.assertLess(two_arm_raw_p, 0.05)
 
         comp_v1 = three_arm.comparisons[0]
+        assert comp_v1.p_value is not None and comp_v1.raw_p_value is not None
+        assert comp_v1.ci_low is not None and comp_v1.ci_high is not None
         self.assertFalse(comp_v1.significant)
         self.assertAlmostEqual(comp_v1.p_value, comp_v1.raw_p_value * 2.0, places=12)
 
@@ -163,6 +170,8 @@ class FixedHorizonConversionTests(unittest.TestCase):
             )
         )
         comp = result.comparisons[0]
+        assert comp.p_value is not None
+        assert comp.ci_low is not None and comp.ci_high is not None
         self.assertAlmostEqual(comp.p_value, 1.0)
         self.assertFalse(comp.significant)
         # 0/500 vs 0/500 is not certainty of zero difference (Wald gave [0, 0], see #38).
@@ -212,6 +221,10 @@ class FixedHorizonArpuTests(unittest.TestCase):
                 ref = ttest_ind(t_vals, c_vals, equal_var=False)
                 ref_ci = ref.confidence_interval(confidence_level=1.0 - alpha)
 
+                assert comp.test_statistic is not None and comp.p_value is not None
+                assert comp.raw_p_value is not None
+                assert comp.ci_low is not None and comp.ci_high is not None
+                assert comp.degrees_of_freedom is not None
                 self.assertAlmostEqual(comp.test_statistic, float(ref.statistic), places=10)
                 self.assertAlmostEqual(comp.degrees_of_freedom, float(ref.df), places=9)
                 self.assertAlmostEqual(comp.raw_p_value, float(ref.pvalue), places=10)

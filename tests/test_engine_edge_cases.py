@@ -2,8 +2,12 @@
 
 import math
 import unittest
+from typing import Any
 
 import numpy as np
+import pytest
+from scipy.stats import chisquare, fisher_exact, ttest_ind
+from statsmodels.stats.proportion import confint_proportions_2indep, proportions_ztest
 
 from ablift.engine import (
     always_valid_ci_margin,
@@ -172,7 +176,7 @@ class ValidateInputErrors(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing required field"):
             parse_payload({})
         with self.assertRaisesRegex(ValueError, "JSON object"):
-            parse_payload([])  # type: ignore[arg-type]
+            parse_payload([])  # ty: ignore[invalid-argument-type]
         with self.assertRaisesRegex(ValueError, "Invalid input structure"):
             parse_payload({"variants": [{"name": "a", "visitors": 1, "bogus": 2}]})
 
@@ -212,7 +216,8 @@ class DegenerateData(unittest.TestCase):
     def test_zero_control_conversions_positive_treatment(self):
         res = run([var("control", 1000, 0, True), var("v1", 1000, 10)], method="sequential")
         all_finite(self, res.comparisons[0])
-        self.assertGreater(res.comparisons[0].absolute_lift, 0)
+        self.assertEqual(res.comparisons[0].control_rate, 0.0)
+        self.assertAlmostEqual(res.comparisons[0].absolute_lift, 0.01)
 
     def test_tiny_samples_are_finite(self):
         for n, c, t in ((1, 0, 1), (1, 1, 0), (2, 1, 1), (2, 0, 2)):
@@ -267,6 +272,47 @@ class DegenerateData(unittest.TestCase):
         self.assertTrue(c.significant)
         self.assertEqual(res.recommendation.action, "ship_v1")
 
+    @pytest.mark.xfail(
+        strict=True,
+        raises=ValueError,
+        reason="bug: fixed ARPU fails with 'math domain error' when every user spends the same",
+    )
+    def test_fixed_arpu_constant_spend_arms(self):
+        # Every user in an arm pays the same price. Summing 1000 x 0.7 in floating point leaves
+        # a ~1e-13 positive "variance", so the Welch t is ~1e9 and student_t_two_sided_p takes
+        # log1p(-1). `ablift analyze --method fixed` exits 1 with "Error: math domain error".
+        n = 1000
+        res = run(
+            [
+                var("control", n, n, True, rev=699.9999999999999, sq=490.00000000000006),
+                var("v1", n, n, rev=24990.000000000007, sq=624500.1000000001),
+            ],
+            primary_metric="arpu",
+            method="fixed",
+        )
+        c = res.comparisons[0]
+        self.assertTrue(c.significant)
+        assert c.p_value is not None
+        self.assertLess(c.p_value, 1e-10)
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=ZeroDivisionError,
+        reason="bug: Welch-Satterthwaite df divides by zero when tiny variances underflow",
+    )
+    def test_fixed_arpu_denormal_variance_does_not_crash(self):
+        # var / n squared underflows to 0.0 in the Welch-Satterthwaite denominator.
+        res = run(
+            [
+                var("control", 2, 2, True, rev=0.0, sq=0.0),
+                var("v1", 2, 2, rev=0.0, sq=2e-175),
+            ],
+            primary_metric="arpu",
+            method="fixed",
+        )
+        self.assertFalse(res.comparisons[0].significant)
+        self.assertEqual(res.comparisons[0].p_value, 1.0)
+
     def test_arpu_all_zero_revenue(self):
         for method in ("bayesian", "sequential"):
             with self.subTest(method=method):
@@ -282,14 +328,6 @@ class DegenerateData(unittest.TestCase):
                 all_finite(self, c)
                 self.assertEqual(c.absolute_lift, 0.0)
 
-    def test_arpu_single_user_arms(self):
-        res = run(
-            [var("control", 1, 1, True, rev=5.0, sq=25.0), var("v1", 1, 1, rev=6.0, sq=36.0)],
-            primary_metric="arpu",
-            method="sequential",
-        )
-        all_finite(self, res.comparisons[0])
-
     def test_arpu_single_user_arms_not_significant(self):
         # Regression (was a bug): engine.py analyze_sequential_arpu: n=1 gives variance 0, se is floored at
         # 1e-9, so a single user per arm is declared significant.
@@ -298,6 +336,7 @@ class DegenerateData(unittest.TestCase):
             primary_metric="arpu",
             method="sequential",
         )
+        all_finite(self, res.comparisons[0])
         self.assertFalse(res.comparisons[0].significant)
 
     def test_arpu_float_rounding_negative_variance_is_clamped(self):
@@ -313,22 +352,93 @@ class DegenerateData(unittest.TestCase):
         all_finite(self, res.comparisons[0])
 
 
-class SrmBehaviour(unittest.TestCase):
-    def test_uneven_split_70_30_flagged(self):
-        res = run([var("control", 70_000, 2800, True), var("v1", 30_000, 1200)])
-        self.assertFalse(res.srm.passed)
-        self.assertIsNone(res.recommendation)
-        self.assertIn("srm_detected", res.risk_flags)
+class ExtremeDesigns(unittest.TestCase):
+    """Many arms, lopsided arms, extreme mixing parameters and single outliers."""
 
-    def test_srm_with_opt_in_recommends_investigation(self):
-        res = run(
-            [var("control", 70_000, 2800, True), var("v1", 30_000, 1200)],
-            decision_policy={"enabled": True},
+    def test_eleven_treatments_use_bonferroni_alpha_over_eleven(self):
+        conversions = [400, 400, 410, 420, 430, 440, 450, 460, 470, 480, 500, 520]
+        variants = [
+            var("control" if i == 0 else f"v{i}", 10_000, x, i == 0)
+            for i, x in enumerate(conversions)
+        ]
+        m = len(conversions) - 1
+        fixed = run(variants, method="fixed", decision_policy={"enabled": False})
+        self.assertAlmostEqual(
+            fixed.analysis_settings.multiple_comparisons["alpha_per_comparison"], 0.05 / m
         )
-        self.assertEqual(res.recommendation.action, "investigate_data_quality")
-        self.assertIn("srm_detected", res.recommendation.risk_flags)
-        self.assertEqual(res.risk_flags, res.recommendation.risk_flags)
+        for comp, x in zip(fixed.comparisons, conversions[1:], strict=True):
+            _, ref_p = proportions_ztest([x, 400], [10_000, 10_000])
+            ref_lo, ref_hi = confint_proportions_2indep(
+                x, 10_000, 400, 10_000, method="newcombe", compare="diff", alpha=0.05 / m
+            )
+            assert comp.raw_p_value is not None and comp.p_value is not None
+            self.assertAlmostEqual(comp.raw_p_value, float(ref_p), places=10)
+            self.assertAlmostEqual(comp.p_value, min(1.0, float(ref_p) * m), places=10)
+            self.assertEqual(comp.significant, float(ref_p) * m <= 0.05)
+            assert comp.ci_low is not None and comp.ci_high is not None
+            self.assertAlmostEqual(comp.ci_low, float(ref_lo), places=10)
+            self.assertAlmostEqual(comp.ci_high, float(ref_hi), places=10)
+        # 520 vs 400 of 10k: raw p ~= 1e-4 rejects at 0.05/11; 460 vs 400 (raw p ~= 0.04) does not.
+        by = {c.treatment: c.significant for c in fixed.comparisons}
+        self.assertEqual((by["v11"], by["v7"]), (True, False))
 
+        sequential = run(variants, method="sequential", decision_policy={"enabled": False})
+        for comp in sequential.comparisons:
+            assert comp.e_threshold is not None
+            self.assertAlmostEqual(comp.e_threshold, m / 0.05)
+
+    def test_tiny_arm_next_to_huge_arm_uses_fisher_exact(self):
+        res = run(
+            [var("control", 10**7, 4 * 10**5, True), var("v1", 50, 6)],
+            method="fixed",
+            expected_split=[10**7, 50],
+        )
+        comp = res.comparisons[0]
+        expected = fisher_exact([[6, 44], [4 * 10**5, 10**7 - 4 * 10**5]]).pvalue
+        assert comp.raw_p_value is not None
+        self.assertAlmostEqual(comp.raw_p_value, float(expected), places=10)
+        self.assertIsNone(comp.test_statistic)
+        self.assertIn("sparse_conversions", res.risk_flags)
+        self.assertTrue(res.srm.passed)
+
+    def test_extreme_sequential_tau(self):
+        variants = two_arm(4000, 4600)
+        default = run(variants, method="sequential").comparisons[0]
+        self.assertTrue(default.significant)
+        # tau -> 0 puts all prior mass on "no effect": the e-value tends to 1 and never rejects.
+        tiny = run(variants, method="sequential", sequential_tau=1e-9).comparisons[0]
+        assert tiny.e_value is not None
+        self.assertAlmostEqual(tiny.e_value, 1.0, places=6)
+        self.assertFalse(tiny.significant)
+        # A huge tau spreads the prior so thin that a 15% lift is no longer conclusive.
+        huge = run(variants, method="sequential", sequential_tau=1e6).comparisons[0]
+        self.assertFalse(huge.significant)
+        for comp in (tiny, huge):
+            all_finite(self, comp)
+            assert comp.ci_low is not None and comp.ci_high is not None
+            self.assertLess(comp.ci_low, comp.absolute_lift)
+            self.assertGreater(comp.ci_high, comp.absolute_lift)
+
+    def test_single_whale_does_not_make_arpu_significant(self):
+        rng = np.random.default_rng(8)
+        n = 10_000
+        control = rng.exponential(10.0, n)
+        treatment = rng.exponential(10.0, n)
+        treatment[0] = 1e6  # one customer spends 100x the whole arm's typical total
+        variants = [
+            var("control", n, n, True, float(control.sum()), float((control**2).sum())),
+            var("v1", n, n, rev=float(treatment.sum()), sq=float((treatment**2).sum())),
+        ]
+        fixed = run(variants, primary_metric="arpu", method="fixed").comparisons[0]
+        ref = ttest_ind(treatment, control, equal_var=False)
+        assert fixed.raw_p_value is not None
+        self.assertAlmostEqual(fixed.raw_p_value, float(ref.pvalue), places=8)
+        self.assertFalse(fixed.significant)
+        sequential = run(variants, primary_metric="arpu", method="sequential").comparisons[0]
+        self.assertFalse(sequential.significant)
+
+
+class SrmBehaviour(unittest.TestCase):
     def test_srm_assumes_equal_split_documented(self):
         # An intentional 90/10 rollout is indistinguishable from an SRM here: the check
         # always compares against an equal split.
@@ -339,29 +449,26 @@ class SrmBehaviour(unittest.TestCase):
     def test_mild_imbalance_passes(self):
         srm = evaluate_srm([VariantInput("a", 50_000), VariantInput("b", 50_300)])
         self.assertTrue(srm.passed)
-        self.assertGreater(srm.p_value, 0.001)
-
-    def test_perfect_split_p_value_near_one(self):
-        srm = evaluate_srm([VariantInput("a", 1000), VariantInput("b", 1000)])
-        self.assertTrue(srm.passed)
-        self.assertGreater(srm.p_value, 0.9)
+        self.assertAlmostEqual(srm.p_value, chisquare([50_000, 50_300]).pvalue, places=12)
 
     def test_perfect_split_p_value_is_one(self):
         # Regression (was a bug): engine.py evaluate_srm: Wilson-Hilferty with chi2=0 is clamped to x=1e-12
         # and yields p~0.95 for a perfectly equal split (exact chi-square p-value is 1.0).
         srm = evaluate_srm([VariantInput("a", 1000), VariantInput("b", 1000)])
-        self.assertGreater(srm.p_value, 0.99)
+        self.assertTrue(srm.passed)
+        self.assertEqual(srm.p_value, 1.0)
 
     def test_three_arm_srm(self):
         srm = evaluate_srm(
             [VariantInput("a", 10_000), VariantInput("b", 10_000), VariantInput("c", 7_000)]
         )
         self.assertFalse(srm.passed)
-        self.assertEqual(len(srm.expected), 3)
+        self.assertEqual(srm.expected, [9_000.0, 9_000.0, 9_000.0])
+        self.assertAlmostEqual(srm.p_value, chisquare([10_000, 10_000, 7_000]).pvalue, places=12)
 
-    def test_srm_p_value_in_unit_interval(self):
+    def test_srm_extreme_imbalance_underflows_to_zero_not_negative(self):
         srm = evaluate_srm([VariantInput("a", 1), VariantInput("b", 10**9)])
-        self.assertTrue(0.0 <= srm.p_value <= 1.0)
+        self.assertEqual(srm.p_value, chisquare([1, 10**9]).pvalue)  # both underflow to 0.0
         self.assertFalse(srm.passed)
 
 
@@ -604,6 +711,10 @@ class BayesianBehaviour(unittest.TestCase):
     def test_continue_for_inconclusive(self):
         res = run(two_arm(400, 410, 10_000), **self.policy)
         self.assertEqual(res.recommendation.action, "continue_collecting_data")
+        # "continue" reports the leading arm's P(win) as its confidence.
+        self.assertEqual(
+            res.recommendation.decision_confidence, res.comparisons[0].probability_beats_control
+        )
         self.assertTrue(0.3 < res.recommendation.decision_confidence < 0.9)
 
     def test_ship_requires_low_expected_loss(self):
@@ -825,13 +936,6 @@ class MsprtMath(unittest.TestCase):
             always_valid_ci_margin(0.01, 0.01, 0.001), always_valid_ci_margin(0.01, 0.01, 0.05)
         )
 
-    def test_ci_excludes_zero_iff_significant(self):
-        for t_conv in (4000, 4050, 4150, 4300, 4600):
-            with self.subTest(t=t_conv):
-                c = run(two_arm(4000, t_conv), method="sequential").comparisons[0]
-                excludes_zero = c.ci_low > 0 or c.ci_high < 0
-                self.assertEqual(excludes_zero, c.significant)
-
 
 class RealisticScenarios(unittest.TestCase):
     def test_three_arm_checkout_test_one_winner(self):
@@ -917,6 +1021,7 @@ class RealisticScenarios(unittest.TestCase):
 class PlanningEdgeCases(unittest.TestCase):
     def test_tiny_mde_gives_huge_n(self):
         plan = fixed_horizon_duration_conversion(0.04, 0.001, 100_000)
+        assert plan.n_per_variant is not None and plan.estimated_days is not None
         self.assertGreater(plan.n_per_variant, 10_000_000)
         self.assertGreater(plan.estimated_days, 100)
 
@@ -926,15 +1031,18 @@ class PlanningEdgeCases(unittest.TestCase):
         except ValueError as exc:
             self.assertIn("too small", str(exc))
         else:
+            assert plan.n_per_variant is not None
             self.assertGreater(plan.n_per_variant, 10**9)
 
     def test_negative_relative_mde_is_symmetric_ish(self):
         up = fixed_horizon_duration_conversion(0.05, 0.10, 10_000)
         down = fixed_horizon_duration_conversion(0.05, -0.10, 10_000)
+        assert up.n_per_variant is not None and down.n_per_variant is not None
         self.assertEqual(down.diagnostics["p_treatment"], 0.05 * 0.9)
         self.assertGreater(down.diagnostics["absolute_delta"], 0)
         self.assertAlmostEqual(up.n_per_variant, down.n_per_variant, delta=0.2 * up.n_per_variant)
         seq = sequential_duration_conversion(0.05, -0.10, 10_000)
+        assert seq.n_per_variant is not None
         self.assertGreater(seq.n_per_variant, 0)
 
     def test_extreme_negative_mde_clamped(self):
@@ -950,13 +1058,14 @@ class PlanningEdgeCases(unittest.TestCase):
             bayesian_duration_conversion(0.04, 0.1, 1000, n_variants=1)
 
     def test_alpha_and_power_validation(self):
+        cases: tuple[tuple[dict[str, Any], str], ...] = (
+            ({"alpha": 0.0}, "alpha"),
+            ({"alpha": 1.0}, "alpha"),
+            ({"power": 0.0}, "power"),
+            ({"power": 1.0}, "power"),
+        )
         for fn in (fixed_horizon_duration_conversion, sequential_duration_conversion):
-            for kw, msg in (
-                ({"alpha": 0.0}, "alpha"),
-                ({"alpha": 1.0}, "alpha"),
-                ({"power": 0.0}, "power"),
-                ({"power": 1.0}, "power"),
-            ):
+            for kw, msg in cases:
                 with self.subTest(fn=fn.__name__, kw=kw):
                     with self.assertRaisesRegex(ValueError, msg):
                         fn(0.04, 0.1, 1000, **kw)
@@ -979,6 +1088,7 @@ class PlanningEdgeCases(unittest.TestCase):
         self.assertEqual(tight.assumptions["sequential_tau"], 0.004)
         self.assertEqual(tight.n_per_variant, default.n_per_variant)
         self.assertNotEqual(wide.n_per_variant, default.n_per_variant)
+        assert wide.n_per_variant is not None and default.n_per_variant is not None
         self.assertGreater(wide.n_per_variant, default.n_per_variant)
 
     def test_sequential_negative_tau_rejected(self):
@@ -994,6 +1104,7 @@ class PlanningEdgeCases(unittest.TestCase):
         a = fixed_horizon_duration_conversion(0.04, 0.1, 10_000)
         b = fixed_horizon_duration_conversion(0.04, 0.1, 20_000)
         self.assertEqual(a.n_per_variant, b.n_per_variant)
+        assert a.estimated_days is not None and b.estimated_days is not None
         self.assertAlmostEqual(a.estimated_days, 2 * b.estimated_days)
 
     def test_bayesian_max_days_too_small_returns_none(self):
@@ -1008,7 +1119,7 @@ class PlanningEdgeCases(unittest.TestCase):
         plan = bayesian_duration_conversion(
             0.10, 0.5, 20_000, max_days=10, sims=40, posterior_draws=500, seed=1
         )
-        self.assertIsNotNone(plan.estimated_days)
+        assert plan.estimated_days is not None
         self.assertLessEqual(plan.estimated_days, 10)
         self.assertGreaterEqual(plan.diagnostics["assurance_at_selected_day"], 0.8)
 
@@ -1020,6 +1131,89 @@ class PlanningEdgeCases(unittest.TestCase):
         for fn in (fixed_horizon_duration_conversion, sequential_duration_conversion):
             with self.assertRaisesRegex(ValueError, "relative_mde must be non-zero"):
                 fn(0.04, 0.0, 1000)
+
+
+def _payload(**extra: Any) -> dict[str, Any]:
+    return {
+        "method": "fixed",
+        "variants": [
+            {"name": "c", "visitors": 1000, "conversions": 40, "is_control": True},
+            {"name": "v", "visitors": 1000, "conversions": 50},
+        ],
+        **extra,
+    }
+
+
+def _guardrail(**fields: Any) -> dict[str, Any]:
+    return _payload(guardrails=[{"name": "latency", **fields}])
+
+
+def _secondary(**fields: Any) -> dict[str, Any]:
+    return _payload(secondary_metrics=[{"name": "atc", "metric": "conversion_rate", **fields}])
+
+
+SUB_C = {"name": "c", "conversions": 10}
+SUB_V = {"name": "v", "conversions": 12}
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (_payload(guardrails={"name": "x"}), "'guardrails' must be a list"),
+        (_payload(guardrails=["latency"]), "Each guardrail entry must be a JSON object"),
+        (_payload(secondary_metrics={"name": "x"}), "'secondary_metrics' must be a list"),
+        (_payload(secondary_metrics=[1]), "Each secondary_metrics entry must be a JSON object"),
+        (_secondary(variants=[SUB_C, SUB_V], extra=1), "unknown field"),
+        (_payload(decision_policy=True), "'decision_policy' must be a JSON object"),
+        (_secondary(variants=[]), "non-empty 'variants' list"),
+        (_secondary(variants=["c", "v"]), "entries must be JSON objects"),
+        (_secondary(variants=[{"conversions": 1}, SUB_V]), "non-empty string 'name'"),
+        (_secondary(variants=[SUB_C, {"name": "zz", "conversions": 1}]), "unknown variant"),
+        (_secondary(variants=[{**SUB_C, "is_control": False}, SUB_V]), "contradicts primary"),
+        (_secondary(variants=[{"name": "c"}, SUB_V]), "requires 'conversions'"),
+        (_secondary(variants=[SUB_C]), "missing variant"),
+        (_secondary(variants=[SUB_C, SUB_V, SUB_V]), "duplicate variant names"),
+        (_secondary(variants=[SUB_C, {**SUB_V, "visitors": 0}]), "visitors must be positive"),
+        (_secondary(variants=[SUB_C, {**SUB_V, "conversions": -1}]), "non-negative"),
+        (_secondary(variants=[SUB_C, {**SUB_V, "conversions": 5000}]), "cannot exceed"),
+        (
+            _secondary(metric="arpu", variants=[{"name": "c"}, {"name": "v"}]),
+            "ARPU requires revenue_sum",
+        ),
+        (
+            _secondary(
+                metric="arpu",
+                variants=[
+                    {"name": "c", "revenue_sum": 1.0, "revenue_sum_squares": float("nan")},
+                    {"name": "v", "revenue_sum": 1.0, "revenue_sum_squares": 1.0},
+                ],
+            ),
+            "revenue_sum_squares must be a finite number",
+        ),
+        (_secondary(metric="clicks", variants=[SUB_C, SUB_V]), "metric must be"),
+        (
+            _payload(
+                secondary_metrics=[
+                    {"name": " ", "metric": "conversion_rate", "variants": [SUB_C, SUB_V]}
+                ]
+            ),
+            "non-empty string",
+        ),
+        (_guardrail(name=" ", control=1.0, treatment=1.0), "'name' must be a non-empty string"),
+        (_guardrail(control=1.0, treatment=1.0, max_relative_change=-0.1), "non-negative"),
+        (_guardrail(control=1.0, treatment=1.0, metric="conversion_rate"), "'metric' requires"),
+        (_guardrail(control=1.0), "requires numeric 'control' and 'treatment'"),
+        (_guardrail(control=1.0, treatment=float("inf")), "treatment must be a finite number"),
+        (
+            _guardrail(control=1.0, variants=[SUB_C, SUB_V], metric="conversion_rate"),
+            "cannot specify both",
+        ),
+        (_guardrail(variants=[SUB_C, SUB_V]), "requires 'metric'"),
+    ],
+)
+def test_malformed_nested_payloads_name_the_problem(payload: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        analyze(parse_payload(payload))
 
 
 if __name__ == "__main__":

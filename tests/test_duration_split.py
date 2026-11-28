@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from statistics import NormalDist
+from typing import Any
 
 import numpy as np
 import pytest
@@ -32,7 +34,7 @@ from ablift.schemas import get_schema
 def _independent_fixed_two_proportion_n(
     p1: float,
     p2: float,
-    split: list[float],
+    split: Sequence[float],
     alpha: float = 0.05,
     power: float = 0.8,
 ) -> tuple[list[int], int]:
@@ -208,6 +210,7 @@ def test_sequential_conversion_with_split_achieves_target_power() -> None:
     for ci, ti in zip(c, t, strict=True):
         _, _, se = two_proportion_test(int(ci), n_c, int(ti), n_t)
         hits += msprt_statistic(ti / n_t - ci / n_c, se, tau) >= 20
+    # Seeded; Monte Carlo SE = sqrt(0.8 * 0.2 / 2000) ~= 0.009, so 0.04 is ~4.5 SE.
     assert hits / sims == pytest.approx(power, abs=0.04)
 
     equal = sequential_duration_conversion(baseline, mde, 10_000, power=power)
@@ -244,6 +247,7 @@ def test_sequential_arpu_with_split_achieves_target_power() -> None:
     for cm, tm, cv_i, tv_i in zip(c_means, t_means, c_vars, t_vars, strict=True):
         se = math.sqrt(float(cv_i) / n_c + float(tv_i) / n_t)
         hits += msprt_statistic(float(tm - cm), se, tau) >= 20
+    # Seeded; Monte Carlo SE = sqrt(0.8 * 0.2 / 2000) ~= 0.009, so 0.04 is ~4.5 SE.
     assert hits / sims == pytest.approx(power, abs=0.04)
 
 
@@ -331,6 +335,7 @@ def test_no_split_output_is_unchanged() -> None:
     assert fixed_conv_eq.assumptions["expected_split"] == [0.5, 0.5]
     assert fixed_conv.n_per_variant == fixed_conv_eq.n_per_variant
     assert fixed_conv.n_by_variant == [fixed_conv.n_per_variant, fixed_conv.n_per_variant]
+    assert fixed_conv.n_per_variant is not None
     assert fixed_conv.n_total == fixed_conv.n_per_variant * 2
     assert fixed_conv.estimated_days == pytest.approx(fixed_conv_eq.estimated_days)
 
@@ -435,6 +440,7 @@ def test_power_with_split_matches_statsmodels_and_simulation() -> None:
     rejections = sum(
         proportions_ztest([b, a], [n_t, n_c])[1] <= 0.05 for a, b in zip(x_c, x_t, strict=True)
     )
+    # Seeded; 3000 sims give a Monte Carlo SE <= 0.5 / sqrt(3000) ~= 0.009, so 0.025 ~ 2.7 SE.
     assert res_conv.power == pytest.approx(rejections / sims, abs=0.025)
 
 
@@ -883,7 +889,9 @@ def test_round_trip_sweep_never_underpowers(seed: int) -> None:
 
 def test_bayesian_conversion_sizes_for_smallest_treatment_arm() -> None:
     """With three arms, the smaller treatment share must drive the duration."""
-    kwargs = dict(baseline_rate=0.05, relative_mde=0.2, daily_total_traffic=5_000, n_variants=3)
+    kwargs: dict[str, Any] = dict(
+        baseline_rate=0.05, relative_mde=0.2, daily_total_traffic=5_000, n_variants=3
+    )
     uneven = bayesian_duration_conversion(**kwargs, expected_split=[0.6, 0.3, 0.1], max_days=120)
     even = bayesian_duration_conversion(**kwargs, expected_split=[0.6, 0.2, 0.2], max_days=120)
     assert uneven.estimated_days is not None and even.estimated_days is not None
@@ -895,7 +903,7 @@ def test_bayesian_arpu_treatment_noise_uses_treatment_n() -> None:
 
     Holding the control share at 50% isolates the treatment arm's own sample size.
     """
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         baseline_mean=50.0,
         baseline_sd=100.0,
         relative_mde=0.1,

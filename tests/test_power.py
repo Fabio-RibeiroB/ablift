@@ -1,6 +1,7 @@
 """`ablift power`: achieved power and minimum detectable effect for a fixed sample size."""
 
 import json
+from typing import Any
 
 import numpy as np
 import pytest
@@ -58,6 +59,7 @@ def test_conversion_power_matches_simulated_z_test():
     rejections = sum(
         proportions_ztest([b, a], [n, n])[1] <= 0.05 for a, b in zip(x1, x2, strict=True)
     )
+    # Seeded; 4000 sims give a Monte Carlo SE <= 0.5 / sqrt(4000) ~= 0.008, so 0.025 ~ 3 SE.
     assert res.power == pytest.approx(rejections / sims, abs=0.025)
 
 
@@ -190,3 +192,38 @@ def test_unreachable_power_is_a_clean_error():
     res = run("--baseline-rate", "0.5", "--n-per-variant", "3")
     assert res.exit_code == 1
     assert "increase the sample size" in res.output
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"n_variants": 1}, "n_variants must be at least 2"),
+        ({"alpha": 1.0}, "alpha must be in"),
+        ({"relative_mde": None, "power": 1.0}, "power must be in"),
+        ({"n_total": 20_000}, "exactly one of n_per_variant or n_total"),
+        ({"n_per_variant": None}, "exactly one of n_per_variant or n_total"),
+        ({"expected_split": [0.5, 0.5]}, "Use n_total"),
+        ({"n_per_variant": 1}, "n_per_variant must be at least 2"),
+        ({"n_per_variant": True}, "n_per_variant must be at least 2"),
+        ({"n_per_variant": None, "n_total": 3}, "n_total must be at least 4"),
+        ({"n_per_variant": None, "n_total": 10, "expected_split": [0.95, 0.05]}, "at least 2"),
+        ({"power": 0.8}, "exactly one of relative_mde"),
+        ({"relative_mde": None}, "exactly one of relative_mde"),
+        ({"method": "bayesian"}, "method must be"),
+        ({"metric": "ratio"}, "metric must be"),
+        ({"baseline_rate": None}, "baseline_rate is required"),
+        ({"metric": "arpu", "baseline_rate": None}, "baseline_mean is required"),
+        ({"method": "sequential", "sequential_tau": -1.0}, "sequential_tau must be positive"),
+    ],
+)
+def test_power_analysis_rejects_invalid_arguments(overrides: dict[str, Any], message: str) -> None:
+    kwargs: dict[str, Any] = {
+        "metric": "conversion_rate",
+        "method": "fixed",
+        "n_per_variant": 10_000,
+        "relative_mde": 0.1,
+        "baseline_rate": 0.05,
+        **overrides,
+    }
+    with pytest.raises(ValueError, match=message):
+        power_analysis(**kwargs)

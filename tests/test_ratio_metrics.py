@@ -207,24 +207,26 @@ class RatioEngineIntegrationTests(unittest.TestCase):
             comp = result.comparisons[0]
             self.assertEqual(comp.metric, "ratio")
             self.assertGreater(comp.absolute_lift, 0.0)
-            self.assertIsNotNone(comp.ci_low)
-            self.assertIsNotNone(comp.ci_high)
+            assert comp.ci_low is not None and comp.ci_high is not None
             self.assertGreater(comp.ci_low, 0.0)
 
             if method == "fixed":
                 self.assertTrue(comp.significant)
                 self.assertIsNotNone(comp.test_statistic)
                 self.assertIsNone(comp.degrees_of_freedom)
+                assert comp.p_value is not None
                 self.assertLess(comp.p_value, 0.01)
             elif method == "sequential":
                 self.assertTrue(comp.significant)
+                assert comp.e_value is not None and comp.e_threshold is not None
                 self.assertGreater(comp.e_value, comp.e_threshold)
             else:
                 self.assertEqual(
                     result.analysis_settings.priors, {"family": "delta_normal_asymptotic"}
                 )
+                assert comp.probability_beats_control is not None
                 self.assertGreater(comp.probability_beats_control, 0.99)
-                self.assertIsNotNone(result.recommendation)
+                assert result.recommendation is not None
                 self.assertEqual(result.recommendation.action, "ship_treatment_1")
 
             report = build_markdown_report(result)
@@ -238,10 +240,11 @@ class RatioEngineIntegrationTests(unittest.TestCase):
         self.assertEqual(len(fixed_res.comparisons), 2)
         self.assertEqual(fixed_res.analysis_settings.multiple_comparisons["n_comparisons"], 2)
         for comp in fixed_res.comparisons:
+            assert comp.p_value is not None and comp.raw_p_value is not None
             self.assertAlmostEqual(comp.p_value, min(1.0, comp.raw_p_value * 2.0), places=12)
 
         bayes_res = analyze(parse_payload(self._build_payload(method="bayesian", n_treatments=2)))
-        self.assertIsNotNone(bayes_res.bayesian_arms)
+        assert bayes_res.bayesian_arms is not None
         self.assertEqual(len(bayes_res.bayesian_arms), 3)
         self.assertAlmostEqual(
             sum(a.probability_best for a in bayes_res.bayesian_arms), 1.0, places=6
@@ -315,7 +318,9 @@ class RatioEngineIntegrationTests(unittest.TestCase):
 
         self.assertFalse(result.guardrails_passed)
         self.assertEqual(result.guardrails[0].mode, "statistical")
-        self.assertEqual(result.guardrails[0].comparison.metric, "ratio")
+        guardrail_comparison = result.guardrails[0].comparison
+        assert guardrail_comparison is not None
+        self.assertEqual(guardrail_comparison.metric, "ratio")
         self.assertIsNone(result.recommendation)
         self.assertIn("guardrail_failure", result.risk_flags)
         self.assertEqual(len(result.secondary_metrics), 1)
@@ -382,15 +387,12 @@ class RatioConnectorsAndCliTests(unittest.TestCase):
         self.assertAlmostEqual(
             row_res.comparisons[0].treatment_rate, json_res.comparisons[0].treatment_rate, places=12
         )
-        self.assertAlmostEqual(
-            row_res.comparisons[0].p_value, json_res.comparisons[0].p_value, places=12
-        )
-        self.assertAlmostEqual(
-            row_res.comparisons[0].ci_low, json_res.comparisons[0].ci_low, places=12
-        )
-        self.assertAlmostEqual(
-            row_res.comparisons[0].ci_high, json_res.comparisons[0].ci_high, places=12
-        )
+        # Optional fields: compare exactly-equal None-ness and values together.
+        for field in ("p_value", "ci_low", "ci_high"):
+            row_value = getattr(row_res.comparisons[0], field)
+            json_value = getattr(json_res.comparisons[0], field)
+            assert row_value is not None and json_value is not None, field
+            self.assertAlmostEqual(row_value, json_value, places=12, msg=field)
 
     def test_aggregated_ratio_csv_auto_detects_ratio_metric(self):
         rows = [
