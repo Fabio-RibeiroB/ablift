@@ -197,8 +197,9 @@ class SchemaCliTests(unittest.TestCase):
     def test_analyze_help_reflects_json_and_csv_overrides(self):
         res = self.runner.invoke(cli, ["analyze", "--help"])
         self.assertEqual(res.exit_code, 0, res.output)
-        self.assertNotIn("for CSV/XLSX input", res.output)
-        self.assertIn("JSON, CSV/XLSX, and stdin", res.output)
+        text = " ".join(res.output.split())  # independent of --help line wrapping
+        self.assertNotIn("for CSV/XLSX input", text)
+        self.assertIn("JSON, CSV/XLSX, and stdin", text)
 
 
 class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):

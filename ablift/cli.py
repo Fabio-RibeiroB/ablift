@@ -71,6 +71,54 @@ def _emit_analysis(result, output_path: str | None, report_path: str | None) -> 
         _write_text(report_path, build_markdown_report(result))
 
 
+# `--help` sections for commands with many options. Order here is the order in --help.
+IO = "Input/Output"
+METHOD = "Method"
+ASSUMPTIONS = "Planning assumptions"
+FIXED_SEQ = "Fixed and sequential"
+BAYES = "Bayesian"
+SEQ = "Sequential"
+VR = "Variance reduction"
+ROBUST = "Robustness"
+RECS = "Recommendations"
+HELP_SECTIONS: tuple[str, ...] = (IO, METHOD, ASSUMPTIONS, FIXED_SEQ, SEQ, BAYES, VR, ROBUST, RECS)
+
+
+class SectionedOption(click.Option):
+    """A Click option that names the ``--help`` section it is listed under."""
+
+    def __init__(self, *args: Any, help_section: str, **kwargs: Any) -> None:
+        if help_section not in HELP_SECTIONS:
+            raise ValueError(f"Unknown help section {help_section!r}; add it to HELP_SECTIONS.")
+        super().__init__(*args, **kwargs)
+        self.help_section = help_section
+
+
+def _option(section: str, *param_decls: str, **attrs: Any):
+    """``click.option`` for a ``SectionedCommand``: ``section`` picks its ``--help`` heading."""
+    return click.option(*param_decls, cls=SectionedOption, help_section=section, **attrs)
+
+
+class SectionedCommand(click.Command):
+    """A command whose ``--help`` lists options under ``HELP_SECTIONS`` headings.
+
+    Declare options with ``_option(SECTION, "--flag", ...)``; anything else, such as
+    ``--help``, is listed last under "Options".
+    """
+
+    def format_options(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        rows: dict[str, list[tuple[str, str]]] = {}
+        for param in self.get_params(ctx):
+            record = param.get_help_record(ctx)
+            if record is not None:
+                section = getattr(param, "help_section", "Options")
+                rows.setdefault(section, []).append(record)
+        for title in (*HELP_SECTIONS, "Options"):
+            if title in rows:
+                with formatter.section(title):
+                    formatter.write_dl(rows[title])
+
+
 _ATOMIC_MERGE_KEYS = {"expected_split"}
 
 
@@ -532,14 +580,15 @@ def cli() -> None:
     """Agent-friendly CLI for Bayesian, sequential (mSPRT), and fixed-horizon A/B/n experiment analysis and planning."""
 
 
-@cli.command(epilog=ANALYZE_EPILOG)
+@cli.command(cls=SectionedCommand, epilog=ANALYZE_EPILOG)
 @click.argument(
     "input_arg",
     metavar="[INPUT]",
     required=False,
     type=click.Path(exists=True, allow_dash=True),
 )
-@click.option(
+@_option(
+    IO,
     "--input",
     "input_opt",
     required=False,
@@ -550,22 +599,25 @@ def cli() -> None:
         "(alias for positional INPUT)."
     ),
 )
-@click.option(
+@_option(
+    IO,
     "--input-format",
     type=click.Choice(["json", "csv"]),
     default=None,
     help="Input format for stdin (auto-detected if omitted) or to override file extension.",
 )
-@click.option(
-    "--sheet", required=False, default=None, help="Excel sheet name for .xlsx/.xlsm input."
+@_option(
+    IO, "--sheet", required=False, default=None, help="Excel sheet name for .xlsx/.xlsm input."
 )
-@click.option(
+@_option(
+    IO,
     "--experiment-name",
     required=False,
     default=None,
     help="Optional experiment name override (applies to JSON, CSV/XLSX, and stdin inputs).",
 )
-@click.option(
+@_option(
+    METHOD,
     "--method",
     type=click.Choice(["bayesian", "sequential", "fixed"]),
     default=None,
@@ -575,7 +627,8 @@ def cli() -> None:
         "[default: bayesian]"
     ),
 )
-@click.option(
+@_option(
+    METHOD,
     "--primary-metric",
     type=click.Choice(["conversion_rate", "arpu", "ratio"]),
     default=None,
@@ -584,7 +637,8 @@ def cli() -> None:
         "[default: conversion_rate]"
     ),
 )
-@click.option(
+@_option(
+    ROBUST,
     "--winsorize",
     type=float,
     default=None,
@@ -593,7 +647,8 @@ def cli() -> None:
         "Rejected on aggregated or non-ARPU inputs."
     ),
 )
-@click.option(
+@_option(
+    ROBUST,
     "--bootstrap-samples",
     type=int,
     default=None,
@@ -601,7 +656,8 @@ def cli() -> None:
         "Optional percentile bootstrap resample count (>= 100) for row-level ARPU CI cross-check."
     ),
 )
-@click.option(
+@_option(
+    VR,
     "--covariate-column",
     type=str,
     default=None,
@@ -610,7 +666,8 @@ def cli() -> None:
         "reduction on row-level conversion_rate or arpu CSV/XLSX input."
     ),
 )
-@click.option(
+@_option(
+    RECS,
     "--recommend/--no-recommend",
     "recommend",
     default=None,
@@ -619,43 +676,50 @@ def cli() -> None:
         "(off by default across all methods; overrides input and config)."
     ),
 )
-@click.option(
+@_option(
+    RECS,
     "--prob-threshold",
     type=float,
     default=None,
     help="Bayesian probability-to-win threshold for recommendations (implies --recommend). [default: 0.95]",
 )
-@click.option(
+@_option(
+    RECS,
     "--max-expected-loss",
     type=float,
     default=None,
     help="Bayesian expected-loss threshold for recommendations (implies --recommend). [default: 0.001]",
 )
-@click.option(
+@_option(
+    METHOD,
     "--alpha",
     type=float,
     default=None,
     help="Family-wise alpha override (overrides input and config). [default: 0.05]",
 )
-@click.option(
+@_option(
+    SEQ,
     "--sequential-tau",
     type=float,
     default=None,
     help="mSPRT mixing parameter (prior std on effect size; sequential only). Defaults to 10% of control baseline.",
 )
-@click.option(
+@_option(
+    BAYES,
     "--samples",
     type=int,
     default=None,
     help="Bayesian posterior sample count override. [default: 50000]",
 )
-@click.option(
+@_option(
+    BAYES,
     "--random-seed",
     type=int,
     default=None,
     help="Random seed override for Bayesian sampling or ARPU bootstrap. [default: 7]",
 )
-@click.option(
+@_option(
+    METHOD,
     "--expected-split",
     type=str,
     default=None,
@@ -664,7 +728,8 @@ def cli() -> None:
         "(e.g. '0.9,0.1' or '90,10') or name=weight pairs (e.g. 'control=0.8,v1=0.2')."
     ),
 )
-@click.option(
+@_option(
+    IO,
     "--no-config",
     "no_config",
     is_flag=True,
@@ -673,14 +738,16 @@ def cli() -> None:
         "reports the config file that was applied."
     ),
 )
-@click.option(
+@_option(
+    IO,
     "--output",
     "output_path",
     required=False,
     type=click.Path(allow_dash=True),
     help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
-@click.option(
+@_option(
+    IO,
     "--report",
     "report_path",
     required=False,
@@ -856,14 +923,16 @@ _ARPU_ONLY = ("baseline_mean", "baseline_sd", "baseline_cv")
 _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
 
 
-@cli.command(epilog=DURATION_EPILOG)
-@click.option(
+@cli.command(cls=SectionedCommand, epilog=DURATION_EPILOG)
+@_option(
+    METHOD,
     "--metric",
     type=click.Choice(["conversion_rate", "arpu"]),
     default=None,
     help="Primary metric to plan for. [default: conversion_rate]",
 )
-@click.option(
+@_option(
+    METHOD,
     "--method",
     type=click.Choice(["sequential", "fixed", "bayesian"]),
     default=None,
@@ -871,40 +940,57 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
     "matches 'analyze --method sequential' (mSPRT), 'fixed' a single planned look, "
     "'bayesian' 'analyze --method bayesian'.",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--baseline-rate",
     type=float,
     default=None,
     help="Baseline conversion rate, decimal (e.g. 0.04; for --metric conversion_rate).",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--baseline-mean",
     type=float,
     default=None,
     help="Baseline ARPU mean (for --metric arpu).",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--baseline-sd",
     type=float,
     default=None,
     help="Baseline ARPU standard deviation (for --metric arpu; mutually exclusive with --baseline-cv).",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--baseline-cv",
     type=float,
     default=None,
     help="Baseline ARPU coefficient of variation, sd / |mean| (for --metric arpu; mutually exclusive with --baseline-sd).",
 )
-@click.option(
-    "--relative-mde", type=float, default=None, help="Relative MDE, decimal (e.g. 0.05 for +5%)."
+@_option(
+    ASSUMPTIONS,
+    "--relative-mde",
+    type=float,
+    default=None,
+    help="Relative MDE, decimal (e.g. 0.05 for +5%).",
 )
-@click.option(
-    "--daily-traffic", type=int, default=None, help="Total daily traffic across all variants."
+@_option(
+    ASSUMPTIONS,
+    "--daily-traffic",
+    type=int,
+    default=None,
+    help="Total daily traffic across all variants.",
 )
-@click.option(
-    "--n-variants", type=int, default=None, help="Variants including control. [default: 2]"
+@_option(
+    ASSUMPTIONS,
+    "--n-variants",
+    type=int,
+    default=None,
+    help="Variants including control. [default: 2]",
 )
-@click.option(
+@_option(
+    ASSUMPTIONS,
     "--expected-split",
     type=str,
     default=None,
@@ -913,40 +999,45 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
         "positive numbers (e.g. '0.9,0.1' or '80,10,10'). Normalized to sum to 1."
     ),
 )
-@click.option("--alpha", type=float, default=None, help="Family-wise alpha. [default: 0.05]")
-@click.option("--power", type=float, default=None, help="Target power. [default: 0.8]")
-@click.option(
+@_option(FIXED_SEQ, "--alpha", type=float, default=None, help="Family-wise alpha. [default: 0.05]")
+@_option(FIXED_SEQ, "--power", type=float, default=None, help="Target power. [default: 0.8]")
+@_option(
+    SEQ,
     "--sequential-tau",
     type=float,
     default=None,
     help="mSPRT mixing parameter. Defaults to 10% of the baseline rate or mean.",
 )
-@click.option(
-    "--prob-threshold", type=float, default=None, help="Bayesian P(win) threshold. [default: 0.95]"
+@_option(
+    BAYES,
+    "--prob-threshold",
+    type=float,
+    default=None,
+    help="Bayesian P(win) threshold. [default: 0.95]",
 )
-@click.option(
+@_option(
+    BAYES,
     "--max-expected-loss",
     type=float,
     default=None,
     help="Bayesian expected-loss threshold. [default: 0.001]",
 )
-@click.option(
+@_option(
+    BAYES,
     "--assurance-target",
     type=float,
     default=None,
     help="Bayesian probability of reaching a decision. [default: 0.8]",
 )
-@click.option(
-    "--max-days", type=int, default=None, help="Bayesian search horizon in days. [default: 60]"
+@_option(
+    BAYES,
+    "--max-days",
+    type=int,
+    default=None,
+    help="Bayesian search horizon in days. [default: 60]",
 )
-@click.option(
-    "--output",
-    "output_path",
-    required=False,
-    type=click.Path(allow_dash=True),
-    help="Path to output JSON. If omitted or '-', writes to stdout.",
-)
-@click.option(
+@_option(
+    IO,
     "--input",
     "input_path",
     required=False,
@@ -954,13 +1045,22 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
     help="CSV/XLSX/JSON file or '-' for stdin (metric, baseline_rate / baseline_mean + "
     "baseline_sd|cv, relative_mde, daily_traffic, ...). CLI flags override input values.",
 )
-@click.option(
+@_option(
+    IO,
     "--input-format",
     type=click.Choice(["json", "csv"]),
     default=None,
     help="Input format for stdin (auto-detected if omitted) or to override file extension.",
 )
-@click.option("--sheet", required=False, default=None, help="Excel sheet name for duration input.")
+@_option(IO, "--sheet", required=False, default=None, help="Excel sheet name for duration input.")
+@_option(
+    IO,
+    "--output",
+    "output_path",
+    required=False,
+    type=click.Path(allow_dash=True),
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
+)
 def duration(
     metric: str | None,
     method: str | None,
