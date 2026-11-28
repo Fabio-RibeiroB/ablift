@@ -5,6 +5,7 @@ import unittest
 from typing import Any
 
 import numpy as np
+import pytest
 from scipy.stats import chisquare
 
 from ablift.engine import (
@@ -268,6 +269,47 @@ class DegenerateData(unittest.TestCase):
         all_finite(self, c)
         self.assertTrue(c.significant)
         self.assertEqual(res.recommendation.action, "ship_v1")
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=ValueError,
+        reason="bug: fixed ARPU fails with 'math domain error' when every user spends the same",
+    )
+    def test_fixed_arpu_constant_spend_arms(self):
+        # Every user in an arm pays the same price. Summing 1000 x 0.7 in floating point leaves
+        # a ~1e-13 positive "variance", so the Welch t is ~1e9 and student_t_two_sided_p takes
+        # log1p(-1). `ablift analyze --method fixed` exits 1 with "Error: math domain error".
+        n = 1000
+        res = run(
+            [
+                var("control", n, n, True, rev=699.9999999999999, sq=490.00000000000006),
+                var("v1", n, n, rev=24990.000000000007, sq=624500.1000000001),
+            ],
+            primary_metric="arpu",
+            method="fixed",
+        )
+        c = res.comparisons[0]
+        self.assertTrue(c.significant)
+        assert c.p_value is not None
+        self.assertLess(c.p_value, 1e-10)
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=ZeroDivisionError,
+        reason="bug: Welch-Satterthwaite df divides by zero when tiny variances underflow",
+    )
+    def test_fixed_arpu_denormal_variance_does_not_crash(self):
+        # var / n squared underflows to 0.0 in the Welch-Satterthwaite denominator.
+        res = run(
+            [
+                var("control", 2, 2, True, rev=0.0, sq=0.0),
+                var("v1", 2, 2, rev=0.0, sq=2e-175),
+            ],
+            primary_metric="arpu",
+            method="fixed",
+        )
+        self.assertFalse(res.comparisons[0].significant)
+        self.assertEqual(res.comparisons[0].p_value, 1.0)
 
     def test_arpu_all_zero_revenue(self):
         for method in ("bayesian", "sequential"):

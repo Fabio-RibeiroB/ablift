@@ -249,3 +249,24 @@ def test_arpu_posterior_probability_matches_student_t_marginals() -> None:
     p_win, _ = integrate.quad(lambda m: post_c.pdf(m) * post_t.sf(m), lo, hi, limit=200)
     # 200k draws: MC SE <= 0.0011, so abs=0.006 is > 5 SE.
     assert comp.probability_beats_control == pytest.approx(p_win, abs=0.006)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason="bug: student_t_two_sided_p computes log1p(-1) once t**2 / (df + t**2) rounds to 1",
+)
+@pytest.mark.parametrize(("t", "df"), [(1e9, 1.0), (1e9, 30.0), (-3e9, 5.0)])
+def test_student_t_two_sided_p_handles_huge_t(t: float, df: float) -> None:
+    expected = 2.0 * stats.t.sf(abs(t), df)
+    assert student_t_two_sided_p(t, df) == pytest.approx(expected, rel=1e-6, abs=1e-300)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason="bug: student_t_two_sided_p computes log(0) once t**2 / (df + t**2) underflows to 0",
+)
+def test_student_t_two_sided_p_handles_vanishing_t() -> None:
+    # t**2 = 1e-320 is a nonzero subnormal, but dividing by df = 1e5 underflows to 0.0.
+    assert student_t_two_sided_p(1e-160, 1e5) == 1.0
