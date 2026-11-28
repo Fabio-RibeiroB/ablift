@@ -1,0 +1,111 @@
+"""The CLI exit-code contract: 0 on success, 1 on bad data, 2 on bad usage, never a traceback.
+
+Command-specific error cases live with their commands (test_power.py, test_schema.py,
+test_cli_edge_cases.py); this file checks the contract across commands.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner, Result
+
+from ablift.cli import cli
+
+CHECKOUT = str(Path(__file__).resolve().parents[1] / "examples" / "checkout_test.csv")
+DURATION = ["duration", "--method", "fixed", "--baseline-rate", "0.04", "--relative-mde", "0.05"]
+DURATION += ["--daily-traffic", "10000"]
+POWER = ["power", "--method", "fixed", "--baseline-rate", "0.04", "--n-per-variant", "20000"]
+POWER += ["--relative-mde", "0.05"]
+
+
+def invoke(args: list[str], stdin: str | None = None) -> Result:
+    return CliRunner().invoke(cli, args, input=stdin)
+
+
+def assert_clean_failure(result: Result, code: int) -> None:
+    assert result.exit_code == code, result.output
+    # Click raised SystemExit itself: no exception escaped from ablift.
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Error:" in result.output
+    assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["analyze", "--input", CHECKOUT],
+        DURATION,
+        POWER,
+        ["schema", "analyze-output"],
+        ["example-input"],
+    ],
+    ids=["analyze", "duration", "power", "schema", "example-input"],
+)
+def test_success_exits_zero_with_json_on_stdout(args: list[str]) -> None:
+    result = invoke(args)
+    assert result.exit_code == 0, result.output
+    assert isinstance(json.loads(result.output), dict)
+
+
+@pytest.mark.parametrize(
+    ("args", "stdin"),
+    [
+        # Conversions above visitors: valid usage, impossible data.
+        (
+            ["analyze", "--input", "-", "--input-format", "csv"],
+            "variant,visitors,conversions\ncontrol,100,140\nv1,100,10\n",
+        ),
+        (["analyze", "--input", "-", "--input-format", "json"], '{"variants": ['),
+        (["analyze", "--input", "-", "--input-format", "csv"], "variant,visitors,conversions\n"),
+    ],
+    ids=["conversions-exceed-visitors", "malformed-json", "empty-table"],
+)
+def test_bad_data_exits_one(args: list[str], stdin: str | None) -> None:
+    assert_clean_failure(invoke(args, stdin), 1)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["analyze", "--input", CHECKOUT, "--no-such-flag"],
+        ["analyze", "--input", CHECKOUT, "--method", "frequentist"],
+        ["duration", "--method", "fixed", "--baseline-rate", "0.04"],
+        ["power", "--method", "fixed", "--baseline-rate", "0.04", "--relative-mde", "0.05"],
+        ["no-such-command"],
+    ],
+    ids=[
+        "unknown-flag",
+        "bad-choice",
+        "missing-duration-assumptions",
+        "power-without-n",
+        "unknown-command",
+    ],
+)
+def test_bad_usage_exits_two(args: list[str]) -> None:
+    assert_clean_failure(invoke(args), 2)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug: an unwritable --output or --report path escapes as a Python traceback",
+)
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["analyze", "--input", CHECKOUT, "--output"],
+        ["analyze", "--input", CHECKOUT, "--report"],
+        [*DURATION, "--output"],
+        [*POWER, "--output"],
+        ["schema", "--all", "--output"],
+    ],
+    ids=["analyze-output", "analyze-report", "duration-output", "power-output", "schema-output"],
+)
+def test_unwritable_output_is_a_clean_error(args: list[str], tmp_path: Path) -> None:
+    # A path under a regular file cannot be created even by root, unlike a chmod-ed directory.
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("")
+    assert_clean_failure(invoke([*args, str(blocker / "out.json")]), 1)
