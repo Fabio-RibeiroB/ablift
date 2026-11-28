@@ -579,7 +579,10 @@ def _validate_analyze_method_flags(
 @click.group()
 @click.version_option(package_name="ablift", prog_name="ablift")
 def cli() -> None:
-    """Agent-friendly CLI for Bayesian, sequential (mSPRT), and fixed-horizon A/B/n experiment analysis and planning."""
+    """The A/B testing maths toolkit for agents: analysis, power, sample size and data-quality checks.
+
+    Bayesian, sequential (mSPRT) and fixed-horizon methods, with JSON in and JSON out.
+    """
 
 
 @cli.command(cls=SectionedCommand, epilog=ANALYZE_EPILOG)
