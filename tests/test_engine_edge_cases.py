@@ -216,7 +216,8 @@ class DegenerateData(unittest.TestCase):
     def test_zero_control_conversions_positive_treatment(self):
         res = run([var("control", 1000, 0, True), var("v1", 1000, 10)], method="sequential")
         all_finite(self, res.comparisons[0])
-        self.assertGreater(res.comparisons[0].absolute_lift, 0)
+        self.assertEqual(res.comparisons[0].control_rate, 0.0)
+        self.assertAlmostEqual(res.comparisons[0].absolute_lift, 0.01)
 
     def test_tiny_samples_are_finite(self):
         for n, c, t in ((1, 0, 1), (1, 1, 0), (2, 1, 1), (2, 0, 2)):
@@ -448,7 +449,7 @@ class SrmBehaviour(unittest.TestCase):
     def test_mild_imbalance_passes(self):
         srm = evaluate_srm([VariantInput("a", 50_000), VariantInput("b", 50_300)])
         self.assertTrue(srm.passed)
-        self.assertGreater(srm.p_value, 0.001)
+        self.assertAlmostEqual(srm.p_value, chisquare([50_000, 50_300]).pvalue, places=12)
 
     def test_perfect_split_p_value_is_one(self):
         # Regression (was a bug): engine.py evaluate_srm: Wilson-Hilferty with chi2=0 is clamped to x=1e-12
