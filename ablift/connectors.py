@@ -922,3 +922,75 @@ def build_duration_request_from_rows(rows: list[dict[str, Any]]) -> dict[str, An
     if not rows:
         raise ValueError("Duration input table is empty.")
     return _parse_duration_mapping(rows[0], ignore_empty_keys=True, key_label="column")
+
+
+VisitorCounts = list[int] | dict[str, int]
+_SRM_FIELDS = ("visitors", "expected_split")
+
+
+def _check_visitor_counts(counts: VisitorCounts) -> VisitorCounts:
+    if len(counts) < 2:
+        raise ValueError("SRM needs visitor counts for at least 2 arms.")
+    values = counts.values() if isinstance(counts, dict) else counts
+    if sum(values) == 0:
+        raise ValueError("SRM needs at least one visitor; every count is 0.")
+    return counts
+
+
+def _visitor_count(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"Invalid visitor count {value!r} for {label}: must be an integer >= 0.")
+    return value
+
+
+def parse_visitor_counts(raw: str) -> VisitorCounts:
+    """Parse ``--visitors``: ``'50000,48500'`` or ``'control=50000,treatment=48500'``."""
+    parts = [part.strip() for part in raw.split(",")]
+    if any(not part for part in parts):
+        raise ValueError(f"Malformed --visitors {raw!r}: empty entry between commas.")
+    named = ["=" in part for part in parts]
+    if any(named) and not all(named):
+        raise ValueError(
+            f"Malformed --visitors {raw!r}: cannot mix plain counts and name=count pairs."
+        )
+
+    def count(text: str, label: str) -> int:
+        text = text.strip()
+        if not re.fullmatch(r"\d+", text):
+            raise ValueError(
+                f"Invalid visitor count {text!r} for {label}: must be an integer >= 0."
+            )
+        return int(text)
+
+    if not all(named):
+        return _check_visitor_counts([count(p, f"arm {i}") for i, p in enumerate(parts, 1)])
+    mapping: dict[str, int] = {}
+    for part in parts:
+        name, _, value = (piece.strip() for piece in part.partition("="))
+        if not name or "=" in value:
+            raise ValueError(f"Malformed --visitors entry {part!r}: expected 'name=count'.")
+        if name in mapping:
+            raise ValueError(f"Duplicate arm name {name!r} in --visitors.")
+        mapping[name] = count(value, repr(name))
+    return _check_visitor_counts(mapping)
+
+
+def build_srm_request_from_dict(data: Any) -> dict[str, Any]:
+    """Read an ``ablift srm`` JSON request: ``visitors`` plus optional ``expected_split``."""
+    if not isinstance(data, dict):
+        raise ValueError("SRM JSON input must be an object with a 'visitors' field.")
+    unknown = sorted(set(data) - set(_SRM_FIELDS))
+    if unknown:
+        raise ValueError(
+            f"Unknown SRM field(s): {', '.join(unknown)}. Expected: {', '.join(_SRM_FIELDS)}."
+        )
+    visitors = data.get("visitors")
+    if isinstance(visitors, list):
+        counts: VisitorCounts = [_visitor_count(v, f"arm {i}") for i, v in enumerate(visitors, 1)]
+    elif isinstance(visitors, dict):
+        counts = {str(k): _visitor_count(v, repr(k)) for k, v in visitors.items()}
+    else:
+        raise ValueError(
+            "'visitors' must be a list of counts or an object mapping arm names to counts."
+        )
+    return {"visitors": _check_visitor_counts(counts), "expected_split": data.get("expected_split")}

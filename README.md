@@ -63,7 +63,7 @@ Also included:
 - **A/B/n tests** with Bonferroni correction, or joint `probability_best` in Bayesian mode
 - **CUPED variance reduction** using a pre-experiment covariate, often cutting required traffic substantially
 - **Guardrail and secondary metrics** evaluated per variant
-- **SRM checks** with custom traffic splits (`--expected-split 90,10`)
+- **SRM checks** with custom traffic splits (`--expected-split 90,10`), inside every analysis or standalone from visitor counts (`ablift srm --visitors 50000,48500`)
 - **Heavy-tailed revenue handling** with pooled winsorization and bootstrap intervals
 - **Duration planning and power analysis** for conversion rate and ARPU: sample size and days (`duration`), or power and minimum detectable effect for a given sample size (`power`)
 - **Input** from JSON, CSV, XLSX or stdin, with **output** as JSON and an optional Markdown report
@@ -76,6 +76,7 @@ Also included:
 | `ablift duration` | Estimate the sample size and days a test needs |
 | `ablift power` | Power for a given sample size, or the smallest lift it can detect |
 | `ablift schema` | Print the JSON Schema for inputs and outputs |
+| `ablift srm` | Check visitor counts for a sample ratio mismatch, without a full analysis |
 | `ablift example-input` | Print a starter JSON input |
 | `ablift doctor` | Check the environment as JSON (`--strict` fails CI on problems, `--text` for humans) |
 

@@ -17,12 +17,14 @@ from .connectors import (
     build_duration_request_from_dict,
     build_duration_request_from_rows,
     build_payload_from_rows,
+    build_srm_request_from_dict,
+    parse_visitor_counts,
     read_csv_text,
     read_table,
 )
 from .engine import analyze as run_analysis
-from .engine import parse_payload
-from .models import SCHEMA_VERSION
+from .engine import evaluate_srm, parse_payload
+from .models import SCHEMA_VERSION, VariantInput
 from .planning import (
     _resolve_split,
     bayesian_duration_arpu,
@@ -1506,6 +1508,94 @@ def power(
         click.echo(rendered)
 
 
+SRM_EPILOG = """\b
+Examples:
+  ablift srm --visitors 50000,48500
+  ablift srm --visitors 90400,9600 --expected-split 90,10
+  ablift srm --visitors control=50000,treatment=48500
+  echo '{"visitors": [50000, 48500]}' | ablift srm --input -
+"""
+
+
+@cli.command(epilog=SRM_EPILOG)
+@click.option(
+    "--visitors",
+    type=str,
+    default=None,
+    help=(
+        "Visitors per arm, as comma-separated counts in assignment order (e.g. '50000,48500') "
+        "or name=count pairs (e.g. 'control=50000,treatment=48500')."
+    ),
+)
+@click.option(
+    "--expected-split",
+    type=str,
+    default=None,
+    help=(
+        "Expected traffic split weights, parsed like 'analyze --expected-split' (e.g. '90,10' "
+        "or 'control=0.9,treatment=0.1'). [default: equal split]"
+    ),
+)
+@click.option(
+    "--input",
+    "input_path",
+    type=click.Path(exists=True, allow_dash=True),
+    default=None,
+    help="JSON file or '-' for stdin with 'visitors' and optional 'expected_split' fields.",
+)
+@click.option(
+    "--output",
+    "output_path",
+    type=click.Path(allow_dash=True),
+    default=None,
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
+)
+def srm(
+    visitors: str | None,
+    expected_split: str | None,
+    input_path: str | None,
+    output_path: str | None,
+) -> None:
+    """Check visitor counts for a sample ratio mismatch (the SRM check in analyze)."""
+    if (visitors is None) == (input_path is None):
+        raise click.UsageError("Give exactly one of --visitors or --input.")
+    try:
+        split = _parse_expected_split_option(expected_split) if expected_split is not None else None
+        if visitors is not None:
+            counts = parse_visitor_counts(visitors)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    if input_path is not None:
+        try:
+            raw = _read_stdin() if input_path == "-" else Path(input_path).read_text("utf-8-sig")
+            request = build_srm_request_from_dict(json.loads(raw))
+        except ValueError as exc:  # includes json.JSONDecodeError
+            source = "stdin" if input_path == "-" else input_path
+            raise click.ClickException(f"Could not read {source}: {exc}") from exc
+        counts = request["visitors"]
+        if split is None:
+            split = request["expected_split"]
+
+    # A bad split/count combination is a usage error (exit 2) when a flag supplied either part.
+    error = (
+        click.UsageError
+        if input_path is None or expected_split is not None
+        else click.ClickException
+    )
+    try:
+        if isinstance(split, dict) and isinstance(counts, list):
+            raise ValueError(
+                "A name=weight expected split needs named visitor counts (name=count)."
+            )
+        named = counts.items() if isinstance(counts, dict) else enumerate(counts, 1)
+        arms = [VariantInput(name=str(name), visitors=n) for name, n in named]
+        result = evaluate_srm(arms, expected_split=split)
+    except ValueError as exc:
+        raise error(str(exc)) from exc
+    rendered = json.dumps({"schema_version": SCHEMA_VERSION, **asdict(result)}, indent=2)
+    _write_text(output_path or "-", rendered + "\n")
+
+
 @cli.command("example-input")
 def example_input() -> None:
     """Print an example input JSON to stdout."""
@@ -1519,6 +1609,7 @@ Examples:
   ablift schema duration-input
   ablift schema duration-output
   ablift schema power-output
+  ablift schema srm-output
   ablift schema --all
   ablift schema analyze-input --output analyze-input.schema.json
 """
