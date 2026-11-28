@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 <!-- towncrier release notes start -->
 
+## [0.5.0a4] - 2026-11-28
+
+Fourth pre-release (`pip install --pre ablift`). Adds `ablift srm` and a positional `INPUT` for `analyze`, and fixes ARPU edge cases and unwritable output paths. One change in behaviour: `ablift doctor` prints JSON by default (pass `--text` for the old output). See Changed.
+
+### Added
+
+- `ablift analyze` now accepts an optional positional `INPUT` path (keeping `--input` as an alias), `-` reads stdin, and piped JSON or CSV is auto-detected so `--input-format` is optional. Stdin is only read when asked for with `-`, so callers with an open stdin pipe get an immediate usage error instead of a hang. ([#71](https://github.com/Fabio-RibeiroB/ablift/issues/71))
+- New `ablift srm` command: a standalone sample ratio mismatch check from visitor counts alone (`ablift srm --visitors 50000,48500`), with the same result as the `srm` block of `ablift analyze`. It accepts `--expected-split`, named counts, and JSON on `--input`, and its output schema is `ablift schema srm-output`. ([#74](https://github.com/Fabio-RibeiroB/ablift/issues/74))
+
+### Changed
+
+- `ablift analyze --help` and `ablift duration --help` now list options under section headings (Input/Output, Method, Sequential, Bayesian, Variance reduction, Robustness, Recommendations, and Planning assumptions for `duration`) instead of one flat list. ([#72](https://github.com/Fabio-RibeiroB/ablift/issues/72))
+- `ablift doctor` now prints JSON by default, like every other command, so agents no longer need to special-case it; the JSON starts with `schema_version` like the others. Pass `--text` for the previous human-readable output. `--json-output` is kept for one release as a hidden, deprecated no-op that warns on stderr. ([#73](https://github.com/Fabio-RibeiroB/ablift/issues/73))
+
+### Fixed
+
+- `ablift analyze --report -` now prints the Markdown report to stdout instead of creating a literal `-` file, and `--output -` on every command prints JSON to stdout the same way. Passing `--report -` without `--output FILE` exits with code 2 so the Markdown report and JSON output do not collide on stdout. ([#70](https://github.com/Fabio-RibeiroB/ablift/issues/70))
+- An `--output` or `--report` path that cannot be written (under a file, in a read-only directory, or naming a directory) now prints `Error: Could not write <path>: <reason>` and exits 1 on every command, instead of a Python traceback.
+- Fixed-horizon ARPU no longer crashes with a `ZeroDivisionError` traceback when an arm's revenue variance is tiny enough (below about 1e-150) for its square to underflow in the Welch-Satterthwaite degrees of freedom.
+- Fixed-horizon ARPU no longer fails with `Error: math domain error` when every user in an arm spends the same amount, and two arms at the same constant price are no longer reported as a significant difference because their means differ by floating-point rounding. A variance of a few ulps of rounding, and a mean difference within rounding error, now count as zero, while real variance however small is kept; see "Zero-variance ARPU arms" in `docs/methods.md`.
+- The Student t p-value behind fixed-horizon ARPU no longer raises `math domain error` for huge (about 1e9) or vanishing (about 1e-160) t statistics, and stays accurate to within a few 1e-12 for any degrees of freedom, where it previously lost precision far in the tail and returned 0 above 1e7 degrees of freedom.
+
+### Documentation
+
+- Describe ablift as an A/B testing maths toolkit for agents, and show lifts, intervals, probabilities and power in the README demo instead of a significant/not-significant verdict.
+
+
 ## [0.5.0a3] - 2026-11-27
 
 Third pre-release (`pip install --pre ablift`). **Breaking:** recommendations are now opt-in (`--recommend`), `duration` and `power` require `--method`, and method-specific settings are rejected or reported as `null` when the method does not use them. See Changed.

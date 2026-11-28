@@ -1,1 +1,0 @@
-An `--output` or `--report` path that cannot be written (under a file, in a read-only directory, or naming a directory) now prints `Error: Could not write <path>: <reason>` and exits 1 on every command, instead of a Python traceback.
