@@ -1728,8 +1728,12 @@ def welch_t_test_from_moments(
 
     se = math.sqrt(v)
     t_stat = diff / se
-    df_denom = (v1 * v1) / (n1 - 1) + (v2 * v2) / (n2 - 1)
-    df = (v * v) / df_denom
+    # Welch-Satterthwaite df, (v1 + v2)^2 / (v1^2 / (n1 - 1) + v2^2 / (n2 - 1)), written in
+    # shares of v so that squaring tiny variances cannot underflow to 0 / 0. The shares sum to
+    # 1, so the denominator is at least 1 / (4 * (max(n1, n2) - 1)).
+    w1 = v1 / v
+    w2 = v2 / v
+    df = 1.0 / ((w1 * w1) / (n1 - 1) + (w2 * w2) / (n2 - 1))
     raw_p = student_t_two_sided_p(t_stat, df)
     return raw_p, t_stat, df, se
 

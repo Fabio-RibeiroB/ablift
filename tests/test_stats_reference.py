@@ -24,6 +24,7 @@ from ablift.engine import (
     parse_payload,
     student_t_ppf,
     student_t_two_sided_p,
+    welch_t_test_from_moments,
 )
 from ablift.planning import fixed_horizon_duration_conversion
 
@@ -83,6 +84,23 @@ def test_student_t_two_sided_p_is_monotone_from_one_to_zero(df: float) -> None:
     assert ps[0] == ps[1] == 1.0
     assert ps[-1] == 0.0
     assert all(later <= earlier for earlier, later in itertools.pairwise(ps))
+
+
+# Below a scale of about 1e-77 the squared per-arm variances in the Welch-Satterthwaite df
+# underflow to 0.0, which used to divide by zero.
+@pytest.mark.parametrize("scale", [1.0, 1e-100, 1e-150])
+def test_welch_t_test_is_invariant_to_the_scale_of_the_data(scale: float) -> None:
+    n1, m1, sd1, n2, m2, sd2 = 12, 3.0, 1.5, 9, 4.2, 0.4
+    ref = stats.ttest_ind_from_stats(m1, sd1, n1, m2, sd2, n2, equal_var=False)
+    v1, v2 = sd1**2 / n1, sd2**2 / n2
+    ref_df = (v1 + v2) ** 2 / (v1**2 / (n1 - 1) + v2**2 / (n2 - 1))
+    p, t, df, se = welch_t_test_from_moments(
+        n1, m1 * scale, (sd1 * scale) ** 2, n2, m2 * scale, (sd2 * scale) ** 2
+    )
+    assert df == pytest.approx(ref_df, rel=1e-12)
+    assert t == pytest.approx(-ref.statistic, rel=1e-12)
+    assert p == pytest.approx(ref.pvalue, rel=1e-10)
+    assert se == pytest.approx(math.sqrt(v1 + v2) * scale, rel=1e-12)
 
 
 def test_student_t_two_sided_p_degenerate_inputs() -> None:

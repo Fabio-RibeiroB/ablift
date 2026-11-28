@@ -42,9 +42,11 @@ def conversion_arms(draw: st.DrawFn, n_arms: int, min_visitors: int, min_rate: f
 def arpu_arms(draw: st.DrawFn, n_arms: int) -> list:
     base = draw(st.floats(min_value=0.0, max_value=500.0))
     sizes = [draw(st.integers(min_value=2, max_value=200_000)) for _ in range(n_arms)]
-    # Zero and near-zero variance hit known Welch bugs (xfail tests in test_engine_edge_cases.py
-    # DegenerateData); widen this to 0.0 once they are fixed.
-    sds = [draw(st.floats(min_value=0.01, max_value=1_000.0)) for _ in range(n_arms)]
+    # Zero, subnormal and tiny SDs exercise the exact zero-variance and Welch underflow paths.
+    sd_values = st.one_of(
+        st.just(0.0), st.floats(min_value=1e-300, max_value=1e-6), st.floats(0.0, 1_000.0)
+    )
+    sds = [draw(sd_values) for _ in range(n_arms)]
     arms = []
     for i, (n, sd) in enumerate(zip(sizes, sds, strict=True)):
         se = math.sqrt(sds[0] ** 2 / sizes[0] + sd * sd / n)

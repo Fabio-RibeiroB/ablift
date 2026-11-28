@@ -332,13 +332,8 @@ class DegenerateData(unittest.TestCase):
                 else:
                     self.assertTrue(c.significant)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=ZeroDivisionError,
-        reason="bug: Welch-Satterthwaite df divides by zero when tiny variances underflow",
-    )
     def test_fixed_arpu_denormal_variance_does_not_crash(self):
-        # var / n squared underflows to 0.0 in the Welch-Satterthwaite denominator.
+        # var / n squared underflowed to 0.0 in the Welch-Satterthwaite denominator.
         res = run(
             [
                 var("control", 2, 2, True, rev=0.0, sq=0.0),
