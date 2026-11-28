@@ -26,6 +26,13 @@ def invoke(args: list[str], stdin: str | None = None) -> Result:
     return CliRunner().invoke(cli, args, input=stdin)
 
 
+def assert_write_error(result: Result) -> None:
+    if result.exit_code == 2:
+        # A usage error (e.g. a renamed flag) must fail loudly, not pass as a write error.
+        pytest.fail(f"usage error instead of a write error: {result.output}")
+    assert_clean_failure(result, 1)
+
+
 def assert_clean_failure(result: Result, code: int) -> None:
     assert result.exit_code == code, result.output
     # Click raised SystemExit itself: no exception escaped from ablift.
@@ -42,8 +49,10 @@ def assert_clean_failure(result: Result, code: int) -> None:
         POWER,
         ["schema", "analyze-output"],
         ["example-input"],
+        ["srm", "--visitors", "100,100"],
+        ["doctor"],
     ],
-    ids=["analyze", "duration", "power", "schema", "example-input"],
+    ids=["analyze", "duration", "power", "schema", "example-input", "srm", "doctor"],
 )
 def test_success_exits_zero_with_json_on_stdout(args: list[str]) -> None:
     result = invoke(args)
@@ -76,6 +85,9 @@ def test_bad_data_exits_one(args: list[str], stdin: str | None) -> None:
         ["duration", "--method", "fixed", "--baseline-rate", "0.04"],
         ["power", "--method", "fixed", "--baseline-rate", "0.04", "--relative-mde", "0.05"],
         ["no-such-command"],
+        ["analyze"],
+        ["srm", "--visitors", "100"],
+        ["doctor", "--json-output", "--text"],
     ],
     ids=[
         "unknown-flag",
@@ -83,6 +95,9 @@ def test_bad_data_exits_one(args: list[str], stdin: str | None) -> None:
         "missing-duration-assumptions",
         "power-without-n",
         "unknown-command",
+        "analyze-without-input",
+        "srm-single-arm",
+        "doctor-conflicting-flags",
     ],
 )
 def test_bad_usage_exits_two(args: list[str]) -> None:
@@ -114,14 +129,14 @@ def test_unwritable_output_is_a_clean_error(args: list[str], tmp_path: Path) -> 
     blocker.write_text("")
     target = blocker / "out.json"
     result = invoke([*args, str(target)])
-    assert_clean_failure(result, 1)
+    assert_write_error(result)
     assert f"Error: Could not write {target}: {blocker} is not a directory" in result.output
 
 
 @pytest.mark.parametrize("args", WRITE_ARGS, ids=WRITE_IDS)
 def test_output_path_that_is_a_directory_is_a_clean_error(args: list[str], tmp_path: Path) -> None:
     result = invoke([*args, str(tmp_path)])
-    assert_clean_failure(result, 1)
+    assert_write_error(result)
     assert f"Error: Could not write {tmp_path}: Is a directory" in result.output
 
 
@@ -137,5 +152,5 @@ def test_output_in_a_read_only_directory_is_a_clean_error(tmp_path: Path) -> Non
         result = invoke([*POWER, "--output", str(target)])
     finally:
         read_only.chmod(0o700)
-    assert_clean_failure(result, 1)
+    assert_write_error(result)
     assert f"Error: Could not write {target}: Permission denied" in result.output
