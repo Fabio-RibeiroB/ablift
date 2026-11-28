@@ -561,6 +561,8 @@ class MetaCommandTests(TmpDirCase):
         result = self.run_cli(["doctor", "--strict"])
         self.assertEqual(result.exit_code, 0, result.output)
         data = json.loads(result.stdout)
+        self.assertEqual(next(iter(data)), "schema_version")
+        self.assertEqual(data["schema_version"], "1")
         self.assertTrue(data["ok"])
         self.assertIn("python_version", {c["name"] for c in data["checks"]})
 

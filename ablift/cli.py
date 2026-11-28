@@ -1336,7 +1336,7 @@ def doctor(strict: bool, text: bool, json_output: bool) -> None:
                 f"- {icon} {check['name']}: {check['detail']} (required {check['required']})"
             )
     else:
-        click.echo(json.dumps(result, indent=2))
+        click.echo(json.dumps({"schema_version": SCHEMA_VERSION, **result}, indent=2))
     if strict and not result["ok"]:
         raise SystemExit(1)
 

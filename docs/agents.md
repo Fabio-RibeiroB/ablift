@@ -36,7 +36,7 @@ ablift doctor --strict   # JSON results; exit 1 if any check fails
 ablift doctor --text     # human-readable results
 ```
 
-`doctor` prints JSON (`ok` plus a `checks` list) like every other command. The old `--json-output` flag is now a hidden, deprecated no-op that prints a warning on stderr; it will be removed in the next release.
+`doctor` prints JSON (`schema_version`, `ok` and a `checks` list) like every other command. The old `--json-output` flag is now a hidden, deprecated no-op that prints a warning on stderr; it will be removed in the next release.
 
 Exit codes:
 - `0`: success
@@ -51,7 +51,7 @@ Common errors and fixes:
 
 ## Agent output contract
 
-Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `power`, and `srm`).
+Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `power`, `srm` and `doctor`).
 
 `analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `alpha_per_comparison`), `sequential_tau`, `samples`, `random_seed`, `priors`, `decision_policy`, `input_interpretation`, and `config_source`. `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian` or when a row-level `--bootstrap-samples` CI used it.
 
