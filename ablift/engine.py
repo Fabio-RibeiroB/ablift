@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from statistics import NormalDist
 from typing import Any
 
@@ -33,6 +34,8 @@ from .stats import (
 )
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio"}
+
+_EPS = sys.float_info.epsilon
 
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
 # per array; the default of 50,000 samples is far below this.
@@ -1399,7 +1402,11 @@ def analyze_sequential_arpu(
         if control.visitors < 2 or treatment.visitors < 2:
             se = 0.0
         else:
-            se = math.sqrt(max((c_var / control.visitors) + (t_var / treatment.visitors), 1e-18))
+            # With zero variance in both arms the floor makes any difference beyond rounding
+            # error decisive, and a rounding-sized difference no evidence at all.
+            rounding = _mean_rounding_error(control.visitors, c_mean, treatment.visitors, t_mean)
+            v = (c_var / control.visitors) + (t_var / treatment.visitors)
+            se = math.sqrt(max(v, 1e-18, rounding * rounding))
         out.append(
             _sequential_comparison(
                 inp=inp,
@@ -1498,12 +1505,29 @@ def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, floa
 def mean_and_var_from_aggregates(
     n: int, value_sum: float, value_sum_squares: float
 ) -> tuple[float, float]:
+    """Mean and sample variance from ``n``, the sum and the sum of squares.
+
+    Summing ``n`` values carries a relative rounding error of up to about ``n * eps``, so a
+    centred sum of squares below ``n * eps * value_sum_squares`` cannot be told apart from 0 and
+    is reported as zero variance. Without this, an arm where every user spent the same amount
+    (1000 x 0.70) gets a round-off variance of about 1e-13 and a Welch t of about 1e9.
+    """
     mean = value_sum / max(n, 1)
     if n <= 1:
         return mean, 0.0
     centered = value_sum_squares - (value_sum * value_sum) / n
-    variance = max(centered / (n - 1), 0.0)
-    return mean, variance
+    if centered <= n * _EPS * abs(value_sum_squares):
+        return mean, 0.0
+    return mean, centered / (n - 1)
+
+
+def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
+    """Bound on the rounding error of ``mean2 - mean1`` when each mean is ``sum / n``.
+
+    Two arms where every user spent the same amount can have means a few ulps apart
+    (999 x 0.70 vs 1000 x 0.70); a difference this small is not a real difference.
+    """
+    return (n1 + n2) * _EPS * max(abs(mean1), abs(mean2))
 
 
 def _betacf(x: float, a: float, b: float) -> float:
@@ -1636,8 +1660,11 @@ def welch_t_test_from_moments(
     v2 = var2 / n2
     v = v1 + v2
     if v <= 0.0:
+        # Zero variance in both arms: every user in an arm has the same value, so the
+        # difference in means is known exactly. It is certain (p = 0, interval collapsed to
+        # the difference) unless the means agree to within rounding (p = 1).
         df = float(n1 + n2 - 2)
-        if diff == 0.0:
+        if abs(diff) <= _mean_rounding_error(n1, mean1, n2, mean2):
             return 1.0, 0.0, df, 0.0
         return 0.0, None, df, 0.0
 
@@ -1786,7 +1813,11 @@ def _fixed_welch_comparison(
     if df is None:
         ci_low, ci_high = None, None
     elif se <= 0.0:
+        # Zero variance in both arms. When the means agree to within rounding (p = 1) the
+        # interval spans 0 and the rounding difference, so it agrees with "not significant".
         ci_low, ci_high = float(diff), float(diff)
+        if raw_p == 1.0:
+            ci_low, ci_high = min(ci_low, 0.0), max(ci_high, 0.0)
     else:
         t_crit = student_t_ppf(1.0 - alpha_adj / 2.0, df)
         ci_low = float(diff - t_crit * se)

@@ -272,15 +272,11 @@ class DegenerateData(unittest.TestCase):
         self.assertTrue(c.significant)
         self.assertEqual(res.recommendation.action, "ship_v1")
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=ValueError,
-        reason="bug: fixed ARPU fails with 'math domain error' when every user spends the same",
-    )
     def test_fixed_arpu_constant_spend_arms(self):
         # Every user in an arm pays the same price. Summing 1000 x 0.7 in floating point leaves
-        # a ~1e-13 positive "variance", so the Welch t is ~1e9 and student_t_two_sided_p takes
-        # log1p(-1). `ablift analyze --method fixed` exits 1 with "Error: math domain error".
+        # a ~1e-13 positive "variance", which used to give a Welch t of ~1e9 and
+        # "Error: math domain error". It is rounding, so both arms have zero variance and the
+        # difference is exact.
         n = 1000
         res = run(
             [
@@ -292,8 +288,49 @@ class DegenerateData(unittest.TestCase):
         )
         c = res.comparisons[0]
         self.assertTrue(c.significant)
-        assert c.p_value is not None
-        self.assertLess(c.p_value, 1e-10)
+        self.assertEqual(c.p_value, 0.0)
+        self.assertEqual((c.ci_low, c.ci_high), (c.absolute_lift, c.absolute_lift))
+
+    def test_constant_spend_at_the_same_price_is_not_a_difference(self):
+        # 999 x 0.70 and 1000 x 0.70 have means one ulp apart. With zero variance that used to
+        # count as an exact, significant difference (p = 0) in the fixed-horizon test.
+        for price, n1, n2 in ((0.7, 999, 1000), (24.99, 2, 4097), (0.1, 2, 3), (1e8, 7, 100_001)):
+            c_sum, t_sum = float(np.full(n1, price).sum()), float(np.full(n2, price).sum())
+            c_sq, t_sq = (
+                float((np.full(n1, price) ** 2).sum()),
+                float((np.full(n2, price) ** 2).sum()),
+            )
+            for method in ("fixed", "sequential"):
+                with self.subTest(price=price, n1=n1, n2=n2, method=method):
+                    res = run(
+                        [
+                            var("control", n1, n1, True, rev=c_sum, sq=c_sq),
+                            var("v1", n2, n2, rev=t_sum, sq=t_sq),
+                        ],
+                        primary_metric="arpu",
+                        method=method,
+                    )
+                    c = res.comparisons[0]
+                    self.assertFalse(c.significant)
+                    self.assertEqual(c.p_value, 1.0)
+                    assert c.ci_low is not None and c.ci_high is not None
+                    self.assertLessEqual(c.ci_low, 0.0)
+                    self.assertGreaterEqual(c.ci_high, 0.0)
+
+    def test_constant_spend_at_different_prices_is_certain_in_every_method(self):
+        n = 1000
+        arms = [
+            var("control", n, n, True, rev=699.9999999999999, sq=490.00000000000006),
+            var("v1", n, n, rev=24990.000000000007, sq=624500.1000000001),
+        ]
+        for method in ("fixed", "sequential", "bayesian"):
+            with self.subTest(method=method):
+                c = run(arms, primary_metric="arpu", method=method).comparisons[0]
+                self.assertAlmostEqual(c.absolute_lift, 24.29, places=9)
+                if method == "bayesian":
+                    self.assertEqual(c.probability_beats_control, 1.0)
+                else:
+                    self.assertTrue(c.significant)
 
     @pytest.mark.xfail(
         strict=True,
