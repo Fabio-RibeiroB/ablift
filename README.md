@@ -37,11 +37,11 @@ uv tool install --prerelease=allow ablift   # or: pip install --pre ablift
 <!-- docs-test: run -->
 ```bash
 # Analyze a starter JSON experiment (Bayesian by default)
-ablift example-input | ablift analyze --input -
+ablift example-input | ablift analyze -
 
 # Pipe in a CSV and run a sequential test you can re-check every day
 printf 'variant,visitors,conversions\ncontrol,30000,1200\nnew_checkout,30000,1410\n' \
-  | ablift analyze --input - --input-format csv --method sequential
+  | ablift analyze - --method sequential
 
 # Plan how long a sequential test needs to run (duration and power need --method)
 ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000
@@ -50,7 +50,7 @@ ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --d
 ablift power --method fixed --baseline-rate 0.08 --n-per-variant 10000
 ```
 
-Add `--report report.md` to any `analyze` run for a human-readable Markdown summary.
+Add `--report report.md` to any `analyze` run for a human-readable Markdown summary (or `--report - --output result.json` to print the Markdown report to stdout).
 
 ## What it supports
 
@@ -65,7 +65,7 @@ Also included:
 - **A/B/n tests** with Bonferroni correction, or joint `probability_best` in Bayesian mode
 - **CUPED variance reduction** using a pre-experiment covariate, often cutting required traffic substantially
 - **Guardrail and secondary metrics** evaluated per variant
-- **SRM checks** with custom traffic splits (`--expected-split 90,10`)
+- **SRM checks** with custom traffic splits (`--expected-split 90,10`), inside every analysis or standalone from visitor counts (`ablift srm --visitors 50000,48500`)
 - **Heavy-tailed revenue handling** with pooled winsorization and bootstrap intervals
 - **Duration planning and power analysis** for conversion rate and ARPU: sample size and days (`duration`), or power and minimum detectable effect for a given sample size (`power`)
 - **Input** from JSON, CSV, XLSX or stdin, with **output** as JSON and an optional Markdown report
@@ -78,8 +78,9 @@ Also included:
 | `ablift duration` | Estimate the sample size and days a test needs |
 | `ablift power` | Power for a given sample size, or the smallest lift it can detect |
 | `ablift schema` | Print the JSON Schema for inputs and outputs |
+| `ablift srm` | Check visitor counts for a sample ratio mismatch, without a full analysis |
 | `ablift example-input` | Print a starter JSON input |
-| `ablift doctor` | Check the environment (`--strict` fails CI on problems, `--json-output` for agents) |
+| `ablift doctor` | Check the environment as JSON (`--strict` fails CI on problems, `--text` for humans) |
 
 Run `ablift <command> --help` for every option.
 

@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs" / "demo.svg"
 INPUT = "examples/checkout_test.csv"
 
-ANALYZE_ARGS = ["analyze", "--input", INPUT]
+ANALYZE_ARGS = ["analyze", INPUT]
 ANALYZE_JQ = (
     "def r: .*1000 | round / 1000; .comparisons[] | {treatment,",
     "lift: (.relative_lift | r), ci95: ([.relative_ci_low, .relative_ci_high] | map(r)),",
@@ -119,7 +119,7 @@ def render_svg() -> str:
     console.print()
     _jq_step(
         console,
-        "Lift, 95% interval and probabilities for every variant (Bayesian by default)",
+        "Lift, 95% interval and chance of beating control, per variant (Bayesian by default)",
         ANALYZE_ARGS,
         ANALYZE_JQ,
         _analyze_jq,

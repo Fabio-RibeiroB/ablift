@@ -12,16 +12,17 @@ ablift schema analyze-output
 ablift schema duration-input
 ablift schema duration-output
 ablift schema power-output
+ablift schema srm-output
 ablift schema --all
 ablift schema analyze-output --output analyze-output.schema.json
 ```
 
 ## Agent playbook
 
-1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `duration-input` / `duration-output` / `power-output`).
-2. Run `ablift analyze --input ...` with a JSON, CSV, or XLSX file, or `--input -` to pipe JSON/CSV over stdin without temporary files.
-3. For CSV/XLSX (or piped CSV with `--input-format csv`), format data with positional columns (see [CSV/XLSX input](inputs.md#csvxlsx-input)).
-4. Inspect `srm.passed`, `guardrails_passed`, top-level `risk_flags`, and `comparisons` (plus `bayesian_arms` in Bayesian mode).
+1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `duration-input` / `duration-output` / `power-output` / `srm-output`).
+2. Run `ablift analyze <file>` (or `ablift analyze --input <file>`) with a JSON, CSV, or XLSX file, or pipe JSON/CSV into `ablift analyze -` (or `ablift analyze --input -`) without temporary files. Stdin is only read when you pass `-`, so a run with no input exits 2 at once instead of waiting on an open stdin; stdin auto-detects JSON vs CSV when `--input-format` is omitted. Pass `--report report.md` for a Markdown summary, or `--report - --output result.json` to print Markdown to stdout while writing JSON to a file (passing `--report -` without `--output FILE` exits with code 2). Every `--output` also accepts `-` for stdout.
+3. For CSV/XLSX (or piped CSV), format data with positional columns (see [CSV/XLSX input](inputs.md#csvxlsx-input)).
+4. Inspect `srm.passed` (or run `ablift srm --visitors ...` when you only have visitor counts), `guardrails_passed`, top-level `risk_flags`, and `comparisons` (plus `bayesian_arms` in Bayesian mode).
 5. If `srm_detected` or `covariate_imbalance` is in `risk_flags`, resolve tracking or randomization issues before acting on lift estimates.
 6. If you want an opt-in rule-based decision summary (`ship_<variant>`, `continue_collecting_data`, `do_not_ship`, `stop_and_rollback`, `investigate_data_quality`), pass `--recommend` (or set `decision_policy.enabled = true`) and read `recommendation`. With `--method sequential`, re-running on cumulative data is always safe, however often you look.
 7. For planning questions, run `ablift duration --method <sequential|fixed|bayesian>` (flags, file, or `--input -`; the method is required and should match the one you will analyze with). When the sample size is already fixed, run `ablift power --method <fixed|sequential>` to get the power for a given lift, or the smallest detectable lift.
@@ -31,9 +32,11 @@ When aggregating raw exposure and event tables in SQL before piping into `ablift
 Before running analyses in CI or an agent sandbox, check the environment:
 
 ```bash
-ablift doctor --strict        # exit 1 if any check fails
-ablift doctor --json-output   # machine-readable results
+ablift doctor --strict   # JSON results; exit 1 if any check fails
+ablift doctor --text     # human-readable results
 ```
+
+`doctor` prints JSON (`schema_version`, `ok` and a `checks` list) like every other command. The old `--json-output` flag is now a hidden, deprecated no-op that prints a warning on stderr; it will be removed in the next release.
 
 Exit codes:
 - `0`: success
@@ -48,7 +51,7 @@ Common errors and fixes:
 
 ## Agent output contract
 
-Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, and `power`).
+Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `power`, `srm` and `doctor`).
 
 `analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `alpha_per_comparison`), `sequential_tau`, `samples`, `random_seed`, `priors`, `decision_policy`, `input_interpretation`, and `config_source`. `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian` or when a row-level `--bootstrap-samples` CI used it.
 
