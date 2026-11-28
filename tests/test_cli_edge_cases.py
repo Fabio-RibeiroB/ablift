@@ -129,6 +129,11 @@ class OutputFileTests(TmpDirCase):
         self.assertIn("--output", result.output)
         self.assertFalse(dash_exists, "must not create a literal '-' file")
 
+        # --output - sends JSON to stdout too, so it collides with --report - the same way.
+        both = self.run_cli(["analyze", src, "--output", "-", "--report", "-", "--samples", 2000])
+        self.assert_clean_error(both, code=2)
+        self.assertIn("--output", both.output)
+
     def test_output_dash_prints_json_to_stdout_for_every_command(self):
         src = self.write("in.csv", CSV_BASIC)
         commands = [
@@ -136,6 +141,7 @@ class OutputFileTests(TmpDirCase):
             ["duration", "--method", "fixed", *DURATION_ARGS],
             ["power", "--method", "fixed", "--baseline-rate", "0.08", "--n-per-variant", 10000],
             ["schema", "power-output"],
+            ["srm", "--visitors", "10,12"],
         ]
         for args in commands:
             with self.subTest(command=args[0]), chdir(self.dir):
