@@ -210,6 +210,7 @@ def test_sequential_conversion_with_split_achieves_target_power() -> None:
     for ci, ti in zip(c, t, strict=True):
         _, _, se = two_proportion_test(int(ci), n_c, int(ti), n_t)
         hits += msprt_statistic(ti / n_t - ci / n_c, se, tau) >= 20
+    # Seeded; Monte Carlo SE = sqrt(0.8 * 0.2 / 2000) ~= 0.009, so 0.04 is ~4.5 SE.
     assert hits / sims == pytest.approx(power, abs=0.04)
 
     equal = sequential_duration_conversion(baseline, mde, 10_000, power=power)
@@ -246,6 +247,7 @@ def test_sequential_arpu_with_split_achieves_target_power() -> None:
     for cm, tm, cv_i, tv_i in zip(c_means, t_means, c_vars, t_vars, strict=True):
         se = math.sqrt(float(cv_i) / n_c + float(tv_i) / n_t)
         hits += msprt_statistic(float(tm - cm), se, tau) >= 20
+    # Seeded; Monte Carlo SE = sqrt(0.8 * 0.2 / 2000) ~= 0.009, so 0.04 is ~4.5 SE.
     assert hits / sims == pytest.approx(power, abs=0.04)
 
 
@@ -438,6 +440,7 @@ def test_power_with_split_matches_statsmodels_and_simulation() -> None:
     rejections = sum(
         proportions_ztest([b, a], [n_t, n_c])[1] <= 0.05 for a, b in zip(x_c, x_t, strict=True)
     )
+    # Seeded; 3000 sims give a Monte Carlo SE <= 0.5 / sqrt(3000) ~= 0.009, so 0.025 ~ 2.7 SE.
     assert res_conv.power == pytest.approx(rejections / sims, abs=0.025)
 
 

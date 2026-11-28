@@ -208,6 +208,7 @@ class TestCupedStatisticalProperties:
                     false_positives += 1
                     break
         # alpha = 0.05 and mSPRT is always-valid, so peeking 10 times must not inflate it.
+        # Seeded, so deterministic; a naive z-test peeking 10 times would sit near 0.15-0.20.
         assert false_positives / trials <= 0.05
 
     def test_type_i_error_preserved_under_null_arpu_and_conversion(self) -> None:

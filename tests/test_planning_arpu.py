@@ -131,6 +131,7 @@ class ArpuPlanningTests(unittest.TestCase):
         for cm, tm, cv_i, tv_i in zip(c_means, t_means, c_vars, t_vars, strict=True):
             se = math.sqrt((float(cv_i) + float(tv_i)) / n)
             hits += msprt_statistic(float(tm - cm), se, tau) >= 20
+        # Seeded; Monte Carlo SE = sqrt(0.8 * 0.2 / 2000) ~= 0.009, so 0.04 is ~4.5 SE.
         self.assertAlmostEqual(hits / sims, power, delta=0.04)
         self.assertGreater(n, plan.diagnostics["fixed_horizon_n_per_variant"])
         self.assertGreater(plan.diagnostics["sequential_inflation"], 1.0)

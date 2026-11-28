@@ -58,6 +58,7 @@ def test_conversion_power_matches_simulated_z_test():
     rejections = sum(
         proportions_ztest([b, a], [n, n])[1] <= 0.05 for a, b in zip(x1, x2, strict=True)
     )
+    # Seeded; 4000 sims give a Monte Carlo SE <= 0.5 / sqrt(4000) ~= 0.008, so 0.025 ~ 3 SE.
     assert res.power == pytest.approx(rejections / sims, abs=0.025)
 
 

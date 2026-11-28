@@ -73,6 +73,7 @@ class RobustArpuStatsTests(unittest.TestCase):
 
         fp_rate = false_positives / n_trials
         # Variance shrinks substantially on Pareto data and Type I error stays near nominal 0.05.
+        # Seeded; 250 trials give a Monte Carlo SE of ~0.014 at 5%, so (0.01, 0.09) is ~ +/-3 SE.
         self.assertGreater(float(np.mean(var_reductions)), 0.45)
         self.assertLess(fp_rate, 0.09)
         self.assertGreater(fp_rate, 0.01)
