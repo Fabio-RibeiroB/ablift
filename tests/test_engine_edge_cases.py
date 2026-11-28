@@ -1133,5 +1133,88 @@ class PlanningEdgeCases(unittest.TestCase):
                 fn(0.04, 0.0, 1000)
 
 
+def _payload(**extra: Any) -> dict[str, Any]:
+    return {
+        "method": "fixed",
+        "variants": [
+            {"name": "c", "visitors": 1000, "conversions": 40, "is_control": True},
+            {"name": "v", "visitors": 1000, "conversions": 50},
+        ],
+        **extra,
+    }
+
+
+def _guardrail(**fields: Any) -> dict[str, Any]:
+    return _payload(guardrails=[{"name": "latency", **fields}])
+
+
+def _secondary(**fields: Any) -> dict[str, Any]:
+    return _payload(secondary_metrics=[{"name": "atc", "metric": "conversion_rate", **fields}])
+
+
+SUB_C = {"name": "c", "conversions": 10}
+SUB_V = {"name": "v", "conversions": 12}
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (_payload(guardrails={"name": "x"}), "'guardrails' must be a list"),
+        (_payload(guardrails=["latency"]), "Each guardrail entry must be a JSON object"),
+        (_payload(secondary_metrics={"name": "x"}), "'secondary_metrics' must be a list"),
+        (_payload(secondary_metrics=[1]), "Each secondary_metrics entry must be a JSON object"),
+        (_secondary(variants=[SUB_C, SUB_V], extra=1), "unknown field"),
+        (_payload(decision_policy=True), "'decision_policy' must be a JSON object"),
+        (_secondary(variants=[]), "non-empty 'variants' list"),
+        (_secondary(variants=["c", "v"]), "entries must be JSON objects"),
+        (_secondary(variants=[{"conversions": 1}, SUB_V]), "non-empty string 'name'"),
+        (_secondary(variants=[SUB_C, {"name": "zz", "conversions": 1}]), "unknown variant"),
+        (_secondary(variants=[{**SUB_C, "is_control": False}, SUB_V]), "contradicts primary"),
+        (_secondary(variants=[{"name": "c"}, SUB_V]), "requires 'conversions'"),
+        (_secondary(variants=[SUB_C]), "missing variant"),
+        (_secondary(variants=[SUB_C, SUB_V, SUB_V]), "duplicate variant names"),
+        (_secondary(variants=[SUB_C, {**SUB_V, "visitors": 0}]), "visitors must be positive"),
+        (_secondary(variants=[SUB_C, {**SUB_V, "conversions": -1}]), "non-negative"),
+        (_secondary(variants=[SUB_C, {**SUB_V, "conversions": 5000}]), "cannot exceed"),
+        (
+            _secondary(metric="arpu", variants=[{"name": "c"}, {"name": "v"}]),
+            "ARPU requires revenue_sum",
+        ),
+        (
+            _secondary(
+                metric="arpu",
+                variants=[
+                    {"name": "c", "revenue_sum": 1.0, "revenue_sum_squares": float("nan")},
+                    {"name": "v", "revenue_sum": 1.0, "revenue_sum_squares": 1.0},
+                ],
+            ),
+            "revenue_sum_squares must be a finite number",
+        ),
+        (_secondary(metric="clicks", variants=[SUB_C, SUB_V]), "metric must be"),
+        (
+            _payload(
+                secondary_metrics=[
+                    {"name": " ", "metric": "conversion_rate", "variants": [SUB_C, SUB_V]}
+                ]
+            ),
+            "non-empty string",
+        ),
+        (_guardrail(name=" ", control=1.0, treatment=1.0), "'name' must be a non-empty string"),
+        (_guardrail(control=1.0, treatment=1.0, max_relative_change=-0.1), "non-negative"),
+        (_guardrail(control=1.0, treatment=1.0, metric="conversion_rate"), "'metric' requires"),
+        (_guardrail(control=1.0), "requires numeric 'control' and 'treatment'"),
+        (_guardrail(control=1.0, treatment=float("inf")), "treatment must be a finite number"),
+        (
+            _guardrail(control=1.0, variants=[SUB_C, SUB_V], metric="conversion_rate"),
+            "cannot specify both",
+        ),
+        (_guardrail(variants=[SUB_C, SUB_V]), "requires 'metric'"),
+    ],
+)
+def test_malformed_nested_payloads_name_the_problem(payload: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        analyze(parse_payload(payload))
+
+
 if __name__ == "__main__":
     unittest.main()
