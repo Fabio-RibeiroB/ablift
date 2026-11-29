@@ -933,7 +933,7 @@ def _summarize_bayesian_draws(
     sample-length buffers, which the quantiles may then partition in place.
     """
     n = draws[0].size
-    # Running maximum over arms. Strict ">" keeps the first maximum on ties, as argmax does.
+    # Running maximum over arms. Strict ">" keeps the first maximum on ties, as argmax does (for NaN-free draws).
     best = draws[0].copy()
     best_arm = np.zeros(n, dtype=np.min_scalar_type(len(draws) - 1))
     mask = np.empty(n, dtype=bool)
@@ -963,7 +963,7 @@ def _summarize_bayesian_draws(
     for i, (treatment, t_rate, t) in enumerate(
         zip(treatments, rates[1:], draws[1:], strict=True), start=1
     ):
-        p_win = np.count_nonzero(np.greater(t, c, out=mask)) / n
+        p_win = float(np.count_nonzero(np.greater(t, c, out=mask)) / n)
         expected_loss = float(np.mean(np.maximum(np.subtract(c, t, out=diff), 0.0, out=diff)))
         np.subtract(t, c, out=diff)
         np.divide(diff, np.clip(c, 1e-12, None, out=rel), out=rel)
@@ -1584,6 +1584,9 @@ def sample_mean_posterior_from_moments(
 
     # sd of the mean = sqrt(max(beta_n / max(gamma, 1e-18) / kappa_n, 1e-18)), in one buffer.
     sd = rng.gamma(shape=alpha_n, scale=1.0, size=num_samples)
+    shape = np.broadcast_shapes(np.shape(sd), np.shape(beta_n), np.shape(mu_n))
+    if np.shape(sd) != shape:  # moments wider than num_samples: own a full-size buffer
+        sd = np.broadcast_to(sd, shape).astype(float)
     np.clip(sd, 1e-18, None, out=sd)
     np.divide(beta_n, sd, out=sd)
     sd /= kappa_n
