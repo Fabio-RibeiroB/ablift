@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import sys
+from dataclasses import asdict, replace
 from statistics import NormalDist
 from typing import Any
 
@@ -41,6 +42,26 @@ _EPS = sys.float_info.epsilon
 # per array; the default of 50,000 samples is far below this.
 MAX_POSTERIOR_DRAWS = 20_000_000
 
+# Normal-Inverse-Gamma prior on posterior means (ARPU and CUPED), as reported in the output.
+_NIG_PRIOR = {"mu0": 0.0, "kappa0": 1e-6, "alpha0": 1.0, "beta0": 1.0}
+
+_RATIO_FIELDS = (
+    "numerator_sum",
+    "numerator_sum_squares",
+    "denominator_sum",
+    "denominator_sum_squares",
+    "numerator_denominator_sum",
+)
+
+
+def _is_finite_number(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _split_arms(variants: list[VariantInput]) -> tuple[VariantInput, list[VariantInput]]:
+    """The control and the treatments, in input order."""
+    return next(v for v in variants if v.is_control), [v for v in variants if not v.is_control]
+
 
 def _has_cuped(variants: list[VariantInput]) -> bool:
     return any(
@@ -74,8 +95,7 @@ def _compute_cuped_for_input(
                 f"outcome_covariate_sum for every variant (incomplete for {variant.name!r})."
             )
         if inp.primary_metric == "conversion_rate":
-            y_sum = float(variant.conversions)
-            y_sum_sq = float(variant.conversions)
+            y_sum = y_sum_sq = float(variant.conversions)
         else:
             y_sum = float(variant.revenue_sum or 0.0)
             y_sum_sq = float(variant.revenue_sum_squares or 0.0)
@@ -94,22 +114,12 @@ def _compute_cuped_for_input(
     return compute_cuped_adjustment(entries)
 
 
-def _variant_ratio_mean_and_var(
-    variant: VariantInput, *, label: str = "variant"
-) -> tuple[float, float]:
-    assert variant.numerator_sum is not None
-    assert variant.numerator_sum_squares is not None
-    assert variant.denominator_sum is not None
-    assert variant.denominator_sum_squares is not None
-    assert variant.numerator_denominator_sum is not None
+def _ratio_mean_and_var(variant: VariantInput) -> tuple[float, float]:
+    """Ratio estimate and its Delta-method variance; the fields are validated beforehand."""
     return ratio_mean_and_var(
         variant.visitors,
-        float(variant.numerator_sum),
-        float(variant.numerator_sum_squares),
-        float(variant.denominator_sum),
-        float(variant.denominator_sum_squares),
-        float(variant.numerator_denominator_sum),
-        label=label,
+        *(float(getattr(variant, f)) for f in _RATIO_FIELDS),
+        label=f"Variant {variant.name!r}",
     )
 
 
@@ -238,19 +248,15 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     for row in raw_guardrails or []:
         if not isinstance(row, dict):
             raise ValueError("Each guardrail entry must be a JSON object.")
+        row = dict(row)
         if row.get("variants") is not None:
-            row_copy = dict(row)
-            g_name = row_copy.get("name") or "<unnamed>"
-            g_metric = row_copy.get("metric")
-            row_copy["variants"] = _parse_submetric_variants(
-                row_copy["variants"],
-                metric=g_metric,
+            row["variants"] = _parse_submetric_variants(
+                row["variants"],
+                metric=row.get("metric"),
                 primary_by_name=primary_by_name,
-                label=f"Guardrail {g_name!r}",
+                label=f"Guardrail {row.get('name') or '<unnamed>'!r}",
             )
-            guardrails.append(GuardrailInput(**row_copy))
-        else:
-            guardrails.append(GuardrailInput(**row))
+        guardrails.append(GuardrailInput(**row))
 
     raw_secondary = payload.get("secondary_metrics")
     if raw_secondary is not None and not isinstance(raw_secondary, list):
@@ -265,17 +271,14 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             raise ValueError(
                 f"Secondary metric entry has unknown field(s): {', '.join(unknown_keys)}."
             )
-        s_name = row["name"]
-        s_metric = row["metric"]
+        s_name, s_metric = row["name"], row["metric"]
         s_variants = _parse_submetric_variants(
             row["variants"],
             metric=s_metric,
             primary_by_name=primary_by_name,
             label=f"Secondary metric {s_name!r}",
         )
-        secondary_metrics.append(
-            SecondaryMetricInput(name=s_name, metric=s_metric, variants=s_variants)
-        )
+        secondary_metrics.append(SecondaryMetricInput(s_name, s_metric, s_variants))
 
     decision_policy_payload = payload.get("decision_policy")
     threshold_payload = payload.get("decision_thresholds")
@@ -350,45 +353,19 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
                 raise ValueError(
                     f"{label}: ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
                 )
-            for field_name, val in (
-                ("revenue_sum", variant.revenue_sum),
-                ("revenue_sum_squares", variant.revenue_sum_squares),
-            ):
-                if (
-                    isinstance(val, bool)
-                    or not isinstance(val, (int, float))
-                    or not math.isfinite(val)
-                ):
+            for field_name in ("revenue_sum", "revenue_sum_squares"):
+                if not _is_finite_number(getattr(variant, field_name)):
                     raise ValueError(
                         f"{label}: {field_name} must be a finite number for {variant.name}."
                     )
         else:
-            ratio_fields = (
-                ("numerator_sum", variant.numerator_sum),
-                ("numerator_sum_squares", variant.numerator_sum_squares),
-                ("denominator_sum", variant.denominator_sum),
-                ("denominator_sum_squares", variant.denominator_sum_squares),
-                ("numerator_denominator_sum", variant.numerator_denominator_sum),
-            )
-            missing = [fname for fname, val in ratio_fields if val is None]
+            values = [getattr(variant, f) for f in _RATIO_FIELDS]
+            missing = [f for f, val in zip(_RATIO_FIELDS, values, strict=True) if val is None]
             if missing:
                 raise ValueError(
                     f"{label}: ratio metric requires {', '.join(missing)} for {variant.name}."
                 )
-            assert variant.numerator_sum is not None
-            assert variant.numerator_sum_squares is not None
-            assert variant.denominator_sum is not None
-            assert variant.denominator_sum_squares is not None
-            assert variant.numerator_denominator_sum is not None
-            validate_ratio_aggregates(
-                variant.visitors,
-                variant.numerator_sum,
-                variant.numerator_sum_squares,
-                variant.denominator_sum,
-                variant.denominator_sum_squares,
-                variant.numerator_denominator_sum,
-                label=f"{label} ({variant.name})",
-            )
+            validate_ratio_aggregates(variant.visitors, *values, label=f"{label} ({variant.name})")
 
 
 def _resolve_submetric_variants(
@@ -418,29 +395,9 @@ def _resolve_submetric_variants(
         raise ValueError(f"{label} is missing variant(s): {', '.join(missing)}.")
 
     sub_by_name = {v.name: v for v in sub_variants}
-    ordered: list[VariantInput] = []
-    for primary in primary_variants:
-        sub = sub_by_name[primary.name]
-        ordered.append(
-            VariantInput(
-                name=sub.name,
-                visitors=sub.visitors,
-                conversions=sub.conversions,
-                revenue_sum=sub.revenue_sum,
-                revenue_sum_squares=sub.revenue_sum_squares,
-                is_control=primary.is_control,
-                numerator_sum=sub.numerator_sum,
-                numerator_sum_squares=sub.numerator_sum_squares,
-                denominator_sum=sub.denominator_sum,
-                denominator_sum_squares=sub.denominator_sum_squares,
-                numerator_denominator_sum=sub.numerator_denominator_sum,
-            )
-        )
-
+    ordered = [replace(sub_by_name[p.name], is_control=p.is_control) for p in primary_variants]
     _validate_variant_metrics(ordered, metric, label)
-    control = [v for v in ordered if v.is_control][0]
-    treatments = [v for v in ordered if not v.is_control]
-    return ordered, control, treatments
+    return ordered, *_split_arms(ordered)
 
 
 def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
@@ -450,12 +407,7 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
     direction = item.direction.lower().strip()
     if direction not in {"increase", "decrease"}:
         raise ValueError(f"guardrail direction must be 'increase' or 'decrease' for {item.name}.")
-    if (
-        isinstance(item.max_relative_change, bool)
-        or not isinstance(item.max_relative_change, (int, float))
-        or not math.isfinite(item.max_relative_change)
-        or item.max_relative_change < 0
-    ):
+    if not _is_finite_number(item.max_relative_change) or item.max_relative_change < 0:
         raise ValueError(f"{label}: max_relative_change must be a finite non-negative number.")
 
     if item.variants is not None:
@@ -477,8 +429,8 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
             raise ValueError(
                 f"{label}: threshold guardrail requires numeric 'control' and 'treatment'."
             )
-        for field_name, val in (("control", item.control), ("treatment", item.treatment)):
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        for field_name in ("control", "treatment"):
+            if not _is_finite_number(getattr(item, field_name)):
                 raise ValueError(f"{label}: {field_name} must be a finite number.")
 
 
@@ -558,9 +510,7 @@ def validate_input(inp: AnalysisInput) -> None:
 
 def analyze(inp: AnalysisInput) -> AnalysisResult:
     validate_input(inp)
-
-    control = [v for v in inp.variants if v.is_control][0]
-    treatments = [v for v in inp.variants if not v.is_control]
+    control, treatments = _split_arms(inp.variants)
 
     cuped_arms: dict[str, CupedArm] | None = None
     cuped_diag: dict[str, Any] | None = None
@@ -729,8 +679,7 @@ def resolve_expected_proportions(
                 "variant names to positive weights."
             )
     else:
-        k = len(variants)
-        return [1.0 / k for _ in range(k)]
+        return [1.0 / len(variants)] * len(variants)
 
     total_weight = sum(weights)
     if not math.isfinite(total_weight) or total_weight <= 0:
@@ -763,25 +712,20 @@ def evaluate_srm(
     proportions = resolve_expected_proportions(variants, expected_split)
     observed = [v.visitors for v in variants]
     total = float(sum(observed))
-    k = len(observed)
     expected = [total * p for p in proportions]
-
     chi2 = 0.0
     for obs, exp in zip(observed, expected, strict=True):
         if exp > 0:
             chi2 += ((obs - exp) ** 2) / exp
-
-    p_value = chi2_survival(chi2, max(k - 1, 1))
+    p_value = chi2_survival(chi2, max(len(observed) - 1, 1))  # already in [0, 1]
     passed = p_value >= 0.001
-    reason = "No strong SRM evidence." if passed else "Potential sample ratio mismatch detected."
-
     return SrmResult(
         passed=passed,
-        p_value=float(max(min(p_value, 1.0), 0.0)),
+        p_value=p_value,
         observed=observed,
         expected=expected,
         expected_proportions=proportions,
-        reason=reason,
+        reason="No strong SRM evidence." if passed else "Potential sample ratio mismatch detected.",
     )
 
 
@@ -793,25 +737,11 @@ def _run_metric_comparisons(
     cuped_arms: dict[str, CupedArm] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
-        comparisons, bayesian_arms = _analyze_bayesian_joint(
-            inp, control, treatments, cuped_arms=cuped_arms
+        rates, draws = _draw_bayesian_samples(inp, [control, *treatments], cuped_arms=cuped_arms)
+        return _summarize_bayesian_draws(
+            inp.variants, control, treatments, inp.primary_metric, rates, draws
         )
-        return comparisons, bayesian_arms
-    if cuped_arms is not None:
-        if inp.method == "fixed":
-            return analyze_fixed_cuped(inp, control, treatments, cuped_arms), None
-        return analyze_sequential_cuped(inp, control, treatments, cuped_arms), None
-    if inp.method == "fixed":
-        if inp.primary_metric == "conversion_rate":
-            return analyze_fixed_conversion(inp, control, treatments), None
-        if inp.primary_metric == "ratio":
-            return analyze_fixed_ratio(inp, control, treatments), None
-        return analyze_fixed_arpu(inp, control, treatments), None
-    if inp.primary_metric == "conversion_rate":
-        return analyze_sequential_conversion(inp, control, treatments), None
-    if inp.primary_metric == "ratio":
-        return analyze_sequential_ratio(inp, control, treatments), None
-    return analyze_sequential_arpu(inp, control, treatments), None
+    return _frequentist_comparisons(inp, control, treatments, cuped_arms), None
 
 
 def _submetric_analysis_input(
@@ -835,148 +765,101 @@ def _submetric_analysis_input(
     )
 
 
+def _relative_change(control: float, treatment: float) -> float:
+    return (treatment - control) / abs(control) if control != 0 else treatment - control
+
+
+def _regression_margin(max_relative_change: float, control: float) -> float:
+    return max_relative_change * abs(control) if control != 0 else max_relative_change
+
+
 def _evaluate_statistical_guardrail(
     inp: AnalysisInput, item: GuardrailInput, direction: str
 ) -> list[GuardrailResult]:
-    assert item.variants is not None
-    assert item.metric is not None
+    assert item.variants is not None and item.metric is not None
     ordered, control, treatments = _resolve_submetric_variants(
         inp.variants, item.variants, item.metric, f"Guardrail {item.name!r}"
     )
     sub_inp = _submetric_analysis_input(inp, name=item.name, metric=item.metric, variants=ordered)
+    limit = f"{item.max_relative_change * 100:.2f}%"
 
-    results: list[GuardrailResult] = []
+    verdicts: list[tuple[ComparisonResult, bool, str]] = []
     if inp.method == "bayesian":
-        control_rate, treatment_rates, control_samples, treatment_samples_list = (
-            _draw_bayesian_samples(sub_inp, control, treatments)
-        )
+        rates, draws = _draw_bayesian_samples(sub_inp, [control, *treatments])
         comparisons, _ = _summarize_bayesian_draws(
-            variants=ordered,
-            control=control,
-            treatments=treatments,
-            metric=item.metric,
-            control_rate=control_rate,
-            treatment_rates=treatment_rates,
-            control_samples=control_samples,
-            treatment_samples_list=treatment_samples_list,
+            ordered, control, treatments, item.metric, rates, draws
         )
+        policy = inp.decision_policy
         prob_threshold = (
-            inp.decision_policy.thresholds.bayes_prob_beats_control
-            if (inp.decision_policy.enabled and inp.decision_policy.thresholds is not None)
-            else (1.0 - inp.alpha)
+            policy.thresholds.bayes_prob_beats_control
+            if policy.enabled and policy.thresholds is not None
+            else 1.0 - inp.alpha
         )
-        margin = (
-            item.max_relative_change * abs(control_rate)
-            if control_rate != 0
-            else item.max_relative_change
-        )
-        for comp, t_samples in zip(comparisons, treatment_samples_list, strict=True):
-            diff_samples = t_samples - control_samples
-            if direction == "decrease":
-                prob_regressed = float(np.mean(diff_samples > margin))
-            else:
-                prob_regressed = float(np.mean(diff_samples < -margin))
-            passed = prob_regressed < prob_threshold
-            rel_change = (
-                (comp.treatment_rate - comp.control_rate) / abs(comp.control_rate)
-                if comp.control_rate != 0
-                else (comp.treatment_rate - comp.control_rate)
+        margin = _regression_margin(item.max_relative_change, rates[0])
+        for comp, t_draws in zip(comparisons, draws[1:], strict=True):
+            diff = t_draws - draws[0]
+            prob = float(np.mean(diff > margin if direction == "decrease" else diff < -margin))
+            passed = prob < prob_threshold
+            detail = (
+                f"(P(regressed > {limit})={prob:.3f} "
+                f"{'<' if passed else '>='} {prob_threshold:.3f})"
             )
             reason = (
-                f"No statistically significant regression "
-                f"(P(regressed > {item.max_relative_change * 100:.2f}%)={prob_regressed:.3f} "
-                f"< {prob_threshold:.3f})"
+                f"No statistically significant regression {detail}"
                 if passed
-                else f"Statistically significant regression detected "
-                f"(P(regressed > {item.max_relative_change * 100:.2f}%)={prob_regressed:.3f} "
-                f">= {prob_threshold:.3f})"
+                else f"Statistically significant regression detected {detail}"
             )
-            results.append(
-                GuardrailResult(
-                    name=item.name,
-                    direction=direction,
-                    control=comp.control_rate,
-                    treatment=comp.treatment_rate,
-                    relative_change=float(rel_change),
-                    max_relative_change=item.max_relative_change,
-                    passed=passed,
-                    reason=reason,
-                    variant=comp.treatment,
-                    mode="statistical",
-                    comparison=comp,
+            verdicts.append((comp, passed, reason))
+    else:
+        comparisons, _ = _run_metric_comparisons(sub_inp, control, treatments)
+        for comp in comparisons:
+            margin = _regression_margin(item.max_relative_change, comp.control_rate)
+            if item.max_relative_change == 0.0:
+                lift = comp.absolute_lift
+                regressed = bool(comp.significant) and (
+                    lift > 0 if direction == "decrease" else lift < 0
                 )
-            )
-        return results
-
-    comparisons, _ = _run_metric_comparisons(sub_inp, control, treatments)
-    for comp in comparisons:
-        margin = (
-            item.max_relative_change * abs(comp.control_rate)
-            if comp.control_rate != 0
-            else item.max_relative_change
-        )
-        if item.max_relative_change == 0.0:
-            if direction == "decrease":
-                regressed = bool(comp.significant and comp.absolute_lift > 0)
+            elif direction == "decrease":
+                regressed = comp.ci_low is not None and comp.ci_low > margin
             else:
-                regressed = bool(comp.significant and comp.absolute_lift < 0)
-        elif direction == "decrease":
-            regressed = bool(comp.ci_low is not None and comp.ci_low > margin)
-        else:
-            regressed = bool(comp.ci_high is not None and comp.ci_high < -margin)
+                regressed = comp.ci_high is not None and comp.ci_high < -margin
+            p_display = f"{comp.p_value:.6g}" if comp.p_value is not None else "n/a"
+            verdict = "Statistically" if regressed else "No statistically"
+            reason = f"{verdict} significant regression beyond {limit} (p={p_display})"
+            verdicts.append((comp, not regressed, reason))
 
-        passed = not regressed
-        rel_change = (
-            (comp.treatment_rate - comp.control_rate) / abs(comp.control_rate)
-            if comp.control_rate != 0
-            else (comp.treatment_rate - comp.control_rate)
+    return [
+        GuardrailResult(
+            name=item.name,
+            direction=direction,
+            control=comp.control_rate,
+            treatment=comp.treatment_rate,
+            relative_change=float(_relative_change(comp.control_rate, comp.treatment_rate)),
+            max_relative_change=item.max_relative_change,
+            passed=passed,
+            reason=reason,
+            variant=comp.treatment,
+            mode="statistical",
+            comparison=comp,
         )
-        p_display = f"{comp.p_value:.6g}" if comp.p_value is not None else "n/a"
-        reason = (
-            f"No statistically significant regression beyond "
-            f"{item.max_relative_change * 100:.2f}% (p={p_display})"
-            if passed
-            else f"Statistically significant regression beyond "
-            f"{item.max_relative_change * 100:.2f}% (p={p_display})"
-        )
-        results.append(
-            GuardrailResult(
-                name=item.name,
-                direction=direction,
-                control=comp.control_rate,
-                treatment=comp.treatment_rate,
-                relative_change=float(rel_change),
-                max_relative_change=item.max_relative_change,
-                passed=passed,
-                reason=reason,
-                variant=comp.treatment,
-                mode="statistical",
-                comparison=comp,
-            )
-        )
-    return results
+        for comp, passed, reason in verdicts
+    ]
 
 
 def evaluate_guardrails(inp: AnalysisInput) -> list[GuardrailResult]:
     results: list[GuardrailResult] = []
-
     for item in inp.guardrails:
         direction = item.direction.lower().strip()
         if direction not in {"increase", "decrease"}:
             raise ValueError(
                 f"guardrail direction must be 'increase' or 'decrease' for {item.name}."
             )
-
         if item.variants is not None:
             results.extend(_evaluate_statistical_guardrail(inp, item, direction))
             continue
 
         assert item.control is not None and item.treatment is not None
-        if item.control == 0:
-            relative_change = item.treatment - item.control
-        else:
-            relative_change = (item.treatment - item.control) / abs(item.control)
-
+        relative_change = _relative_change(item.control, item.treatment)
         if direction == "decrease":
             passed = relative_change <= item.max_relative_change
             reason = (
@@ -987,7 +870,6 @@ def evaluate_guardrails(inp: AnalysisInput) -> list[GuardrailResult]:
             reason = (
                 "Within allowed decrease" if passed else "Guardrail dropped below allowed decrease"
             )
-
         results.append(
             GuardrailResult(
                 name=item.name,
@@ -1000,7 +882,6 @@ def evaluate_guardrails(inp: AnalysisInput) -> list[GuardrailResult]:
                 reason=reason,
             )
         )
-
     return results
 
 
@@ -1012,254 +893,177 @@ def evaluate_secondary_metrics(inp: AnalysisInput) -> list[SecondaryMetricResult
         )
         sub_inp = _submetric_analysis_input(inp, name=sec.name, metric=sec.metric, variants=ordered)
         comparisons, bayesian_arms = _run_metric_comparisons(sub_inp, control, treatments)
-        results.append(
-            SecondaryMetricResult(
-                name=sec.name,
-                metric=sec.metric,
-                comparisons=comparisons,
-                bayesian_arms=bayesian_arms,
-            )
-        )
+        results.append(SecondaryMetricResult(sec.name, sec.metric, comparisons, bayesian_arms))
     return results
 
 
+def _comparison(
+    control: VariantInput,
+    treatment: VariantInput,
+    metric: str,
+    control_rate: float,
+    treatment_rate: float,
+    **stats: Any,
+) -> ComparisonResult:
+    diff = treatment_rate - control_rate
+    stats.setdefault("relative_lift", diff / max(abs(control_rate), 1e-12))
+    return ComparisonResult(
+        treatment=treatment.name,
+        control=control.name,
+        metric=metric,
+        control_rate=control_rate,
+        treatment_rate=treatment_rate,
+        absolute_lift=diff,
+        **stats,
+    )
+
+
 def _summarize_bayesian_draws(
-    *,
     variants: list[VariantInput],
     control: VariantInput,
     treatments: list[VariantInput],
     metric: str,
-    control_rate: float,
-    treatment_rates: list[float],
-    control_samples: np.ndarray,
-    treatment_samples_list: list[np.ndarray],
+    rates: list[float],
+    draws: list[np.ndarray],
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary]]:
-    """Compute pairwise and joint multi-arm Bayesian summaries from posterior draws.
+    """Pairwise and joint multi-arm Bayesian summaries from posterior draws.
 
-    Row 0 of ``all_samples`` is ``control``; rows ``1..m`` correspond to ``treatments``.
+    ``rates`` and ``draws`` hold the control first, then ``treatments``. The arms are never
+    stacked into a (arms x samples) matrix: everything runs arm by arm in three reused
+    sample-length buffers, which the quantiles may then partition in place.
     """
-    all_samples = np.vstack([control_samples, *treatment_samples_list])
-    n_arms, n_samples = all_samples.shape
+    n = draws[0].size
+    # Running maximum over arms. Strict ">" keeps the first maximum on ties, as argmax does.
+    best = draws[0].copy()
+    best_arm = np.zeros(n, dtype=np.min_scalar_type(len(draws) - 1))
+    mask = np.empty(n, dtype=bool)
+    for i, arm in enumerate(draws[1:], start=1):
+        np.greater(arm, best, out=mask)
+        np.copyto(best_arm, i, where=mask)
+        np.maximum(best, arm, out=best)
+    prob_best = np.bincount(best_arm, minlength=len(draws)) / float(n)
+    buf = np.empty(n)
+    losses = [float(np.mean(np.subtract(best, arm, out=buf))) for arm in draws]
+    del best_arm
 
-    best_indices = np.argmax(all_samples, axis=0)
-    prob_best = np.bincount(best_indices, minlength=n_arms) / float(n_samples)
-    best_vals = all_samples[best_indices, np.arange(n_samples)]
-    multi_arm_losses = np.mean(best_vals - all_samples, axis=1)
-
-    # Preserve input variant order in bayesian_arms while matching the joint matrix rows.
-    arm_index_by_id = {id(control): 0}
-    for idx, treatment in enumerate(treatments, start=1):
-        arm_index_by_id[id(treatment)] = idx
-    ordered_variants = (
-        variants if all(id(v) in arm_index_by_id for v in variants) else [control, *treatments]
-    )
+    arm_index = {id(v): i for i, v in enumerate([control, *treatments])}
     bayesian_arms = [
         BayesianArmSummary(
             variant=v.name,
             is_control=v.is_control,
-            probability_best=float(prob_best[arm_index_by_id[id(v)]]),
-            multi_arm_expected_loss=float(multi_arm_losses[arm_index_by_id[id(v)]]),
+            probability_best=float(prob_best[arm_index[id(v)]]),
+            multi_arm_expected_loss=losses[arm_index[id(v)]],
         )
-        for v in ordered_variants
+        for v in variants
     ]
 
-    clipped_control = np.clip(control_samples, 1e-12, None)
-    denom = max(control_rate, 1e-12)
+    control_rate, c = rates[0], draws[0]
+    diff, rel = best, buf  # free to reuse as scratch now
     comparisons: list[ComparisonResult] = []
-    for idx, (treatment, t_rate, t_samples) in enumerate(
-        zip(treatments, treatment_rates, treatment_samples_list, strict=True),
-        start=1,
+    for i, (treatment, t_rate, t) in enumerate(
+        zip(treatments, rates[1:], draws[1:], strict=True), start=1
     ):
-        diff_samples = t_samples - control_samples
-        rel_samples = np.divide(diff_samples, clipped_control)
-
-        p_win = float(np.mean(t_samples > control_samples))
-        expected_loss = float(np.mean(np.maximum(control_samples - t_samples, 0.0)))
-        ci_low, ci_high = np.quantile(diff_samples, [0.025, 0.975])
-        rel_ci_low, rel_ci_high = np.quantile(rel_samples, [0.025, 0.975])
-
+        p_win = np.count_nonzero(np.greater(t, c, out=mask)) / n
+        expected_loss = float(np.mean(np.maximum(np.subtract(c, t, out=diff), 0.0, out=diff)))
+        np.subtract(t, c, out=diff)
+        np.divide(diff, np.clip(c, 1e-12, None, out=rel), out=rel)
+        ci_low, ci_high = np.quantile(diff, [0.025, 0.975], overwrite_input=True)
+        rel_ci_low, rel_ci_high = np.quantile(rel, [0.025, 0.975], overwrite_input=True)
         comparisons.append(
-            ComparisonResult(
-                treatment=treatment.name,
-                control=control.name,
-                metric=metric,
-                control_rate=control_rate,
-                treatment_rate=t_rate,
-                absolute_lift=t_rate - control_rate,
-                relative_lift=(t_rate - control_rate) / denom,
+            _comparison(
+                control,
+                treatment,
+                metric,
+                control_rate,
+                t_rate,
+                relative_lift=(t_rate - control_rate) / max(control_rate, 1e-12),
                 probability_beats_control=p_win,
                 expected_loss=expected_loss,
-                probability_best=float(prob_best[idx]),
-                multi_arm_expected_loss=float(multi_arm_losses[idx]),
+                probability_best=float(prob_best[i]),
+                multi_arm_expected_loss=losses[i],
                 ci_low=float(ci_low),
                 ci_high=float(ci_high),
                 relative_ci_low=float(rel_ci_low),
                 relative_ci_high=float(rel_ci_high),
             )
         )
-
     return comparisons, bayesian_arms
 
 
 def _draw_bayesian_samples(
     inp: AnalysisInput,
-    control: VariantInput,
-    treatments: list[VariantInput],
+    arms: list[VariantInput],
     *,
     cuped_arms: dict[str, CupedArm] | None = None,
-) -> tuple[float, list[float], np.ndarray, list[np.ndarray]]:
+) -> tuple[list[float], list[np.ndarray]]:
+    """Point estimate and ``inp.samples`` posterior draws of the metric for each arm, in order.
+
+    The draws for a given ``random_seed`` are part of the output contract: keep the order and
+    kind of every RNG call.
+    """
     rng = np.random.default_rng(inp.random_seed)
-
-    if cuped_arms is not None:
-        c = cuped_arms[control.name]
-        control_rate = c.mean
-        control_samples = sample_mean_posterior_from_moments(c.n, c.mean, c.ss, inp.samples, rng)
-        treatment_rates = []
-        treatment_samples_list = []
-        for t in treatments:
-            arm = cuped_arms[t.name]
-            treatment_rates.append(arm.mean)
-            treatment_samples_list.append(
-                sample_mean_posterior_from_moments(arm.n, arm.mean, arm.ss, inp.samples, rng)
+    size = inp.samples
+    rates: list[float] = []
+    draws: list[np.ndarray] = []
+    for v in arms:
+        if cuped_arms is not None:
+            arm = cuped_arms[v.name]
+            rate = arm.mean
+            draw = sample_mean_posterior_from_moments(arm.n, arm.mean, arm.ss, size, rng)
+        elif inp.primary_metric == "conversion_rate":
+            rate = v.conversions / v.visitors
+            draw = rng.beta(1.0 + v.conversions, 1.0 + (v.visitors - v.conversions), size=size)
+        elif inp.primary_metric == "ratio":
+            rate, var = _ratio_mean_and_var(v)
+            draw = (
+                rng.normal(rate, math.sqrt(var), size=size)
+                if var > 0.0
+                else np.full(size, rate, dtype=float)
             )
-    elif inp.primary_metric == "conversion_rate":
-        alpha_prior = 1.0
-        beta_prior = 1.0
-        control_samples = rng.beta(
-            alpha_prior + control.conversions,
-            beta_prior + (control.visitors - control.conversions),
-            size=inp.samples,
-        )
-        treatment_samples_list = [
-            rng.beta(
-                alpha_prior + t.conversions,
-                beta_prior + (t.visitors - t.conversions),
-                size=inp.samples,
-            )
-            for t in treatments
-        ]
-        control_rate = control.conversions / control.visitors
-        treatment_rates = [t.conversions / t.visitors for t in treatments]
-    elif inp.primary_metric == "ratio":
-        control_rate, c_var = _variant_ratio_mean_and_var(
-            control, label=f"Variant {control.name!r}"
-        )
-        control_samples = (
-            rng.normal(control_rate, math.sqrt(c_var), size=inp.samples)
-            if c_var > 0.0
-            else np.full(inp.samples, control_rate, dtype=float)
-        )
-        treatment_rates = []
-        treatment_samples_list = []
-        for t in treatments:
-            t_rate, t_var = _variant_ratio_mean_and_var(t, label=f"Variant {t.name!r}")
-            treatment_rates.append(t_rate)
-            treatment_samples_list.append(
-                rng.normal(t_rate, math.sqrt(t_var), size=inp.samples)
-                if t_var > 0.0
-                else np.full(inp.samples, t_rate, dtype=float)
-            )
-    else:
-        control_samples = sample_mean_posterior(
-            control.visitors,
-            float(control.revenue_sum or 0.0),
-            float(control.revenue_sum_squares or 0.0),
-            inp.samples,
-            rng,
-        )
-        treatment_samples_list = [
-            sample_mean_posterior(
-                t.visitors,
-                float(t.revenue_sum or 0.0),
-                float(t.revenue_sum_squares or 0.0),
-                inp.samples,
-                rng,
-            )
-            for t in treatments
-        ]
-        control_rate = float(control.revenue_sum or 0.0) / control.visitors
-        treatment_rates = [float(t.revenue_sum or 0.0) / t.visitors for t in treatments]
-
-    return control_rate, treatment_rates, control_samples, treatment_samples_list
-
-
-def _analyze_bayesian_joint(
-    inp: AnalysisInput,
-    control: VariantInput,
-    treatments: list[VariantInput],
-    *,
-    cuped_arms: dict[str, CupedArm] | None = None,
-) -> tuple[list[ComparisonResult], list[BayesianArmSummary]]:
-    control_rate, treatment_rates, control_samples, treatment_samples_list = _draw_bayesian_samples(
-        inp, control, treatments, cuped_arms=cuped_arms
-    )
-    return _summarize_bayesian_draws(
-        variants=inp.variants,
-        control=control,
-        treatments=treatments,
-        metric=inp.primary_metric,
-        control_rate=control_rate,
-        treatment_rates=treatment_rates,
-        control_samples=control_samples,
-        treatment_samples_list=treatment_samples_list,
-    )
+        else:
+            total = float(v.revenue_sum or 0.0)
+            rate = total / v.visitors
+            ss = max(float(v.revenue_sum_squares or 0.0) - v.visitors * (rate**2), 0.0)
+            draw = sample_mean_posterior_from_moments(v.visitors, rate, ss, size, rng)
+        rates.append(rate)
+        draws.append(draw)
+    return rates, draws
 
 
 def build_analysis_settings(
     inp: AnalysisInput, *, input_interpretation: dict[str, Any] | None = None
 ) -> AnalysisSettings:
-    if inp.method == "bayesian" and _has_cuped(inp.variants):
-        priors: dict[str, Any] = {
-            "family": "cuped_normal_inverse_gamma",
-            "mu0": 0.0,
-            "kappa0": 1e-6,
-            "alpha0": 1.0,
-            "beta0": 1.0,
-        }
-    elif inp.method == "bayesian" and inp.primary_metric == "conversion_rate":
-        priors = {
-            "family": "beta_binomial",
-            "alpha_prior": 1.0,
-            "beta_prior": 1.0,
-        }
-    elif inp.method == "bayesian" and inp.primary_metric == "arpu":
-        priors = {
-            "family": "normal_inverse_gamma",
-            "mu0": 0.0,
-            "kappa0": 1e-6,
-            "alpha0": 1.0,
-            "beta0": 1.0,
-        }
-    elif inp.method == "bayesian" and inp.primary_metric == "ratio":
+    priors: dict[str, Any]
+    if inp.method != "bayesian":
+        priors = {"family": "not_applicable"}
+    elif _has_cuped(inp.variants):
+        priors = {"family": "cuped_normal_inverse_gamma", **_NIG_PRIOR}
+    elif inp.primary_metric == "conversion_rate":
+        priors = {"family": "beta_binomial", "alpha_prior": 1.0, "beta_prior": 1.0}
+    elif inp.primary_metric == "arpu":
+        priors = {"family": "normal_inverse_gamma", **_NIG_PRIOR}
+    elif inp.primary_metric == "ratio":
         priors = {"family": "delta_normal_asymptotic"}
     else:
         priors = {"family": "not_applicable"}
 
-    if inp.decision_policy.thresholds is None:
-        policy = {
-            "enabled": inp.decision_policy.enabled,
-            "source": inp.decision_policy.source,
-            "thresholds": None,
-        }
-    else:
-        policy = {
-            "enabled": inp.decision_policy.enabled,
-            "source": inp.decision_policy.source,
-            "thresholds": {
-                "bayes_prob_beats_control": inp.decision_policy.thresholds.bayes_prob_beats_control,
-                "max_expected_loss": inp.decision_policy.thresholds.max_expected_loss,
-            },
-        }
+    thresholds = inp.decision_policy.thresholds
+    policy = {
+        "enabled": inp.decision_policy.enabled,
+        "source": inp.decision_policy.source,
+        "thresholds": None if thresholds is None else asdict(thresholds),
+    }
 
     n_comparisons = sum(1 for v in inp.variants if not v.is_control)
-    if inp.method in {"sequential", "fixed"}:
-        multiple_comparisons = {
+    multiple_comparisons: dict[str, Any] = (
+        {
             "correction": "bonferroni",
             "n_comparisons": n_comparisons,
             "alpha_per_comparison": per_comparison_alpha(inp.alpha, n_comparisons),
         }
-    else:
-        multiple_comparisons = {"correction": "none", "n_comparisons": n_comparisons}
+        if inp.method in {"sequential", "fixed"}
+        else {"correction": "none", "n_comparisons": n_comparisons}
+    )
 
     interpretation = (
         input_interpretation if input_interpretation is not None else inp.input_interpretation
@@ -1316,160 +1120,127 @@ def per_comparison_alpha(alpha: float, n_comparisons: int) -> float:
     return alpha / max(n_comparisons, 1)
 
 
-def _sequential_comparison(
-    *,
-    inp: AnalysisInput,
-    control: VariantInput,
-    treatment: VariantInput,
-    metric: str,
-    control_value: float,
-    treatment_value: float,
-    se: float,
-    alpha_adj: float,
-) -> ComparisonResult:
-    diff = treatment_value - control_value
-    tau = inp.sequential_tau if inp.sequential_tau is not None else _default_tau(control_value)
-    e_val = msprt_statistic(diff, se, tau)
-    margin = always_valid_ci_margin(se, tau, alpha_adj)
-    # Bonferroni-adjusted always-valid p-value: p <= alpha exactly when significant.
-    n_comparisons = inp.alpha / alpha_adj
-    p_value = min(1.0, n_comparisons / e_val) if e_val > 0 else 1.0
-    return ComparisonResult(
-        treatment=treatment.name,
-        control=control.name,
-        metric=metric,
-        control_rate=control_value,
-        treatment_rate=treatment_value,
-        absolute_lift=diff,
-        relative_lift=diff / max(abs(control_value), 1e-12),
-        p_value=float(p_value),
-        e_value=float(e_val),
-        e_threshold=float(1.0 / alpha_adj),
-        significant=bool(e_val >= 1.0 / alpha_adj),
-        # An infinite margin means the variance could not be estimated; report no interval
-        # rather than +/-inf, which is not valid JSON.
-        ci_low=float(diff - margin) if math.isfinite(margin) else None,
-        ci_high=float(diff + margin) if math.isfinite(margin) else None,
-    )
-
-
-def analyze_sequential_conversion(
-    inp: AnalysisInput, control: VariantInput, treatments: list[VariantInput]
-) -> list[ComparisonResult]:
-    alpha_adj = per_comparison_alpha(inp.alpha, len(treatments))
-    control_rate = control.conversions / control.visitors
-    out: list[ComparisonResult] = []
-    for treatment in treatments:
-        se = adjusted_difference_se(
-            control.conversions,
-            control.visitors,
-            treatment.conversions,
-            treatment.visitors,
-        )
-        out.append(
-            _sequential_comparison(
-                inp=inp,
-                control=control,
-                treatment=treatment,
-                metric="conversion_rate",
-                control_value=control_rate,
-                treatment_value=treatment.conversions / treatment.visitors,
-                se=se,
-                alpha_adj=alpha_adj,
-            )
-        )
-    return out
-
-
-def analyze_sequential_arpu(
-    inp: AnalysisInput, control: VariantInput, treatments: list[VariantInput]
-) -> list[ComparisonResult]:
-    alpha_adj = per_comparison_alpha(inp.alpha, len(treatments))
-    c_mean, c_var = mean_and_var_from_aggregates(
-        control.visitors,
-        float(control.revenue_sum or 0.0),
-        float(control.revenue_sum_squares or 0.0),
-    )
-    out: list[ComparisonResult] = []
-    for treatment in treatments:
-        t_mean, t_var = mean_and_var_from_aggregates(
-            treatment.visitors,
-            float(treatment.revenue_sum or 0.0),
-            float(treatment.revenue_sum_squares or 0.0),
-        )
-        # With fewer than 2 users in an arm the variance cannot be estimated; se=0 makes the
-        # mSPRT report "no evidence" rather than certainty.
-        if control.visitors < 2 or treatment.visitors < 2:
-            se = 0.0
-        else:
-            # With zero variance in both arms the floor makes any difference beyond rounding
-            # error decisive, and a rounding-sized difference no evidence at all.
-            rounding = _mean_rounding_error(control.visitors, c_mean, treatment.visitors, t_mean)
-            v = (c_var / control.visitors) + (t_var / treatment.visitors)
-            se = math.sqrt(max(v, 1e-18, rounding * rounding))
-        out.append(
-            _sequential_comparison(
-                inp=inp,
-                control=control,
-                treatment=treatment,
-                metric="arpu",
-                control_value=c_mean,
-                treatment_value=t_mean,
-                se=se,
-                alpha_adj=alpha_adj,
-            )
-        )
-    return out
-
-
-def analyze_sequential_ratio(
-    inp: AnalysisInput, control: VariantInput, treatments: list[VariantInput]
-) -> list[ComparisonResult]:
-    """Always-valid mSPRT for ratio metrics using the bivariate Delta-method SE."""
-    alpha_adj = per_comparison_alpha(inp.alpha, len(treatments))
-    c_ratio, c_var = _variant_ratio_mean_and_var(control, label=f"Variant {control.name!r}")
-    out: list[ComparisonResult] = []
-    for treatment in treatments:
-        t_ratio, t_var = _variant_ratio_mean_and_var(treatment, label=f"Variant {treatment.name!r}")
-        se = math.sqrt(max(c_var + t_var, 1e-18))
-        out.append(
-            _sequential_comparison(
-                inp=inp,
-                control=control,
-                treatment=treatment,
-                metric="ratio",
-                control_value=c_ratio,
-                treatment_value=t_ratio,
-                se=se,
-                alpha_adj=alpha_adj,
-            )
-        )
-    return out
-
-
-def analyze_sequential_cuped(
+def _frequentist_comparisons(
     inp: AnalysisInput,
     control: VariantInput,
     treatments: list[VariantInput],
-    cuped_arms: dict[str, CupedArm],
+    cuped_arms: dict[str, CupedArm] | None = None,
 ) -> list[ComparisonResult]:
-    """Always-valid mSPRT using CUPED-adjusted means and variances."""
-    alpha_adj = per_comparison_alpha(inp.alpha, len(treatments))
-    c = cuped_arms[control.name]
+    """Bonferroni-adjusted comparisons of each treatment with the control.
+
+    ``sequential`` runs the always-valid mSPRT (Johari et al. 2017). ``fixed`` runs a
+    two-proportion z-test (Fisher's exact test for sparse tables) with Newcombe intervals
+    for conversion rates, a Delta-method z-test for ratios, and Welch's t-test for ARPU and
+    every CUPED-adjusted metric.
+    """
+    metric = inp.primary_metric
+    n_comparisons = len(treatments)
+    alpha_adj = per_comparison_alpha(inp.alpha, n_comparisons)
+    z_crit = NormalDist().inv_cdf(1.0 - alpha_adj / 2.0)
+
+    def moments(v: VariantInput) -> tuple[float, float, int]:
+        """Mean, per-unit sample variance (for a ratio, the estimator's variance) and n."""
+        if cuped_arms is not None:
+            arm = cuped_arms[v.name]
+            return arm.mean, arm.var, arm.n
+        if metric == "ratio":
+            return *_ratio_mean_and_var(v), v.visitors
+        if metric == "arpu":
+            return (
+                *mean_and_var_from_aggregates(
+                    v.visitors, float(v.revenue_sum or 0.0), float(v.revenue_sum_squares or 0.0)
+                ),
+                v.visitors,
+            )
+        return v.conversions / v.visitors, 0.0, v.visitors
+
+    c_mean, c_var, c_n = moments(control)
     out: list[ComparisonResult] = []
     for treatment in treatments:
-        t = cuped_arms[treatment.name]
-        se = math.sqrt(max(c.var / c.n + t.var / t.n, 1e-18))
+        t_mean, t_var, t_n = moments(treatment)
+        diff = t_mean - c_mean
+
+        if inp.method == "sequential":
+            if cuped_arms is not None:
+                se = math.sqrt(max(c_var / c_n + t_var / t_n, 1e-18))
+            elif metric == "conversion_rate":
+                se = adjusted_difference_se(control.conversions, c_n, treatment.conversions, t_n)
+            elif metric == "ratio":
+                se = math.sqrt(max(c_var + t_var, 1e-18))
+            elif c_n < 2 or t_n < 2:
+                # The variance cannot be estimated; se=0 makes the mSPRT report "no evidence"
+                # rather than certainty.
+                se = 0.0
+            else:
+                # With zero variance in both arms the floor makes any difference beyond rounding
+                # error decisive, and a rounding-sized difference no evidence at all.
+                rounding = _mean_rounding_error(c_n, c_mean, t_n, t_mean)
+                se = math.sqrt(max(c_var / c_n + t_var / t_n, 1e-18, rounding * rounding))
+            tau = inp.sequential_tau if inp.sequential_tau is not None else _default_tau(c_mean)
+            e_val = msprt_statistic(diff, se, tau)
+            margin = always_valid_ci_margin(se, tau, alpha_adj)
+            # Bonferroni-adjusted always-valid p-value: p <= alpha exactly when significant.
+            p_value = min(1.0, (inp.alpha / alpha_adj) / e_val) if e_val > 0 else 1.0
+            # An infinite margin means the variance could not be estimated; report no interval
+            # rather than +/-inf, which is not valid JSON.
+            finite = math.isfinite(margin)
+            out.append(
+                _comparison(
+                    control,
+                    treatment,
+                    metric,
+                    c_mean,
+                    t_mean,
+                    p_value=float(p_value),
+                    e_value=float(e_val),
+                    e_threshold=float(1.0 / alpha_adj),
+                    significant=bool(e_val >= 1.0 / alpha_adj),
+                    ci_low=float(diff - margin) if finite else None,
+                    ci_high=float(diff + margin) if finite else None,
+                )
+            )
+            continue
+
+        df: float | None = None
+        ci: tuple[float, float] | None
+        if cuped_arms is None and metric == "conversion_rate":
+            counts = (control.conversions, c_n, treatment.conversions, t_n)
+            stat: float | None
+            if _is_sparse_table(control, treatment):
+                raw_p, stat = fisher_exact_p_value(*counts), None
+            else:
+                raw_p, stat, _ = two_proportion_test(*counts)
+            ci = newcombe_diff_ci(*counts, z_crit)
+        elif cuped_arms is None and metric == "ratio":
+            raw_p, stat, se = delta_ratio_z_test(c_mean, c_var, t_mean, t_var)
+            ci = (diff, diff) if se <= 0.0 else (diff - z_crit * se, diff + z_crit * se)
+        else:
+            raw_p, stat, df, se = welch_t_test_from_moments(c_n, c_mean, c_var, t_n, t_mean, t_var)
+            if df is None:
+                ci = None
+            elif se <= 0.0:
+                # Zero variance in both arms. When the means agree to within rounding (p = 1)
+                # the interval spans 0 and the rounding difference, so it agrees with "not
+                # significant".
+                ci = (min(diff, 0.0), max(diff, 0.0)) if raw_p == 1.0 else (diff, diff)
+            else:
+                t_crit = student_t_ppf(1.0 - alpha_adj / 2.0, df)
+                ci = (diff - t_crit * se, diff + t_crit * se)
+        adj_p = min(1.0, raw_p * n_comparisons)
         out.append(
-            _sequential_comparison(
-                inp=inp,
-                control=control,
-                treatment=treatment,
-                metric=inp.primary_metric,
-                control_value=c.mean,
-                treatment_value=t.mean,
-                se=se,
-                alpha_adj=alpha_adj,
+            _comparison(
+                control,
+                treatment,
+                metric,
+                c_mean,
+                t_mean,
+                p_value=float(adj_p),
+                raw_p_value=float(raw_p),
+                test_statistic=float(stat) if stat is not None else None,
+                degrees_of_freedom=float(df) if df is not None else None,
+                significant=bool(adj_p <= inp.alpha),
+                ci_low=float(ci[0]) if ci is not None else None,
+                ci_high=float(ci[1]) if ci is not None else None,
             )
         )
     return out
@@ -1744,23 +1515,6 @@ def welch_t_test_from_moments(
     return raw_p, t_stat, df, se
 
 
-def welch_t_test(
-    n1: int,
-    sum1: float,
-    sum_sq1: float,
-    n2: int,
-    sum2: float,
-    sum_sq2: float,
-) -> tuple[float, float | None, float | None, float]:
-    """Welch's two-sample t-test from aggregate sums and sums of squares.
-
-    Returns ``(raw_p_value, t_statistic, welch_satterthwaite_df, standard_error)``.
-    """
-    mean1, var1 = mean_and_var_from_aggregates(n1, sum1, sum_sq1)
-    mean2, var2 = mean_and_var_from_aggregates(n2, sum2, sum_sq2)
-    return welch_t_test_from_moments(n1, mean1, var1, n2, mean2, var2)
-
-
 def _wilson_interval(x: int, n: int, z: float) -> tuple[float, float]:
     p = x / n
     denom = 1.0 + z * z / n
@@ -1810,220 +1564,6 @@ def _is_sparse_table(control: VariantInput, treatment: VariantInput) -> bool:
     return min(n1, n2) * min(pooled, 1.0 - pooled) < 5.0
 
 
-def analyze_fixed_conversion(
-    inp: AnalysisInput, control: VariantInput, treatments: list[VariantInput]
-) -> list[ComparisonResult]:
-    """Fixed-horizon two-proportion test with Newcombe Bonferroni-adjusted CIs.
-
-    Uses the z-test, or Fisher's exact test when any expected cell count is below 5.
-    """
-    n_comparisons = len(treatments)
-    alpha_adj = per_comparison_alpha(inp.alpha, n_comparisons)
-    z_crit = NormalDist().inv_cdf(1.0 - alpha_adj / 2.0)
-    control_rate = control.conversions / control.visitors
-
-    out: list[ComparisonResult] = []
-    for treatment in treatments:
-        treatment_rate = treatment.conversions / treatment.visitors
-        diff = treatment_rate - control_rate
-        counts = (control.conversions, control.visitors, treatment.conversions, treatment.visitors)
-        z_stat: float | None
-        if _is_sparse_table(control, treatment):
-            raw_p = fisher_exact_p_value(*counts)
-            z_stat = None
-        else:
-            raw_p, z_stat, _ = two_proportion_test(*counts)
-        ci_low, ci_high = newcombe_diff_ci(*counts, z_crit)
-        adj_p = min(1.0, raw_p * n_comparisons)
-
-        out.append(
-            ComparisonResult(
-                treatment=treatment.name,
-                control=control.name,
-                metric="conversion_rate",
-                control_rate=control_rate,
-                treatment_rate=treatment_rate,
-                absolute_lift=diff,
-                relative_lift=diff / max(control_rate, 1e-12),
-                p_value=float(adj_p),
-                raw_p_value=float(raw_p),
-                test_statistic=float(z_stat) if z_stat is not None else None,
-                significant=bool(adj_p <= inp.alpha),
-                ci_low=float(ci_low),
-                ci_high=float(ci_high),
-            )
-        )
-    return out
-
-
-def _fixed_welch_comparison(
-    *,
-    inp: AnalysisInput,
-    control_name: str,
-    treatment_name: str,
-    metric: str,
-    n1: int,
-    mean1: float,
-    var1: float,
-    n2: int,
-    mean2: float,
-    var2: float,
-    n_comparisons: int,
-    alpha_adj: float,
-) -> ComparisonResult:
-    diff = mean2 - mean1
-    raw_p, t_stat, df, se = welch_t_test_from_moments(n1, mean1, var1, n2, mean2, var2)
-    adj_p = min(1.0, raw_p * n_comparisons)
-    significant = bool(adj_p <= inp.alpha)
-
-    ci_low: float | None
-    ci_high: float | None
-    if df is None:
-        ci_low, ci_high = None, None
-    elif se <= 0.0:
-        # Zero variance in both arms. When the means agree to within rounding (p = 1) the
-        # interval spans 0 and the rounding difference, so it agrees with "not significant".
-        ci_low, ci_high = float(diff), float(diff)
-        if raw_p == 1.0:
-            ci_low, ci_high = min(ci_low, 0.0), max(ci_high, 0.0)
-    else:
-        t_crit = student_t_ppf(1.0 - alpha_adj / 2.0, df)
-        ci_low = float(diff - t_crit * se)
-        ci_high = float(diff + t_crit * se)
-
-    return ComparisonResult(
-        treatment=treatment_name,
-        control=control_name,
-        metric=metric,
-        control_rate=mean1,
-        treatment_rate=mean2,
-        absolute_lift=diff,
-        relative_lift=diff / max(abs(mean1), 1e-12),
-        p_value=float(adj_p),
-        raw_p_value=float(raw_p),
-        test_statistic=float(t_stat) if t_stat is not None else None,
-        degrees_of_freedom=float(df) if df is not None else None,
-        significant=significant,
-        ci_low=ci_low,
-        ci_high=ci_high,
-    )
-
-
-def analyze_fixed_arpu(
-    inp: AnalysisInput, control: VariantInput, treatments: list[VariantInput]
-) -> list[ComparisonResult]:
-    """Fixed-horizon Welch's two-sample t-test with Bonferroni-adjusted CIs."""
-    n_comparisons = len(treatments)
-    alpha_adj = per_comparison_alpha(inp.alpha, n_comparisons)
-    c_mean, c_var = mean_and_var_from_aggregates(
-        control.visitors,
-        float(control.revenue_sum or 0.0),
-        float(control.revenue_sum_squares or 0.0),
-    )
-
-    out: list[ComparisonResult] = []
-    for treatment in treatments:
-        t_mean, t_var = mean_and_var_from_aggregates(
-            treatment.visitors,
-            float(treatment.revenue_sum or 0.0),
-            float(treatment.revenue_sum_squares or 0.0),
-        )
-        out.append(
-            _fixed_welch_comparison(
-                inp=inp,
-                control_name=control.name,
-                treatment_name=treatment.name,
-                metric="arpu",
-                n1=control.visitors,
-                mean1=c_mean,
-                var1=c_var,
-                n2=treatment.visitors,
-                mean2=t_mean,
-                var2=t_var,
-                n_comparisons=n_comparisons,
-                alpha_adj=alpha_adj,
-            )
-        )
-    return out
-
-
-def analyze_fixed_ratio(
-    inp: AnalysisInput, control: VariantInput, treatments: list[VariantInput]
-) -> list[ComparisonResult]:
-    """Fixed-horizon Delta-method two-sided z-test with Bonferroni-adjusted CIs."""
-    n_comparisons = len(treatments)
-    alpha_adj = per_comparison_alpha(inp.alpha, n_comparisons)
-    z_crit = NormalDist().inv_cdf(1.0 - alpha_adj / 2.0)
-    c_ratio, c_var = _variant_ratio_mean_and_var(control, label=f"Variant {control.name!r}")
-
-    out: list[ComparisonResult] = []
-    for treatment in treatments:
-        t_ratio, t_var = _variant_ratio_mean_and_var(treatment, label=f"Variant {treatment.name!r}")
-        diff = t_ratio - c_ratio
-        raw_p, z_stat, se = delta_ratio_z_test(c_ratio, c_var, t_ratio, t_var)
-        adj_p = min(1.0, raw_p * n_comparisons)
-        significant = bool(adj_p <= inp.alpha)
-
-        if se <= 0.0:
-            ci_low, ci_high = float(diff), float(diff)
-        else:
-            ci_low = float(diff - z_crit * se)
-            ci_high = float(diff + z_crit * se)
-
-        out.append(
-            ComparisonResult(
-                treatment=treatment.name,
-                control=control.name,
-                metric="ratio",
-                control_rate=c_ratio,
-                treatment_rate=t_ratio,
-                absolute_lift=diff,
-                relative_lift=diff / max(abs(c_ratio), 1e-12),
-                p_value=float(adj_p),
-                raw_p_value=float(raw_p),
-                test_statistic=float(z_stat) if z_stat is not None else None,
-                degrees_of_freedom=None,
-                significant=significant,
-                ci_low=ci_low,
-                ci_high=ci_high,
-            )
-        )
-    return out
-
-
-def analyze_fixed_cuped(
-    inp: AnalysisInput,
-    control: VariantInput,
-    treatments: list[VariantInput],
-    cuped_arms: dict[str, CupedArm],
-) -> list[ComparisonResult]:
-    """Fixed-horizon Welch's two-sample t-test on CUPED-adjusted moments."""
-    n_comparisons = len(treatments)
-    alpha_adj = per_comparison_alpha(inp.alpha, n_comparisons)
-    c = cuped_arms[control.name]
-
-    out: list[ComparisonResult] = []
-    for treatment in treatments:
-        t = cuped_arms[treatment.name]
-        out.append(
-            _fixed_welch_comparison(
-                inp=inp,
-                control_name=control.name,
-                treatment_name=treatment.name,
-                metric=inp.primary_metric,
-                n1=c.n,
-                mean1=c.mean,
-                var1=c.var,
-                n2=t.n,
-                mean2=t.mean,
-                var2=t.var,
-                n_comparisons=n_comparisons,
-                alpha_adj=alpha_adj,
-            )
-        )
-    return out
-
-
 def sample_mean_posterior_from_moments(
     n: int,
     mean: float | np.ndarray,
@@ -2036,32 +1576,19 @@ def sample_mean_posterior_from_moments(
     ``mean`` and ``ss`` may be arrays that broadcast against ``num_samples`` (e.g. shape
     ``(sims, 1)`` with ``num_samples=(sims, draws)``) to draw many posteriors at once.
     """
-    mu0 = 0.0
-    kappa0 = 1e-6
-    alpha0 = 1.0
-    beta0 = 1.0
-
+    mu0, kappa0, alpha0, beta0 = _NIG_PRIOR.values()
     kappa_n = kappa0 + n
     mu_n = (kappa0 * mu0 + n * mean) / kappa_n
     alpha_n = alpha0 + 0.5 * n
     beta_n = beta0 + 0.5 * np.maximum(ss, 0.0) + (kappa0 * n * ((mean - mu0) ** 2)) / (2 * kappa_n)
 
-    gamma_samples = rng.gamma(shape=alpha_n, scale=1.0, size=num_samples)
-    sigma2_samples = beta_n / np.clip(gamma_samples, 1e-18, None)
-    mu_samples = rng.normal(mu_n, np.sqrt(np.clip(sigma2_samples / kappa_n, 1e-18, None)))
-    return mu_samples
-
-
-def sample_mean_posterior(
-    n: int,
-    value_sum: float,
-    value_sum_squares: float,
-    num_samples: int,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    x_bar = value_sum / max(n, 1)
-    ss = max(value_sum_squares - n * (x_bar**2), 0.0)
-    return sample_mean_posterior_from_moments(n, x_bar, ss, num_samples, rng)
+    # sd of the mean = sqrt(max(beta_n / max(gamma, 1e-18) / kappa_n, 1e-18)), in one buffer.
+    sd = rng.gamma(shape=alpha_n, scale=1.0, size=num_samples)
+    np.clip(sd, 1e-18, None, out=sd)
+    np.divide(beta_n, sd, out=sd)
+    sd /= kappa_n
+    np.clip(sd, 1e-18, None, out=sd)
+    return rng.normal(mu_n, np.sqrt(sd, out=sd))
 
 
 def recommend(
@@ -2077,17 +1604,13 @@ def recommend(
     if inp.method == "bayesian" and inp.decision_policy.thresholds is None:
         return None
 
-    risk_flags: list[str] = []
     if not srm.passed:
-        risk_flags.append("srm_detected")
-        if not guardrails_passed:
-            risk_flags.append("guardrail_failure")
         return Recommendation(
             action="investigate_data_quality",
             rationale="SRM check failed; assignment or tracking may be biased.",
             decision_confidence=float(1.0 - srm.p_value),
             next_best_action="Audit randomization, traffic filters, and event logging before shipping.",
-            risk_flags=risk_flags,
+            risk_flags=["srm_detected"] + ([] if guardrails_passed else ["guardrail_failure"]),
         )
 
     if guardrails is None:
@@ -2160,7 +1683,6 @@ def recommend(
                 and winner.multi_arm_expected_loss is not None
                 else ""
             )
-            flags = risk_flags + (["other_variant_guardrail_failure"] if excluded else [])
             return Recommendation(
                 action=f"ship_{winner.treatment}",
                 rationale=(
@@ -2170,7 +1692,7 @@ def recommend(
                 ),
                 decision_confidence=float(winner.probability_beats_control or 0.0),
                 next_best_action="Roll out gradually and monitor guardrails.",
-                risk_flags=flags,
+                risk_flags=["other_variant_guardrail_failure"] if excluded else [],
             )
 
         qualifying_losers = [
@@ -2198,13 +1720,12 @@ def recommend(
                     f"expected_loss={worst.expected_loss:.6f}).{excluded_note}"
                 )
             max_p_win = max(c.probability_beats_control or 0.0 for c in qualifying_losers)
-            flags = risk_flags + (["guardrail_failure"] if excluded else [])
             return Recommendation(
                 action="do_not_ship",
                 rationale=rationale,
                 decision_confidence=float(1.0 - max_p_win),
                 next_best_action="Keep the control, or redefine the metric and test design before rerunning.",
-                risk_flags=flags,
+                risk_flags=["guardrail_failure"] if excluded else [],
             )
 
         leading_prob = max(
@@ -2215,7 +1736,6 @@ def recommend(
             ),
             default=0.5,
         )
-        flags = risk_flags + (["some_variants_guardrail_failure"] if excluded else [])
         return Recommendation(
             action="continue_collecting_data",
             rationale=(
@@ -2223,125 +1743,84 @@ def recommend(
             ),
             decision_confidence=float(leading_prob),
             next_best_action="Collect more samples until decision thresholds are reached.",
-            risk_flags=flags,
+            risk_flags=["some_variants_guardrail_failure"] if excluded else [],
         )
 
+    # Fixed-horizon and sequential share the decision logic; only the evidence and the advice
+    # differ, because a fixed-horizon test is valid for one planned look only.
+    fixed = inp.method == "fixed"
     winners = [c for c in eligible if c.significant and c.absolute_lift > 0]
     losers = [c for c in eligible if c.significant and c.absolute_lift < 0]
 
-    if inp.method == "fixed":
-        if winners:
-            winner = max(winners, key=lambda x: x.absolute_lift)
-            flags = list(risk_flags)
-            if losers:
-                flags.append("other_variant_significantly_worse")
-            if excluded:
-                flags.append("other_variant_guardrail_failure")
-            return Recommendation(
-                action=f"ship_{winner.treatment}",
-                rationale=(
-                    f"Fixed-horizon significance reached for {winner.treatment} "
-                    f"(adjusted p={winner.p_value:.6g} <= alpha={inp.alpha:g}). "
-                    f"Valid only when evaluated once at the planned experiment end.{excluded_note}"
-                ),
-                decision_confidence=float(1.0 - (winner.p_value or 0.0)),
-                next_best_action=(
-                    "Roll out gradually and continue guardrail monitoring. "
-                    "Do not reuse fixed-horizon testing for repeated peeking."
-                ),
-                risk_flags=flags,
-            )
-
-        if losers and len(losers) == len(eligible):
-            worst = min(losers, key=lambda x: x.absolute_lift)
-            flags = risk_flags + (["guardrail_failure"] if excluded else [])
-            return Recommendation(
-                action="do_not_ship",
-                rationale=(
-                    f"Fixed-horizon significant negative lift detected for every treatment "
-                    f"(worst: {worst.treatment}, adjusted p={worst.p_value:.6g} "
-                    f"<= alpha={inp.alpha:g}). "
-                    f"Valid only when evaluated once at the planned experiment end.{excluded_note}"
-                ),
-                decision_confidence=float(1.0 - max(c.p_value or 0.0 for c in losers)),
-                next_best_action="Keep the control and investigate adverse drivers before re-testing.",
-                risk_flags=flags,
-            )
-
-        flags = list(risk_flags)
-        if losers:
-            flags.append("some_variants_significantly_worse")
-        if excluded:
-            flags.append("some_variants_guardrail_failure")
-
-        best_p = min((c.p_value for c in eligible if c.p_value is not None), default=1.0)
-        return Recommendation(
-            action="do_not_ship",
-            rationale=(
-                f"No treatment reached fixed-horizon significance at the planned look "
-                f"(min adjusted p={best_p:.6g} > alpha={inp.alpha:g}). "
-                f"Fixed-horizon results are only valid for a single planned evaluation.{excluded_note}"
-            ),
-            decision_confidence=float(1.0 - best_p),
-            next_best_action=(
-                "Keep the control rather than peeking repeatedly; use --method sequential "
-                "for continuous monitoring or plan a new fixed-horizon run."
-            ),
-            risk_flags=flags,
-        )
-
     if winners:
         winner = max(winners, key=lambda x: x.absolute_lift)
-        flags = list(risk_flags)
-        if losers:
-            flags.append("other_variant_significantly_worse")
-        if excluded:
-            flags.append("other_variant_guardrail_failure")
+        evidence = (
+            f"Fixed-horizon significance reached for {winner.treatment} "
+            f"(adjusted p={winner.p_value:.6g} <= alpha={inp.alpha:g}). "
+            "Valid only when evaluated once at the planned experiment end."
+            if fixed
+            else f"mSPRT significance reached for {winner.treatment} "
+            f"(e-value={winner.e_value:.3f} >= threshold={winner.e_threshold:.1f})."
+        )
         return Recommendation(
             action=f"ship_{winner.treatment}",
-            rationale=(
-                f"mSPRT significance reached for {winner.treatment} "
-                f"(e-value={winner.e_value:.3f} >= threshold={winner.e_threshold:.1f})."
-                f"{excluded_note}"
-            ),
+            rationale=evidence + excluded_note,
             decision_confidence=float(1.0 - (winner.p_value or 0.0)),
-            next_best_action="Roll out gradually and continue guardrail monitoring.",
-            risk_flags=flags,
+            next_best_action=(
+                "Roll out gradually and continue guardrail monitoring. "
+                "Do not reuse fixed-horizon testing for repeated peeking."
+                if fixed
+                else "Roll out gradually and continue guardrail monitoring."
+            ),
+            risk_flags=(["other_variant_significantly_worse"] if losers else [])
+            + (["other_variant_guardrail_failure"] if excluded else []),
         )
 
     if losers and len(losers) == len(eligible):
         worst = min(losers, key=lambda x: x.absolute_lift)
-        flags = risk_flags + (["guardrail_failure"] if excluded else [])
-        return Recommendation(
-            action="stop_and_rollback",
-            rationale=(
-                f"Significant negative lift detected for every treatment "
-                f"(worst: {worst.treatment}, e-value={worst.e_value:.3f} "
-                f">= threshold={worst.e_threshold:.1f}).{excluded_note}"
-            ),
-            decision_confidence=float(1.0 - max(c.p_value or 0.0 for c in losers)),
-            next_best_action="Roll back treatments and investigate adverse drivers.",
-            risk_flags=flags,
+        evidence = (
+            f"Fixed-horizon significant negative lift detected for every treatment "
+            f"(worst: {worst.treatment}, adjusted p={worst.p_value:.6g} "
+            f"<= alpha={inp.alpha:g}). "
+            "Valid only when evaluated once at the planned experiment end."
+            if fixed
+            else f"Significant negative lift detected for every treatment "
+            f"(worst: {worst.treatment}, e-value={worst.e_value:.3f} "
+            f">= threshold={worst.e_threshold:.1f})."
         )
-
-    flags = list(risk_flags)
-    if losers:
-        flags.append("some_variants_significantly_worse")
-    if excluded:
-        flags.append("some_variants_guardrail_failure")
+        return Recommendation(
+            action="do_not_ship" if fixed else "stop_and_rollback",
+            rationale=evidence + excluded_note,
+            decision_confidence=float(1.0 - max(c.p_value or 0.0 for c in losers)),
+            next_best_action=(
+                "Keep the control and investigate adverse drivers before re-testing."
+                if fixed
+                else "Roll back treatments and investigate adverse drivers."
+            ),
+            risk_flags=["guardrail_failure"] if excluded else [],
+        )
 
     best_p = min((c.p_value for c in eligible if c.p_value is not None), default=1.0)
     return Recommendation(
-        action="continue_collecting_data",
+        action="do_not_ship" if fixed else "continue_collecting_data",
         rationale=(
-            f"mSPRT significance threshold not reached yet; it is safe to keep looking.{excluded_note}"
-        ),
-        # Strength of evidence for the leading comparison (1 - always-valid p-value), on the
-        # same scale as the ship/rollback confidences. It stays below 1 - alpha here.
+            f"No treatment reached fixed-horizon significance at the planned look "
+            f"(min adjusted p={best_p:.6g} > alpha={inp.alpha:g}). "
+            "Fixed-horizon results are only valid for a single planned evaluation."
+            if fixed
+            else "mSPRT significance threshold not reached yet; it is safe to keep looking."
+        )
+        + excluded_note,
+        # Strength of evidence for the leading comparison (1 - p-value), on the same scale as
+        # the ship/rollback confidences. For sequential it stays below 1 - alpha here.
         decision_confidence=float(1.0 - best_p),
         next_best_action=(
-            "Collect more data and re-run; the always-valid test controls the error rate "
+            "Keep the control rather than peeking repeatedly; use --method sequential "
+            "for continuous monitoring or plan a new fixed-horizon run."
+            if fixed
+            else "Collect more data and re-run; the always-valid test controls the error rate "
             "no matter how often you look."
         ),
-        risk_flags=flags,
+        risk_flags=(["some_variants_significantly_worse"] if losers else [])
+        + (["some_variants_guardrail_failure"] if excluded else []),
     )
