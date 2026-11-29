@@ -27,7 +27,7 @@ class DoctorTests(unittest.TestCase):
 
     def test_doctor_fails_when_dependency_is_below_minimum(self):
         fake_versions = {"click": "8.1.7", "numpy": "1.21.5", "openpyxl": "3.1.5"}
-        with patch("ablift.cli.importlib.metadata.version", side_effect=fake_versions.__getitem__):
+        with patch("importlib.metadata.version", side_effect=fake_versions.__getitem__):
             result = run_doctor()
         self.assertFalse(result["ok"])
         by_name = {c["name"]: c for c in result["checks"]}

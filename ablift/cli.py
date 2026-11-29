@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import math
 import re
@@ -12,30 +11,7 @@ from typing import Any
 
 import click
 
-from .connectors import (
-    UsageOptionError,
-    build_duration_request_from_dict,
-    build_duration_request_from_rows,
-    build_payload_from_rows,
-    build_srm_request_from_dict,
-    parse_visitor_counts,
-    read_csv_text,
-    read_table,
-)
-from .engine import analyze as run_analysis
-from .engine import evaluate_srm, parse_payload
 from .models import SCHEMA_VERSION, VariantInput
-from .planning import (
-    _resolve_split,
-    bayesian_duration_arpu,
-    bayesian_duration_conversion,
-    fixed_horizon_duration_arpu,
-    fixed_horizon_duration_conversion,
-    sequential_duration_arpu,
-    sequential_duration_conversion,
-)
-from .power import power_analysis
-from .reporting import build_markdown_report
 from .schemas import SCHEMA_NAMES, get_all_schemas, get_schema
 
 ANALYZE_EPILOG = """\b
@@ -70,6 +46,8 @@ def _write_text(path: str, content: str) -> None:
 
 
 def _emit_analysis(result, output_path: str | None, report_path: str | None) -> None:
+    from .reporting import build_markdown_report
+
     result_json = json.dumps(result.to_dict(), indent=2)
     if output_path:
         _write_text(output_path, result_json + "\n")
@@ -282,6 +260,8 @@ def _merge_json_payload(
 
 
 def _reject_row_only_options_for_json(merged_defaults: dict[str, Any]) -> None:
+    from .connectors import UsageOptionError
+
     if merged_defaults.get("winsorize") is not None:
         raise UsageOptionError(
             "--winsorize requires row-level ARPU CSV/XLSX input; aggregated JSON inputs have no rows to cap."
@@ -346,6 +326,8 @@ def _load_analysis_payload(
     defaults: dict[str, Any],
     config_payload: dict[str, Any],
 ) -> dict[str, Any]:
+    from .connectors import build_payload_from_rows, read_csv_text, read_table
+
     bootstrap = defaults.get("bootstrap_samples") is not None
 
     def load_json(raw: str) -> dict[str, Any]:
@@ -400,6 +382,13 @@ def _load_duration_request(
     input_format: str | None,
     sheet: str | None,
 ) -> dict[str, Any]:
+    from .connectors import (
+        build_duration_request_from_dict,
+        build_duration_request_from_rows,
+        read_csv_text,
+        read_table,
+    )
+
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
@@ -510,6 +499,8 @@ def _version_meets_minimum(installed: str, minimum: str) -> bool:
 
 
 def run_doctor() -> dict:
+    import importlib.metadata
+
     checks = []
 
     py_ok = sys.version_info >= (3, 11)
@@ -788,6 +779,10 @@ def analyze(
     report_path: str | None,
 ) -> None:
     """Analyze JSON, CSV, XLSX, or stdin experiment input."""
+    from .connectors import UsageOptionError
+    from .engine import analyze as run_analysis
+    from .engine import parse_payload
+
     if report_path == "-" and (not output_path or output_path == "-"):
         raise click.UsageError(
             "--report '-' writes Markdown to stdout, which would collide with JSON output. "
@@ -1091,6 +1086,17 @@ def duration(
     sheet: str | None,
 ) -> None:
     """Estimate how long an experiment needs to run."""
+    from .connectors import UsageOptionError
+    from .planning import (
+        _resolve_split,
+        bayesian_duration_arpu,
+        bayesian_duration_conversion,
+        fixed_horizon_duration_arpu,
+        fixed_horizon_duration_conversion,
+        sequential_duration_arpu,
+        sequential_duration_conversion,
+    )
+
     if input_format is not None and input_path is None:
         raise click.UsageError("--input-format requires --input.")
     _validate_sheet_option(input_path, input_format, sheet)
@@ -1442,6 +1448,9 @@ def power(
     output_path: str | None,
 ) -> None:
     """Power for a given sample size, or the smallest lift it can detect."""
+    from .planning import _resolve_split
+    from .power import power_analysis
+
     if method is None:
         raise _missing_method_error(("sequential", "fixed"))
     if (n_per_variant is None) == (n_total is None):
@@ -1561,6 +1570,9 @@ def srm(
     output_path: str | None,
 ) -> None:
     """Check visitor counts for a sample ratio mismatch (the SRM check in analyze)."""
+    from .connectors import build_srm_request_from_dict, parse_visitor_counts
+    from .engine import evaluate_srm
+
     if (visitors is None) == (input_path is None):
         raise click.UsageError("Give exactly one of --visitors or --input.")
     try:
