@@ -4,8 +4,9 @@ import csv
 import io
 import math
 import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import numpy as np
 
@@ -15,36 +16,91 @@ from .stats import (
     row_level_tail_diagnostics,
     winsorize_pooled,
 )
+from .table import (
+    Column,
+    Factor,
+    Table,
+    drop_blank_rows,
+    is_blank,
+    read_plain_csv,
+    to_bool,
+    to_finite_float,
+)
 
 
 class UsageOptionError(ValueError):
     """Raised when a CLI/analysis option is incompatible with the input shape or metric."""
 
 
-def read_csv_text(text: str) -> list[dict[str, Any]]:
+def _group_rows(
+    codes: np.ndarray, keep: np.ndarray, n_variants: int
+) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Group the rows where ``keep`` is true by variant code, keeping file order in each group.
+
+    Returns the kept row indices and, per variant, positions into them, so
+    ``values[positions]`` picks one variant's cells from ``column.finite_floats(kept_rows)``.
+    """
+    kept_rows = np.flatnonzero(keep)
+    kept_codes = codes[kept_rows]
+    ordered = np.argsort(kept_codes, kind="stable")
+    bounds = np.cumsum(np.bincount(kept_codes, minlength=n_variants + 1))[:n_variants]
+    return kept_rows, np.split(ordered, bounds)[:n_variants]
+
+
+def _raise_first_invalid(
+    table: Table,
+    names: list[str],
+    rows_by_variant: list[np.ndarray],
+    fields: Sequence[str],
+    *,
+    nonnegative: str | None = None,
+) -> NoReturn:
+    """Raise the error of the first bad cell, checking rows one at a time in variant order.
+
+    The column-wide conversions only say that some cell is bad; this reproduces the exact
+    message and precedence of checking each row's ``fields`` in turn.
+    """
+    for name, rows in zip(names, rows_by_variant, strict=True):
+        for row in rows.tolist():
+            for field in fields:
+                number = to_finite_float(table.columns[field].cell(row), field)
+                if field == nonnegative and number < 0.0:
+                    raise ValueError(
+                        f"Variant {name!r}: denominator column '{field}' cannot be negative "
+                        f"(got {number!r})."
+                    )
+    raise AssertionError("column-wide float conversion rejected cells the per-row check accepts")
+
+
+def read_csv_text(text: str) -> Sequence[dict[str, Any]]:
     # Strip a leading UTF-8 BOM if present (e.g. Excel "CSV UTF-8" piped via stdin).
     cleaned = text.lstrip("\ufeff")
     try:
-        return [
-            row
-            for row in csv.DictReader(io.StringIO(cleaned, newline=""))
-            if not _is_blank_row(row)
-        ]
-    except csv.Error as exc:
-        raise ValueError(f"Malformed CSV input: {exc}") from exc
+        data = cleaned.encode("utf-8")
+    except UnicodeEncodeError:  # lone surrogates
+        data = None
+    rows = None if data is None else read_plain_csv(data)
+    return rows if rows is not None else _read_csv_lines(io.StringIO(cleaned, newline=""))
 
 
-def read_table(path: str, sheet: str | None = None) -> list[dict[str, Any]]:
+def read_table(path: str, sheet: str | None = None) -> Sequence[dict[str, Any]]:
     p = Path(path)
     suffix = p.suffix.lower()
 
     if suffix == ".csv":
-        # utf-8-sig strips the byte-order mark Excel adds when saving "CSV UTF-8".
-        with p.open("r", encoding="utf-8-sig", newline="") as f:
-            try:
-                return [row for row in csv.DictReader(f) if not _is_blank_row(row)]
-            except csv.Error as exc:
-                raise ValueError(f"Malformed CSV input: {exc}") from exc
+        # Decode as utf-8-sig does: drop one byte-order mark, which Excel adds to "CSV UTF-8".
+        data = p.read_bytes().removeprefix(b"\xef\xbb\xbf")
+        try:
+            if not data.isascii():
+                data.decode("utf-8")  # read_plain_csv needs valid UTF-8
+        except UnicodeDecodeError:
+            # Decode line by line instead, so the error names the byte position it always has.
+            with p.open("r", encoding="utf-8-sig", newline="") as f:
+                return _read_csv_lines(f)
+        rows = read_plain_csv(data)
+        if rows is not None:
+            return rows
+        return _read_csv_lines(io.StringIO(data.decode("utf-8"), newline=""))
 
     if suffix in {".xlsx", ".xlsm"}:
         from openpyxl import load_workbook
@@ -58,25 +114,55 @@ def read_table(path: str, sheet: str | None = None) -> list[dict[str, Any]]:
         if ws is None:
             raise ValueError("Workbook has no active sheet; pass --sheet.")
         rows = list(ws.iter_rows(values_only=True))
-        if not rows:
+        if len(rows) < 2:
             return []
         headers = [str(h).strip() if h is not None else "" for h in rows[0]]
-        out: list[dict[str, Any]] = []
-        for row in rows[1:]:
-            obj: dict[str, Any] = {}
-            for i, key in enumerate(headers):
-                if not key:
-                    continue
-                obj[key] = row[i] if i < len(row) else None
-            if not _is_blank_row(obj):
-                out.append(obj)
-        return out
+        # A repeated header keeps its first position and its last cell, as a dict row would.
+        index = {key: i for i, key in enumerate(headers) if key}
+        body = rows[1:]
+        columns: dict[str, Column] = {
+            key: Factor.from_values([row[i] if i < len(row) else None for row in body], typed=True)
+            for key, i in index.items()
+        }
+        return drop_blank_rows(Table(columns, len(body)))
 
     raise ValueError("Unsupported file type. Use .csv or .xlsx/.xlsm")
 
 
+def _read_csv_lines(lines: Iterable[str]) -> Sequence[dict[str, Any]]:
+    try:
+        reader = csv.reader(lines)
+        header = next(reader, None)
+        records = list(filter(None, reader))  # csv.DictReader skips empty lines
+    except csv.Error as exc:
+        raise ValueError(f"Malformed CSV input: {exc}") from exc
+    if header is None or not records:
+        return []
+    width = len(header)
+    if width and len(set(header)) == width and set(map(len, records)) == {width}:
+        columns: dict[str, Column] = {
+            key: Factor.from_values(cells, typed=False)
+            for key, cells in zip(header, zip(*records, strict=True), strict=True)
+        }
+        return drop_blank_rows(Table(columns, len(records)))
+    # Empty or repeated headers, or ragged rows: build the dicts csv.DictReader would.
+    rows = (_dict_reader_row(header, record) for record in records)
+    return [row for row in rows if not _is_blank_row(row)]
+
+
+def _dict_reader_row(header: list[str], record: list[str]) -> dict[Any, Any]:
+    """The dict ``csv.DictReader`` gives for ``record``: surplus cells under None, gaps None."""
+    row: dict[Any, Any] = dict(zip(header, record, strict=False))
+    if len(header) < len(record):
+        row[None] = record[len(header) :]
+    elif len(header) > len(record):
+        for key in header[len(record) :]:
+            row[key] = None
+    return row
+
+
 def _is_blank_row(row: dict[str, Any]) -> bool:
-    return all(v is None or str(v).strip() == "" for v in row.values())
+    return all(is_blank(v) for v in row.values())
 
 
 def _to_int(value: Any, field_name: str) -> int:
@@ -102,60 +188,8 @@ def _to_float_or_none(value: Any, field_name: str = "value") -> float | None:
         raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.") from None
 
 
-def _to_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return False
-    text = str(value).strip().lower()
-    if text in {"1", "true", "yes", "y", "control"}:
-        return True
-    try:
-        # Numeric tokens such as "1.0" (common in exported CSVs) or 1.0 from XLSX.
-        return float(text) == 1.0
-    except ValueError:
-        return False
-
-
-_BOOL_STRINGS = {"0", "1", "true", "false", "yes", "no", "y", "n"}
-
-
-def _is_binary_col(values: list[Any]) -> bool:
-    """Return True if all non-None values are 0, 1, boolean, or boolean-string."""
-    for v in values:
-        if v is None or v == "":
-            continue
-        if isinstance(v, bool):
-            continue
-        if str(v).strip().lower() in _BOOL_STRINGS:
-            continue
-        try:
-            f = float(v)
-            if f not in (0.0, 1.0):
-                return False
-        except (ValueError, TypeError):
-            return False
-    return True
-
-
-_BOOL_WORDS = {"true", "false", "yes", "no", "y", "n"}
-
-
-def _is_boolean_word_col(values: list[Any]) -> bool:
-    """True if every non-empty value is a bool or a boolean word (not a number)."""
-    seen = False
-    for v in values:
-        if v is None or v == "":
-            continue
-        if isinstance(v, bool) or str(v).strip().lower() in _BOOL_WORDS:
-            seen = True
-            continue
-        return False
-    return seen
-
-
 def _find_control_column(
-    rows: list[dict[str, Any]],
+    table: Table,
     skip_cols: int,
     *,
     exclude_cols: set[str | None] | None = None,
@@ -168,22 +202,23 @@ def _find_control_column(
     (true/false, yes/no, y/n) with at least one true and one false value.
     Columns are searched from the right so that numeric metric columns are not mistaken for it.
     """
-    if not rows:
+    if not table:
         return None
     excluded = exclude_cols or set()
-    all_cols = list(rows[0].keys())
+    all_cols = list(table.columns)
     candidates = [col for col in reversed(all_cols[skip_cols:]) if col not in excluded]
     for col in candidates:
-        if "control" in str(col).lower() and _is_binary_col([row.get(col) for row in rows]):
+        if "control" in str(col).lower() and table.columns[col].is_binary():
             return col
     for col in candidates:
-        values = [row.get(col) for row in rows]
+        column = table.columns[col]
         # Without a header hint, only boolean words count: numeric 0/1 is too easily a real
         # metric (e.g. a tiny revenue_sum_squares) to be silently reinterpreted.
-        if not _is_boolean_word_col(values):
+        if not isinstance(column, Factor) or not column.is_boolean_words():
             continue
-        has_true = any(_to_bool(v) for v in values)
-        has_false = any(not _to_bool(v) for v in values if v not in (None, ""))
+        values = column.distinct
+        has_true = any(to_bool(v) for v in values)
+        has_false = any(not to_bool(v) for v in values if v not in (None, ""))
         if has_true and has_false:
             return col
     return None
@@ -228,19 +263,17 @@ def _resolve_covariate_column(cols: list[str], covariate_column: Any) -> str:
 _CONTROL_FLAG_HEADER = re.compile(r"^(is[ _-]?)?control([ _-]?(group|flag|arm|variant))?$", re.I)
 
 
-def _reject_misplaced_control_column(rows: list[dict[str, Any]], value_positions: int) -> None:
+def _reject_misplaced_control_column(table: Table, value_positions: int) -> None:
     """Raise if a control flag column sits where a value column is expected.
 
     Inputs are read by position, so ``name, is_control, visitors, conversions`` would read
     the flag as visitor counts. Catch the header-hinted case and say where the column goes.
     """
-    cols = list(rows[0].keys())
+    cols = list(table.columns)
     for col in cols[1 : 1 + value_positions]:
         # Only flag-like headers (is_control, control, control_group, ...): a metric such as
         # control_conversions may legitimately hold 0/1 values.
-        if _CONTROL_FLAG_HEADER.match(str(col).strip()) and _is_binary_col(
-            [row.get(col) for row in rows]
-        ):
+        if _CONTROL_FLAG_HEADER.match(str(col).strip()) and table.columns[col].is_binary():
             raise ValueError(
                 f"Column '{col}' looks like the control flag, but columns are read by position "
                 "and the control flag must be the last column. Move it to the end, e.g. "
@@ -249,22 +282,14 @@ def _reject_misplaced_control_column(rows: list[dict[str, Any]], value_positions
             )
 
 
-def _to_finite_float(value: Any, field_name: str) -> float:
-    if value is None or value == "":
-        raise ValueError(f"Missing required numeric field '{field_name}'.")
-    if isinstance(value, bool):
-        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.")
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.") from None
-    if not math.isfinite(number):
-        raise ValueError(f"Column '{field_name}' must be finite, got {value!r}.")
-    return number
+def _repeated_names(table: Table) -> list[str]:
+    names, codes = table.variant_codes()
+    counts = np.bincount(codes, minlength=len(names) + 1)[: len(names)]
+    return sorted(name for name, count in zip(names, counts.tolist(), strict=True) if count > 1)
 
 
 def detect_input_shape(
-    rows: list[dict[str, Any]],
+    rows: Sequence[dict[str, Any]],
     primary_metric: str | None = None,
     covariate_column: str | None = None,
 ) -> str:
@@ -278,34 +303,34 @@ def detect_input_shape(
     """
     if not rows:
         raise ValueError("Input table is empty.")
-    cols = list(rows[0].keys())
-    names = [str(row.get(cols[0], "")).strip() for row in rows]
-    names = [n for n in names if n]
+    table = Table.from_rows(rows)
+    cols = list(table.columns)
+    names, codes = table.variant_codes()
     if not names:
         raise ValueError("Input has no variant data: the first column (variant name) is empty.")
+    all_unique = len(names) == int(np.count_nonzero(codes < len(names)))
     if primary_metric == "ratio":
         if covariate_column is not None:
             raise UsageOptionError(
                 "--covariate-column is only supported for row-level conversion_rate or arpu data, "
                 "not ratio."
             )
-        _reject_misplaced_control_column(rows, value_positions=2)
-        if len(set(names)) == len(names):
+        _reject_misplaced_control_column(table, value_positions=2)
+        if all_unique:
             return "aggregated"
-        control_col = _find_control_column(rows, skip_cols=3)
+        control_col = _find_control_column(table, skip_cols=3)
         data_cols = [c for c in cols if c != control_col]
         if len(data_cols) == 3:
             return "row_level"
-        duplicates = sorted({n for n in names if names.count(n) > 1})
         raise ValueError(
-            f"Variant name(s) {', '.join(duplicates)} appear in more than one row, but the table "
-            f"has {len(data_cols) - 1} value columns. Row-level ratio input must be exactly: "
-            "name, numerator, denominator [, is_control]. For aggregated ratio input, combine rows "
-            "so each variant appears once.\n" + AGGREGATED_LAYOUT_HELP
+            f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
+            f"but the table has {len(data_cols) - 1} value columns. Row-level ratio input must "
+            "be exactly: name, numerator, denominator [, is_control]. For aggregated ratio input, "
+            "combine rows so each variant appears once.\n" + AGGREGATED_LAYOUT_HELP
         )
 
-    _reject_misplaced_control_column(rows, value_positions=1)
-    if len(set(names)) == len(names):
+    _reject_misplaced_control_column(table, value_positions=1)
+    if all_unique:
         if covariate_column is not None:
             raise UsageOptionError(
                 "--covariate-column requires row-level CSV/XLSX data "
@@ -316,27 +341,41 @@ def detect_input_shape(
     cov_col = (
         None if covariate_column is None else _resolve_covariate_column(cols, covariate_column)
     )
-    control_col = _find_control_column(rows, skip_cols=2, exclude_cols={cov_col})
+    control_col = _find_control_column(table, skip_cols=2, exclude_cols={cov_col})
     data_cols = [c for c in cols if c not in (control_col, cov_col)]
     if len(data_cols) <= 2:
         return "row_level"
-    duplicates = sorted({n for n in names if names.count(n) > 1})
     raise ValueError(
-        f"Variant name(s) {', '.join(duplicates)} appear in more than one row, but the table "
-        f"has {len(data_cols) - 1} value columns. Row-level input must be exactly: "
+        f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, but "
+        f"the table has {len(data_cols) - 1} value columns. Row-level input must be exactly: "
         "name, outcome [, is_control]. For aggregated input, combine rows so each variant "
         "appears once.\n" + AGGREGATED_LAYOUT_HELP
     )
 
 
-def _build_payload_from_ratio_row_level(
-    rows: list[dict[str, Any]], defaults: dict[str, Any]
-) -> dict[str, Any]:
+def _control_flags(
+    table: Table, control_col: str | None, names: list[str], rows_by_variant: list[np.ndarray]
+) -> dict[str, bool]:
+    """Whether each variant is the control: any true flag, else the first variant listed."""
+    if not control_col:
+        return {name: name == names[0] for name in names}
+    flags = table.columns[control_col].flags()
+    return {
+        name: bool(flags[rows].any()) for name, rows in zip(names, rows_by_variant, strict=True)
+    }
+
+
+def _sequential_sum(values: np.ndarray) -> float:
+    """``total = 0.0; total += v`` over ``values`` in order, without numpy's pairwise sum."""
+    return float(np.cumsum(np.concatenate(([0.0], values)))[-1])
+
+
+def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) -> dict[str, Any]:
     if defaults.get("winsorize") is not None:
         raise UsageOptionError("--winsorize is only supported for row-level ARPU data.")
     if defaults.get("bootstrap_samples") is not None:
         raise UsageOptionError("--bootstrap-samples is only supported for row-level ARPU data.")
-    cols = list(rows[0].keys())
+    cols = list(table.columns)
     if len(cols) < 3:
         raise ValueError(
             "Row-level ratio input requires at least 3 columns: variant name, numerator, denominator."
@@ -344,60 +383,41 @@ def _build_payload_from_ratio_row_level(
     variant_col = cols[0]
     num_col = cols[1]
     den_col = cols[2]
-    control_col = _find_control_column(rows, skip_cols=3)
+    control_col = _find_control_column(table, skip_cols=3)
     data_cols = [c for c in cols if c != control_col]
     if len(data_cols) != 3:
         raise ValueError(
             "Row-level ratio input must have layout: name, numerator, denominator [, is_control]."
         )
 
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        name = str(row.get(variant_col, "")).strip()
-        if not name:
-            continue
-        groups.setdefault(name, []).append(row)
-
-    if not groups:
+    names, codes = table.variant_codes()
+    if not names:
         raise ValueError("Row-level input has no variant data.")
+    named = codes < len(names)
+    named_rows, positions_by_variant = _group_rows(codes, named, len(names))
+    rows_by_variant = [named_rows[positions] for positions in positions_by_variant]
+    is_control = _control_flags(table, control_col, names, rows_by_variant)
 
-    first_variant = next(iter(groups))
+    num_all = table.columns[num_col].finite_floats(named_rows)
+    den_all = table.columns[den_col].finite_floats(named_rows)
+    if num_all is None or den_all is None or bool((den_all < 0.0).any()):
+        _raise_first_invalid(table, names, rows_by_variant, (num_col, den_col), nonnegative=den_col)
+
     variants: list[dict[str, Any]] = []
-    for name, group_rows in groups.items():
-        if control_col:
-            is_ctrl = any(_to_bool(r.get(control_col)) for r in group_rows)
-        else:
-            is_ctrl = name == first_variant
-
-        num_sum = 0.0
-        num_sum_sq = 0.0
-        den_sum = 0.0
-        den_sum_sq = 0.0
-        num_den_sum = 0.0
-        for row in group_rows:
-            num = _to_finite_float(row.get(num_col), num_col)
-            den = _to_finite_float(row.get(den_col), den_col)
-            if den < 0.0:
-                raise ValueError(
-                    f"Variant {name!r}: denominator column '{den_col}' cannot be negative "
-                    f"(got {den!r})."
-                )
-            num_sum += num
-            num_sum_sq += num * num
-            den_sum += den
-            den_sum_sq += den * den
-            num_den_sum += num * den
-
+    for name, positions in zip(names, positions_by_variant, strict=True):
+        num = num_all[positions]
+        den = den_all[positions]
+        # Sum in row order like the per-row loop this replaced, so results stay bit-identical.
         variants.append(
             {
                 "name": name,
-                "is_control": is_ctrl,
-                "visitors": len(group_rows),
-                "numerator_sum": num_sum,
-                "numerator_sum_squares": num_sum_sq,
-                "denominator_sum": den_sum,
-                "denominator_sum_squares": den_sum_sq,
-                "numerator_denominator_sum": num_den_sum,
+                "is_control": is_control[name],
+                "visitors": int(positions.size),
+                "numerator_sum": _sequential_sum(num),
+                "numerator_sum_squares": _sequential_sum(num * num),
+                "denominator_sum": _sequential_sum(den),
+                "denominator_sum_squares": _sequential_sum(den * den),
+                "numerator_denominator_sum": _sequential_sum(num * den),
             }
         )
 
@@ -414,12 +434,13 @@ def _build_payload_from_ratio_row_level(
 
 
 def _build_payload_from_row_level(
-    rows: list[dict[str, Any]], defaults: dict[str, Any] | None = None
+    rows: Sequence[dict[str, Any]], defaults: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     defaults = defaults or {}
+    table = Table.from_rows(rows)
     if defaults.get("primary_metric") == "ratio":
-        return _build_payload_from_ratio_row_level(rows, defaults)
-    cols = list(rows[0].keys())
+        return _build_payload_from_ratio_row_level(table, defaults)
+    cols = list(table.columns)
     if len(cols) < 2:
         raise ValueError("Row-level input requires at least 2 columns: variant name and outcome.")
     variant_col = cols[0]
@@ -428,23 +449,16 @@ def _build_payload_from_row_level(
     cov_col = (
         None if covariate_column is None else _resolve_covariate_column(cols, covariate_column)
     )
-    control_col = _find_control_column(rows, skip_cols=2, exclude_cols={cov_col})
+    control_col = _find_control_column(table, skip_cols=2, exclude_cols={cov_col})
 
-    # Group rows by variant, preserving first-appearance order
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        name = str(row.get(variant_col, "")).strip()
-        if not name:
-            continue
-        if name not in groups:
-            groups[name] = []
-        groups[name].append(row)
-
-    if not groups:
+    names, codes = table.variant_codes()
+    if not names:
         raise ValueError("Row-level input has no variant data.")
+    named = codes < len(names)
+    named_rows, positions_by_variant = _group_rows(codes, named, len(names))
+    rows_by_variant = [named_rows[positions] for positions in positions_by_variant]
 
-    all_outcomes = [row.get(outcome_col) for row in rows if row.get(outcome_col) not in (None, "")]
-    is_conversion = _is_binary_col(all_outcomes)
+    is_conversion = table.columns[outcome_col].is_binary()
     primary_metric = defaults.get("primary_metric") or (
         "conversion_rate" if is_conversion else "arpu"
     )
@@ -464,50 +478,50 @@ def _build_payload_from_row_level(
         if bootstrap_samples is not None:
             raise UsageOptionError("--bootstrap-samples is only supported for row-level ARPU data.")
 
-    first_variant = next(iter(groups))
-    is_control_by_name: dict[str, bool] = {}
-    for name, group_rows in groups.items():
-        if control_col:
-            is_control_by_name[name] = any(_to_bool(r.get(control_col)) for r in group_rows)
-        else:
-            is_control_by_name[name] = name == first_variant
+    is_control_by_name = _control_flags(table, control_col, names, rows_by_variant)
 
     extra_interpretation: dict[str, Any] = {}
     variants: list[dict[str, Any]] = []
     if is_conversion:
-        for name, group_rows in groups.items():
-            y_arr = np.asarray([_to_bool(r.get(outcome_col)) for r in group_rows], dtype=float)
+        # Every named row counts as a visitor; a blank outcome is a non-conversion.
+        outcomes = table.columns[outcome_col].flags().astype(float)
+        x_all: np.ndarray | None = None
+        if cov_col is not None:
+            x_all = table.columns[cov_col].finite_floats(named_rows)
+            if x_all is None:
+                _raise_first_invalid(table, names, rows_by_variant, (cov_col,))
+        for name, rows, positions in zip(names, rows_by_variant, positions_by_variant, strict=True):
+            y_arr = outcomes[rows]
             variant_obj: dict[str, Any] = {
                 "name": name,
                 "is_control": is_control_by_name[name],
-                "visitors": len(group_rows),
+                "visitors": int(rows.size),
                 "conversions": int(y_arr.sum()),
             }
-            if cov_col is not None:
-                x_arr = np.asarray(
-                    [_to_finite_float(r.get(cov_col), cov_col) for r in group_rows],
-                    dtype=float,
-                )
+            if x_all is not None:
+                x_arr = x_all[positions]
                 variant_obj["covariate_sum"] = float(np.sum(x_arr))
                 variant_obj["covariate_sum_squares"] = float(np.sum(x_arr * x_arr))
                 variant_obj["outcome_covariate_sum"] = float(np.sum(y_arr * x_arr))
             variants.append(variant_obj)
     else:
+        # Rows with a blank outcome are skipped entirely, covariate included.
+        present = named & table.columns[outcome_col].present()
+        present_rows, present_positions = _group_rows(codes, present, len(names))
+        fields = (outcome_col,) if cov_col is None else (outcome_col, cov_col)
+        converted = {f: table.columns[f].finite_floats(present_rows) for f in fields}
+        y_all = converted[outcome_col]
+        x_all = converted[cov_col] if cov_col is not None else None
+        if y_all is None or (cov_col is not None and x_all is None):
+            _raise_first_invalid(
+                table, names, [present_rows[positions] for positions in present_positions], fields
+            )
         raw_arrays: dict[str, np.ndarray] = {}
         cov_arrays: dict[str, np.ndarray] = {}
-        for name, group_rows in groups.items():
-            values: list[float] = []
-            x_vals: list[float] = []
-            for r in group_rows:
-                v = r.get(outcome_col)
-                if v in (None, ""):
-                    continue
-                values.append(_to_finite_float(v, outcome_col))
-                if cov_col is not None:
-                    x_vals.append(_to_finite_float(r.get(cov_col), cov_col))
-            raw_arrays[name] = np.asarray(values, dtype=float)
-            if cov_col is not None:
-                cov_arrays[name] = np.asarray(x_vals, dtype=float)
+        for name, positions in zip(names, present_positions, strict=True):
+            raw_arrays[name] = y_all[positions]
+            if x_all is not None:
+                cov_arrays[name] = x_all[positions]
 
         if winsorize is not None:
             arrays, winsor_diag = winsorize_pooled(raw_arrays, winsorize)
@@ -598,7 +612,7 @@ AGGREGATED_LAYOUT_HELP = (
 
 
 def _build_payload_from_aggregated(
-    rows: list[dict[str, Any]], defaults: dict[str, Any] | None = None
+    rows: Sequence[dict[str, Any]], defaults: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     defaults = defaults or {}
     if defaults.get("winsorize") is not None:
@@ -609,16 +623,17 @@ def _build_payload_from_aggregated(
         raise UsageOptionError(
             "--bootstrap-samples requires row-level ARPU data (aggregated inputs have no individual rows to resample)."
         )
-    cols = list(rows[0].keys())
+    table = Table.from_rows(rows)
+    cols = list(table.columns)
     if len(cols) < 3:
         raise ValueError(
             "Aggregated input requires at least 3 columns: variant name, visitors, metric.\n"
             + AGGREGATED_LAYOUT_HELP
         )
-    _reject_misplaced_control_column(rows, value_positions=2)
+    _reject_misplaced_control_column(table, value_positions=2)
     variant_col = cols[0]
     visitors_col = cols[1]
-    control_col = _find_control_column(rows, skip_cols=3)
+    control_col = _find_control_column(table, skip_cols=3)
     metric_cols = [c for c in cols[2:] if c != control_col]
 
     conversions_col: str | None = None
@@ -686,7 +701,7 @@ def _build_payload_from_aggregated(
         name = str(row.get(variant_col, "")).strip()
         if not name:
             continue
-        is_ctrl = _to_bool(row.get(control_col)) if control_col else first_row
+        is_ctrl = to_bool(row.get(control_col)) if control_col else first_row
         first_row = False
 
         variant_obj: dict[str, Any] = {
@@ -704,15 +719,15 @@ def _build_payload_from_aggregated(
                 row.get(revenue_cols[1]), revenue_cols[1]
             )
         if ratio_cols is not None:
-            variant_obj["numerator_sum"] = _to_finite_float(row.get(ratio_cols[0]), ratio_cols[0])
-            variant_obj["numerator_sum_squares"] = _to_finite_float(
+            variant_obj["numerator_sum"] = to_finite_float(row.get(ratio_cols[0]), ratio_cols[0])
+            variant_obj["numerator_sum_squares"] = to_finite_float(
                 row.get(ratio_cols[1]), ratio_cols[1]
             )
-            variant_obj["denominator_sum"] = _to_finite_float(row.get(ratio_cols[2]), ratio_cols[2])
-            variant_obj["denominator_sum_squares"] = _to_finite_float(
+            variant_obj["denominator_sum"] = to_finite_float(row.get(ratio_cols[2]), ratio_cols[2])
+            variant_obj["denominator_sum_squares"] = to_finite_float(
                 row.get(ratio_cols[3]), ratio_cols[3]
             )
-            variant_obj["numerator_denominator_sum"] = _to_finite_float(
+            variant_obj["numerator_denominator_sum"] = to_finite_float(
                 row.get(ratio_cols[4]), ratio_cols[4]
             )
         variants.append(variant_obj)
@@ -770,17 +785,19 @@ def _build_final_payload(
 
 
 def build_payload_from_rows(
-    rows: list[dict[str, Any]],
+    rows: Sequence[dict[str, Any]],
     defaults: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     primary_metric = (defaults or {}).get("primary_metric")
     covariate_column = (defaults or {}).get("covariate_column")
+    # Convert once, so the shape check and the builder share its cached column scans.
+    table = Table.from_rows(rows)
     shape = detect_input_shape(
-        rows, primary_metric=primary_metric, covariate_column=covariate_column
+        table, primary_metric=primary_metric, covariate_column=covariate_column
     )
     if shape == "row_level":
-        return _build_payload_from_row_level(rows, defaults)
-    return _build_payload_from_aggregated(rows, defaults)
+        return _build_payload_from_row_level(table, defaults)
+    return _build_payload_from_aggregated(table, defaults)
 
 
 _DURATION_FIELDS: dict[str, type] = {
@@ -915,7 +932,7 @@ def build_duration_request_from_dict(data: Any) -> dict[str, Any]:
     return _parse_duration_mapping(data, ignore_empty_keys=False, key_label="field")
 
 
-def build_duration_request_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def build_duration_request_from_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Read duration assumptions from the first row of a table with named columns.
 
     Only columns that are present and non-empty are returned; callers supply defaults.

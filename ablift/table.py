@@ -1,0 +1,505 @@
+"""Column-major input tables, and what each cell of one means.
+
+A row-level file can hold millions of rows. Building one dict per row and checking each cell in
+Python made reading such a file take seconds. A ``Table`` keeps each column whole instead:
+
+* ``Factor``: the column's distinct values in order of first appearance, plus each row's index
+  into them. Per-cell checks such as ``to_bool`` run once per distinct value, so their results,
+  error messages included, are those of checking every cell in row order.
+* ``Numbers``: a CSV column of plain decimals (``-12.50``) and blanks, parsed from the file's bytes
+  with numpy to exactly the floats ``float()`` gives.
+
+Indexing or iterating a ``Table`` still gives one dict per row, as ``csv.DictReader`` did, for the
+few-row aggregated and duration inputs.
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from typing import Any, overload
+
+import numpy as np
+
+# ---------------------------------------------------------------------------------------------
+# What a cell means. Every column-level check below must agree with these per-cell functions.
+
+
+def to_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "y", "control"}:
+        return True
+    try:
+        # Numeric tokens such as "1.0" (common in exported CSVs) or 1.0 from XLSX.
+        return float(text) == 1.0
+    except ValueError:
+        return False
+
+
+_BOOL_STRINGS = {"0", "1", "true", "false", "yes", "no", "y", "n"}
+
+
+def is_binary_col(values: Iterable[Any]) -> bool:
+    """Return True if all non-None values are 0, 1, boolean, or boolean-string."""
+    for v in values:
+        if v is None or v == "":
+            continue
+        if isinstance(v, bool):
+            continue
+        if str(v).strip().lower() in _BOOL_STRINGS:
+            continue
+        try:
+            f = float(v)
+            if f not in (0.0, 1.0):
+                return False
+        except (ValueError, TypeError):
+            return False
+    return True
+
+
+_BOOL_WORDS = {"true", "false", "yes", "no", "y", "n"}
+
+
+def is_boolean_word_col(values: Iterable[Any]) -> bool:
+    """True if every non-empty value is a bool or a boolean word (not a number)."""
+    seen = False
+    for v in values:
+        if v is None or v == "":
+            continue
+        if isinstance(v, bool) or str(v).strip().lower() in _BOOL_WORDS:
+            seen = True
+            continue
+        return False
+    return seen
+
+
+def to_finite_float(value: Any, field_name: str) -> float:
+    if value is None or value == "":
+        raise ValueError(f"Missing required numeric field '{field_name}'.")
+    if isinstance(value, bool):
+        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.") from None
+    if not math.isfinite(number):
+        raise ValueError(f"Column '{field_name}' must be finite, got {value!r}.")
+    return number
+
+
+def is_blank(value: Any) -> bool:
+    return value is None or str(value).strip() == ""
+
+
+def is_present(value: Any) -> bool:
+    return value not in (None, "")
+
+
+def _finite_float_or_nan(value: Any) -> float:
+    """``to_finite_float(value)``, or NaN where that would raise."""
+    if value is None or value == "" or isinstance(value, bool):
+        return math.nan
+    try:
+        number = float(value)
+    except Exception:  # the per-cell check re-raises it, with its own message
+        return math.nan
+    return number if math.isfinite(number) else math.nan
+
+
+# ---------------------------------------------------------------------------------------------
+# Columns
+
+
+def _typed_key(value: Any) -> tuple[Any, ...]:
+    """A key equal only for interchangeable cells: True, 1 and 1.0 differ, and so do 0.0, -0.0."""
+    if isinstance(value, float):
+        return (type(value), value, repr(value))
+    return (type(value), value)
+
+
+class Factor:
+    """A column as its distinct values, in order of first appearance, and each row's index."""
+
+    def __init__(self, distinct: list[Any], codes: np.ndarray) -> None:
+        self.distinct = distinct
+        self.codes = codes
+
+    @classmethod
+    def from_values(cls, values: Sequence[Any], *, typed: bool) -> Factor:
+        """Factor Python cell values; ``typed`` keeps equal values of different types apart."""
+        keys: Sequence[Any] = list(map(_typed_key, values)) if typed else values
+        try:
+            first = dict.fromkeys(keys)
+        except TypeError:  # unhashable cells (csv.DictReader's surplus-cell lists): keep each
+            return cls(list(values), np.arange(len(values)))
+        code_of = {key: i for i, key in enumerate(first)}
+        codes = np.fromiter(map(code_of.__getitem__, keys), dtype=np.intp, count=len(values))
+        return cls([key[1] for key in first] if typed else list(first), codes)
+
+    def __len__(self) -> int:
+        return int(self.codes.size)
+
+    def cell(self, row: int) -> Any:
+        return self.distinct[int(self.codes[row])]
+
+    def cells(self) -> list[Any]:
+        distinct = self.distinct
+        return [distinct[code] for code in self.codes.tolist()]
+
+    def map(self, fn: Any, dtype: Any) -> np.ndarray:
+        """``fn`` of every cell, calling ``fn`` once per distinct value in order."""
+        lookup = np.fromiter(map(fn, self.distinct), dtype=dtype, count=len(self.distinct))
+        return lookup[self.codes]
+
+    def is_binary(self) -> bool:
+        return is_binary_col(self.distinct)
+
+    def is_boolean_words(self) -> bool:
+        return is_boolean_word_col(self.distinct)
+
+    def flags(self) -> np.ndarray:
+        return self.map(to_bool, bool)
+
+    def present(self) -> np.ndarray:
+        return self.map(is_present, bool)
+
+    def blank(self) -> np.ndarray | None:
+        """Which cells are blank, or None when none is."""
+        lookup = np.fromiter(map(is_blank, self.distinct), dtype=bool, count=len(self.distinct))
+        return lookup[self.codes] if lookup.any() else None
+
+    def finite_floats(self, rows: np.ndarray) -> np.ndarray | None:
+        """The cells of ``rows`` as floats, or None if any would fail ``to_finite_float``."""
+        lookup = np.fromiter(
+            map(_finite_float_or_nan, self.distinct), dtype=float, count=len(self.distinct)
+        )
+        numbers = lookup[self.codes[rows]]
+        return numbers if np.isfinite(numbers).all() else None
+
+    def subset(self, rows: np.ndarray) -> Factor:
+        codes = self.codes[rows]
+        used, first, inverse = np.unique(codes, return_index=True, return_inverse=True)
+        order = np.argsort(first)
+        rank = np.empty_like(order)
+        rank[order] = np.arange(order.size)
+        return Factor([self.distinct[int(used[i])] for i in order], rank[inverse])
+
+
+class Numbers:
+    """A CSV column of plain decimals and blanks, kept as floats (NaN for a blank cell)."""
+
+    def __init__(self, data: bytes, starts: np.ndarray, ends: np.ndarray, values: np.ndarray):
+        self.data = data
+        self.starts = starts
+        self.ends = ends
+        self.values = values
+        self.blanks = starts == ends
+
+    def __len__(self) -> int:
+        return int(self.values.size)
+
+    def cell(self, row: int) -> str:
+        return self.data[int(self.starts[row]) : int(self.ends[row])].decode("ascii")
+
+    def cells(self) -> list[str]:
+        return [
+            self.data[s:e].decode("ascii")
+            for s, e in zip(self.starts.tolist(), self.ends.tolist(), strict=True)
+        ]
+
+    # Every non-blank cell is a decimal string, which the per-cell functions judge by its value:
+    # binary iff 0 or 1, true iff 1, never a boolean word, never blank, always a finite float.
+
+    def is_binary(self) -> bool:
+        return bool(np.isin(self.values[~self.blanks], (0.0, 1.0)).all())
+
+    def is_boolean_words(self) -> bool:
+        return False
+
+    def flags(self) -> np.ndarray:
+        return self.values == 1.0
+
+    def present(self) -> np.ndarray:
+        return ~self.blanks
+
+    def blank(self) -> np.ndarray | None:
+        return self.blanks if self.blanks.any() else None
+
+    def finite_floats(self, rows: np.ndarray) -> np.ndarray | None:
+        return None if self.blanks[rows].any() else self.values[rows]
+
+    def subset(self, rows: np.ndarray) -> Numbers:
+        return Numbers(self.data, self.starts[rows], self.ends[rows], self.values[rows])
+
+
+Column = Factor | Numbers
+
+
+class Table(Sequence[dict[str, Any]]):
+    """An input table stored column by column."""
+
+    def __init__(self, columns: Mapping[str, Column], n_rows: int) -> None:
+        self.columns = dict(columns)
+        self.n_rows = n_rows
+        self._variant_codes: tuple[list[str], np.ndarray] | None = None
+
+    @classmethod
+    def from_rows(cls, rows: Sequence[dict[str, Any]]) -> Table:
+        """Columns of ``rows``, keyed like ``rows[0]``; a missing cell reads as ``row.get(key)``."""
+        if isinstance(rows, Table):
+            return rows
+        if not rows:
+            return cls({}, 0)
+        columns: dict[str, Column] = {}
+        for i, key in enumerate(rows[0].keys()):
+            # The variant column is read as row.get(name_col, ""), every other one as row.get(col).
+            missing = "" if i == 0 else None
+            columns[key] = Factor.from_values([row.get(key, missing) for row in rows], typed=True)
+        return cls(columns, len(rows))
+
+    def __len__(self) -> int:
+        return self.n_rows
+
+    @overload
+    def __getitem__(self, index: int) -> dict[str, Any]: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[dict[str, Any]]: ...
+
+    def __getitem__(self, index: int | slice) -> dict[str, Any] | list[dict[str, Any]]:
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(self.n_rows))]
+        if not -self.n_rows <= index < self.n_rows:
+            raise IndexError("Table index out of range")
+        row = index % self.n_rows
+        return {key: column.cell(row) for key, column in self.columns.items()}
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        keys = list(self.columns)
+        if not keys:
+            yield from ({} for _ in range(self.n_rows))
+            return
+        for cells in zip(*(column.cells() for column in self.columns.values()), strict=True):
+            yield dict(zip(keys, cells, strict=True))
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Sequence) and not isinstance(other, (str, bytes)):
+            return list(self) == list(other)
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"Table({list(self)!r})"
+
+    def variant_codes(self) -> tuple[list[str], np.ndarray]:
+        """Variant names in order of first appearance, and each row's index into them.
+
+        A name is the first column's cell as ``str(cell).strip()``; rows with an empty name get
+        ``len(names)``.
+        """
+        if self._variant_codes is None:
+            column = self.columns[list(self.columns)[0]]
+            if not isinstance(column, Factor):
+                column = Factor.from_values(column.cells(), typed=False)
+            stripped = [str(value).strip() for value in column.distinct]
+            code_of = {name: i for i, name in enumerate(dict.fromkeys(filter(None, stripped)))}
+            lookup = np.fromiter(
+                (code_of.get(name, len(code_of)) for name in stripped),
+                # Small codes let numpy's stable argsort use radix sort.
+                dtype=np.min_scalar_type(len(code_of)),
+                count=len(stripped),
+            )
+            codes = lookup[column.codes]
+            self._variant_codes = (list(code_of), codes)
+        return self._variant_codes
+
+    def subset(self, rows: np.ndarray) -> Table:
+        return Table({key: col.subset(rows) for key, col in self.columns.items()}, int(rows.size))
+
+
+def drop_blank_rows(table: Table) -> Sequence[dict[str, Any]]:
+    """Drop rows whose cells are all blank; return [] when no row is left."""
+    blank = np.ones(table.n_rows, dtype=bool)
+    for column in table.columns.values():
+        column_blank = column.blank()
+        if column_blank is None:
+            return table  # every row has a non-blank cell in this column
+        blank = blank & column_blank
+    if blank.all():
+        return []
+    return table if not blank.any() else table.subset(np.flatnonzero(~blank))
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading plain CSV bytes
+
+
+_MAX_DIGITS = 15  # 10**15 < 2**53, so up to 15 digits form an exact float
+_POW10 = np.array([float(10**i) for i in range(_MAX_DIGITS + 3)])
+_POW10_INT = np.array([10**i for i in range(9)], dtype=np.int64)
+
+
+def read_plain_csv(data: bytes) -> Sequence[dict[str, Any]] | None:
+    """Read valid UTF-8 CSV bytes that need no quote handling, with numpy, not ``csv.reader``.
+
+    Without quote characters, ``csv.reader`` splits records at newlines and cells at commas,
+    so finding those bytes gives the same cells. Return None, for ``csv.reader`` to handle,
+    when the data has quotes, NULs, lone carriage returns, an empty or repeated header, an
+    over-long cell, or a row whose cell count differs from the header's (which includes an
+    empty line in a table of more than one column).
+    """
+    if b'"' in data or b"\0" in data:
+        return None
+    if b"\r" in data:
+        data = data.replace(b"\r\n", b"\n")
+        if b"\r" in data:
+            return None
+    stop = len(data)
+    while stop and data[stop - 1] == ord("\n"):  # csv.DictReader skips trailing empty lines
+        stop -= 1
+    header_end = data.find(b"\n", 0, stop)
+    if header_end < 0:
+        # A header line alone, or nothing at all; csv.reader handles the latter.
+        return [] if stop else None
+    header = data[:header_end].decode("utf-8").split(",")
+    limit = csv.field_size_limit()
+    if header_end == 0 or len(set(header)) != len(header) or max(map(len, header)) > limit:
+        return None
+    width = len(header)
+
+    # One newline ends the last row; zeros let _cell_words read 8 bytes past any cell.
+    buf = np.frombuffer(data[:stop] + b"\n" + bytes(8), dtype=np.uint8)
+    newline = buf == ord("\n")
+    ends = np.flatnonzero(newline | (buf == ord(",")))[width:]  # past the header's cells
+    n_rows = ends.size // width
+    # Every row must be width-1 commas and then a newline.
+    if (
+        ends.size % width
+        or int(np.count_nonzero(newline)) != n_rows + 1
+        or not newline[ends[width - 1 :: width]].all()
+    ):
+        return None
+    starts = np.empty_like(ends)
+    starts[0] = header_end + 1
+    starts[1:] = ends[:-1] + 1
+    if int((ends - starts).max()) > limit:
+        return None
+
+    columns: dict[str, Column] = {}
+    for j, key in enumerate(header):
+        col_starts = np.ascontiguousarray(starts[j::width])
+        lengths = np.ascontiguousarray(ends[j::width]) - col_starts
+        # The variant column is grouped by its text ("1" and "1.0" are different variants).
+        numbers = None if j == 0 else _parse_decimals(data, buf, col_starts, lengths)
+        columns[key] = numbers or _factor_cells(data, buf, col_starts, lengths)
+    return drop_blank_rows(Table(columns, n_rows))
+
+
+_LOW_BYTES = np.array([(1 << (8 * k)) - 1 for k in range(8)] + [2**64 - 1], dtype=np.uint64)
+
+
+def _cell_words(buf: np.ndarray, starts: np.ndarray, lengths: np.ndarray) -> list[np.ndarray]:
+    """Each cell's bytes as little-endian 8-byte words, zero past the cell's end.
+
+    Word w of a cell holds its bytes 8w to 8w+7. ``buf`` must have 8 bytes after the last cell.
+    """
+    # Unaligned 8-byte reads: element i of this view is buf[i : i + 8].
+    windows = np.ndarray((buf.size - 7,), dtype="<u8", buffer=buf, strides=(1,))
+    words = []
+    for word in range((int(lengths.max(initial=0)) + 7) // 8):
+        offset = 8 * word
+        # Cells shorter than this word read nothing; the minimum keeps their reads in range.
+        values = windows[np.minimum(starts + offset, windows.size - 1)]
+        values &= _LOW_BYTES[np.clip(lengths - offset, 0, 8)]
+        words.append(values)
+    return words
+
+
+def _parse_decimals(
+    data: bytes, buf: np.ndarray, starts: np.ndarray, lengths: np.ndarray
+) -> Numbers | None:
+    """Parse cells like ``12``, ``-0.50``, ``.5`` or blank; None if any cell is anything else.
+
+    A cell's digits form an integer m below 10**15, and the cell's value is m / 10**k for its
+    k digits after the point. Both are exact floats, so the one rounding in the division gives
+    the correctly rounded value, which is what ``float(cell)`` returns.
+    """
+    longest = int(lengths.max(initial=0))
+    if longest > _MAX_DIGITS + 2:  # digits, a sign and a point
+        return None
+    n = starts.size
+    mantissa = np.zeros(n, dtype=np.int64)
+    decimals = np.zeros(n, dtype=np.uint8)
+    has_digit = np.zeros(n, dtype=bool)
+    seen_point = np.zeros(n, dtype=bool)
+    minus = np.zeros(n, dtype=bool)
+    for word_index, word in enumerate(_cell_words(buf, starts, lengths)):
+        # One row per byte position, 0 past a cell's end.
+        n_bytes = min(8, longest - 8 * word_index)
+        chars = np.ascontiguousarray(word.view(np.uint8).reshape(n, 8)[:, :n_bytes].T)
+        # Up to 8 digits fit a uint32, which is quicker than accumulating int64 per byte.
+        part = np.zeros(n, dtype=np.uint32)
+        part_digits = np.zeros(n, dtype=np.uint8)
+        for byte, char in enumerate(chars):
+            digit_value = char - np.uint8(ord("0"))  # wraps below "0": digits are exactly < 10
+            digit = digit_value < 10
+            point = char == ord(".")
+            allowed = digit | point | (char == 0)
+            if word_index == 0 and byte == 0:
+                minus = char == ord("-")
+                allowed |= minus
+            if not allowed.all() or (point & seen_point).any():
+                return None
+            # part = part * 10 + digit where digit, without slow masked ufuncs.
+            shift = digit * np.uint8(9)
+            shift += 1
+            part *= shift
+            part += digit_value * digit
+            part_digits += digit
+            decimals += digit & seen_point
+            seen_point |= point
+        mantissa *= _POW10_INT[part_digits]
+        mantissa += part
+        has_digit |= part_digits > 0
+    if (mantissa >= 10**_MAX_DIGITS).any() or (~has_digit & (lengths > 0)).any():
+        # No digit means "-", "." or "-.".
+        return None
+    values = mantissa.astype(float) / _POW10[decimals]
+    np.negative(values, out=values, where=minus)
+    values[lengths == 0] = np.nan
+    return Numbers(data, starts, starts + lengths, values)
+
+
+def _factor_cells(data: bytes, buf: np.ndarray, starts: np.ndarray, lengths: np.ndarray) -> Factor:
+    """Factor cells by their bytes, keeping first-appearance order."""
+    # Cells hold no NUL, so equal words mean equal cells.
+    words = _cell_words(buf, starts, lengths) or [np.zeros(starts.size, dtype=np.uint64)]
+    codes = np.full(starts.size, -1, dtype=np.intp)
+    first_rows: list[int] = []
+    unassigned = codes < 0
+    # Few distinct values (variant names, flags): peel them off in order, without sorting.
+    while len(first_rows) < 16:
+        row = int(np.argmax(unassigned))
+        if not unassigned[row]:
+            break
+        match = unassigned.copy()
+        for word in words:
+            match &= word == word[row]
+        codes[match] = len(first_rows)
+        first_rows.append(row)
+        unassigned &= ~match
+    if unassigned.any():
+        keys = np.ascontiguousarray(np.stack(words, axis=1)).view(f"V{8 * len(words)}").ravel()
+        _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
+        order = np.argsort(first)
+        rank = np.empty_like(order)
+        rank[order] = np.arange(order.size)
+        codes = rank[inverse.ravel()]
+        first_rows = first[order].tolist()
+    ends = starts + lengths
+    distinct = [data[int(starts[r]) : int(ends[r])].decode("utf-8") for r in first_rows]
+    return Factor(distinct, codes)
