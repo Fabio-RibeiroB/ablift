@@ -388,7 +388,7 @@ class DegenerateData(unittest.TestCase):
                 self.assertEqual(c.absolute_lift, 0.0)
 
     def test_arpu_single_user_arms_not_significant(self):
-        # Regression (was a bug): engine.py analyze_sequential_arpu: n=1 gives variance 0, se is floored at
+        # Regression (was a bug): sequential ARPU: n=1 gives variance 0, se is floored at
         # 1e-9, so a single user per arm is declared significant.
         res = run(
             [var("control", 1, 1, True, rev=5.0, sq=25.0), var("v1", 1, 1, rev=6.0, sq=36.0)],
@@ -1277,3 +1277,26 @@ def test_malformed_nested_payloads_name_the_problem(payload: dict[str, Any], mes
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_posterior_mean_draws_broadcast_moments_wider_than_num_samples():
+    # Regression: an in-place buffer rewrite once rejected moments wider than num_samples,
+    # which the docstring promises.
+    import numpy as np
+
+    from ablift.engine import sample_mean_posterior_from_moments
+
+    wide = sample_mean_posterior_from_moments(
+        100, np.array([[1.0], [2.0]]), np.array([[50.0], [60.0]]), 1000, np.random.default_rng(1)
+    )
+    assert wide.shape == (2, 1000)
+
+
+def test_bayesian_probabilities_are_plain_floats_in_the_python_api():
+    # Regression: probability_beats_control leaked numpy.float64 into the public dataclasses.
+    from ablift import analyze, parse_payload
+    from ablift.cli import example_payload
+
+    result = analyze(parse_payload(example_payload()))
+    for comparison in result.comparisons:
+        assert type(comparison.probability_beats_control) is float
