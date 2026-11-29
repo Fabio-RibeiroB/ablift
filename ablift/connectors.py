@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from openpyxl import load_workbook
 
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
@@ -48,6 +47,8 @@ def read_table(path: str, sheet: str | None = None) -> list[dict[str, Any]]:
                 raise ValueError(f"Malformed CSV input: {exc}") from exc
 
     if suffix in {".xlsx", ".xlsm"}:
+        from openpyxl import load_workbook
+
         wb = load_workbook(filename=path, read_only=True, data_only=True)
         if sheet is not None and sheet not in wb.sheetnames:
             raise ValueError(
