@@ -1,1 +1,1 @@
-Bayesian `analyze` at large `samples` needs about half the memory and runs about 20% faster (4 arms at 2,000,000 samples: peak memory 277 MB to 141 MB, 1.75 s to 1.40 s), with byte-identical output for the same `random_seed`.
+Bayesian `analyze` at large `samples` needs half the memory and runs a little faster (4 arms at 2,000,000 samples: peak memory 268 MB to 133 MB, 1.33 s to 1.24 s), with byte-identical output for the same `random_seed`.
