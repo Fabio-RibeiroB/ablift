@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 <!-- towncrier release notes start -->
 
+## [0.5.1] - 2026-11-29
+
+First stable release (`pip install ablift`, no `--pre` needed). The code is the same as 0.5.0a4. Before release it was checked against published results: the Udacity free-trial screener confidence intervals, the Kaggle `ab_data` z-test, Cookie Cats retention (bootstrap probabilities), the Fabijan et al. SRM example, and R's `power.prop.test`.
+
 ## [0.5.0a4] - 2026-11-28
 
 Fourth pre-release (`pip install --pre ablift`). Adds `ablift srm` and a positional `INPUT` for `analyze`, and fixes ARPU edge cases and unwritable output paths. One change in behaviour: `ablift doctor` prints JSON by default (pass `--text` for the old output). See Changed.

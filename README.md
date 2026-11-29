@@ -2,7 +2,7 @@
 
 # ablift
 
-[![PyPI](https://img.shields.io/pypi/v/ablift?include_prereleases&label=PyPI)](https://pypi.org/project/ablift/)
+[![PyPI](https://img.shields.io/pypi/v/ablift?label=PyPI)](https://pypi.org/project/ablift/)
 [![CI](https://github.com/Fabio-RibeiroB/ablift/actions/workflows/ci.yml/badge.svg)](https://github.com/Fabio-RibeiroB/ablift/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/pypi/pyversions/ablift)](https://pypi.org/project/ablift/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/Fabio-RibeiroB/ablift/blob/main/LICENSE)
@@ -26,10 +26,8 @@ ablift computes the numbers (lifts, intervals, posterior probabilities, e-values
 
 ## Install
 
-`ablift` is currently published as a pre-release, so allow pre-releases when installing:
-
 ```bash
-uv tool install --prerelease=allow ablift   # or: pip install --pre ablift
+uv tool install ablift   # or: pip install ablift
 ```
 
 ## Quickstart
