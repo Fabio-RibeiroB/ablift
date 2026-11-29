@@ -153,3 +153,31 @@ class LargeInputErrorPath(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_overflowing_ratio_sums_fail_validation_without_numpy_warnings(tmp_path):
+    # Regression: numpy squares warned on stderr where Python floats overflowed silently.
+    import subprocess
+    import sys
+
+    path = tmp_path / "r.csv"
+    path.write_text("variant,num,den\nA,1e200,1e200\nA,2,1\nB,3,2\nB,4,3\n")
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ablift.cli",
+            "analyze",
+            str(path),
+            "--no-config",
+            "--primary-metric",
+            "ratio",
+            "--method",
+            "fixed",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 1
+    assert "RuntimeWarning" not in res.stderr
+    assert "numerator_sum_squares must be a finite number" in res.stderr

@@ -408,17 +408,17 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
         num = num_all[positions]
         den = den_all[positions]
         # Sum in row order like the per-row loop this replaced, so results stay bit-identical.
-        variants.append(
-            {
-                "name": name,
-                "is_control": is_control[name],
-                "visitors": int(positions.size),
+        # Overflow to inf is silent, as it was with Python floats; validation reports it.
+        with np.errstate(over="ignore", invalid="ignore"):
+            sums = {
                 "numerator_sum": _sequential_sum(num),
                 "numerator_sum_squares": _sequential_sum(num * num),
                 "denominator_sum": _sequential_sum(den),
                 "denominator_sum_squares": _sequential_sum(den * den),
                 "numerator_denominator_sum": _sequential_sum(num * den),
             }
+        variants.append(
+            {"name": name, "is_control": is_control[name], "visitors": int(positions.size), **sums}
         )
 
     column_roles: dict[str, str] = {
