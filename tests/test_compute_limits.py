@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-from ablift import cli as cli_module
+from ablift import engine as engine_module
 from ablift.cli import cli
 from ablift.engine import (
     MAX_POSTERIOR_DRAWS,
@@ -62,7 +62,7 @@ def test_out_of_memory_becomes_a_clean_error(monkeypatch):
     def boom(*_args, **_kwargs):
         raise MemoryError
 
-    monkeypatch.setattr(cli_module, "run_analysis", boom)
+    monkeypatch.setattr(engine_module, "analyze", boom)
     res = invoke("analyze", "--input", CHECKOUT)
     assert res.exit_code == 1
     assert "Ran out of memory" in res.output

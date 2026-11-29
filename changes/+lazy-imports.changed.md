@@ -1,0 +1,1 @@
+- Commands start about 2.5x faster (`ablift --help` 0.35 s → 0.13 s): numpy, openpyxl and `importlib.metadata` now load only when a command needs them, and openpyxl only for `.xlsx` input.
