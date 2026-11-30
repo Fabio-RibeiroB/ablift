@@ -295,6 +295,16 @@ class TestForce:
         assert "state_mismatch" in out["risk_flags"]
         assert read_state(tmp_path)["alpha"] == 0.05
 
+    def test_after_a_forced_lower_look_counts_are_checked_against_the_earlier_maximum(
+        self, tmp_path
+    ):
+        ok(run_look(tmp_path, {"control": (24000, 960), "B": (24000, 1080)}))
+        ok(run_look(tmp_path, {"control": (12000, 480), "B": (12000, 540)}, "--force"))
+        # Another per-day export, above the forced look but below the cumulative maximum.
+        result = run_look(tmp_path, {"control": (13000, 520), "B": (13000, 585)})
+        assert_clean_failure(result, 1, "visitors for control decreased from 24000 to 13000")
+        assert len(read_state(tmp_path)["looks"]) == 2
+
     def test_force_without_a_mismatch_records_an_ordinary_look(self, tmp_path):
         ok(run_look(tmp_path, LOOK_1, "--force"))
         out = ok(run_look(tmp_path, LOOK_2, "--force"))

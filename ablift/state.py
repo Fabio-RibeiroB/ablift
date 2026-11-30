@@ -192,14 +192,20 @@ class LookHistory:
         return out
 
     def _count_mismatches(self, inp: AnalysisInput) -> list[str]:
-        last = self.looks[-1]["arms"]
+        """Counts below their maximum over all earlier looks, forced ones included.
+
+        Against the maximum rather than the last look, so a forced look with lower counts
+        (one day's export, say) does not lower the bar for the looks after it.
+        """
         out = []
         for variant in inp.variants:
-            before = last.get(variant.name)
-            if before is None:
-                continue
             for field in COUNT_FIELDS.get(inp.primary_metric, ("visitors",)):
-                old, new = before.get(field), _count(variant, field)
+                earlier = [
+                    look["arms"][variant.name][field]
+                    for look in self.looks
+                    if field in look["arms"].get(variant.name, {})
+                ]
+                old, new = max(earlier, default=None), _count(variant, field)
                 if old is not None and new < old:
                     out.append(
                         f"{field} for {variant.name} decreased from {old!r} to {new!r} "
