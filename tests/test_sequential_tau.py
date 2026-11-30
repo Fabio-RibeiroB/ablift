@@ -315,29 +315,59 @@ def test_mde_solve_evaluates_the_default_tau_at_each_candidate_mde():
     assert plan(relative_mde=mde).power == pytest.approx(0.8, abs=1e-6)
 
 
-def _first_look_rejections(tau_rule, *, rate, n_max, looks, reps, seed, alpha=0.05):
+def _first_look_rejections(
+    tau_rule, *, rate, n_max, looks, reps, seed, alpha=0.05, n_treatment_max=None
+):
     """Whether each null replicate is ever rejected over ``looks`` evenly spaced looks.
 
-    Vectorised copies of `adjusted_difference_se` and `msprt_statistic` (checked against them
-    below), so a run of 20,000 replicates x 200 looks takes seconds.
+    ``n_max`` is the control arm's final size and ``n_treatment_max`` the treatment's (equal
+    by default). Vectorised copies of `adjusted_difference_se` and `msprt_statistic` (checked
+    against them below), so a run of 20,000 replicates x 200 looks takes seconds.
     """
     rng = np.random.default_rng(seed)
-    step = n_max // looks
-    n = step * np.arange(1, looks + 1)
-    xc = rng.binomial(step, rate, size=(reps, looks)).cumsum(axis=1)
-    xt = rng.binomial(step, rate, size=(reps, looks)).cumsum(axis=1)
-    pc, pt = (xc + 1) / (n + 2), (xt + 1) / (n + 2)
-    se = np.sqrt(pc * (1 - pc) / (n + 2) + pt * (1 - pt) / (n + 2))
-    c, t = xc / n, xt / n
+    step_c = n_max // looks
+    step_t = (n_max if n_treatment_max is None else n_treatment_max) // looks
+    nc = step_c * np.arange(1, looks + 1)
+    nt = step_t * np.arange(1, looks + 1)
+    xc = rng.binomial(step_c, rate, size=(reps, looks)).cumsum(axis=1)
+    xt = rng.binomial(step_t, rate, size=(reps, looks)).cumsum(axis=1)
+    pc, pt = (xc + 1) / (nc + 2), (xt + 1) / (nt + 2)
+    se = np.sqrt(pc * (1 - pc) / (nc + 2) + pt * (1 - pt) / (nt + 2))
+    c, t = xc / nc, xt / nt
     tau = tau_rule(c, t)
     h = np.hypot(se, tau)
     a = np.abs(t - c) / se * (tau / h)
     log_e = np.log(se / h) + 0.5 * a * a
     for i, j in zip(rng.integers(reps, size=50), rng.integers(looks, size=50), strict=True):
-        assert se[i, j] == pytest.approx(adjusted_difference_se(xc[i, j], n[j], xt[i, j], n[j]))
+        assert se[i, j] == pytest.approx(adjusted_difference_se(xc[i, j], nc[j], xt[i, j], nt[j]))
         e = msprt_statistic(t[i, j] - c[i, j], se[i, j], tau[i, j])
         assert np.exp(log_e[i, j]) == pytest.approx(e, rel=1e-9)
     return (log_e >= math.log(1 / alpha)).any(axis=1)
+
+
+def _checked_tau_rule(vectorised, scalar):
+    """``vectorised`` applied to whole arrays, spot-checked against the library's ``scalar``
+    rule on random cells and at the smallest and largest tau (a per-cell Python loop over
+    20,000 x 200 cells took ~20 s)."""
+
+    def rule(c, t):
+        tau = vectorised(c, t)
+        cells = [*np.random.default_rng(0).integers(c.size, size=50), tau.argmin(), tau.argmax()]
+        for k in cells:
+            expected = scalar("conversion_rate", c.flat[k], t.flat[k])
+            assert tau.flat[k] == pytest.approx(expected, rel=1e-12), (c.flat[k], t.flat[k])
+        return tau
+
+    return rule
+
+
+def _default_tau_vectorised(c, t):
+    return np.maximum(0.05 * (np.abs(c) + np.abs(t)), 1e-6)
+
+
+def _guardrail_tau_vectorised(c, t):
+    avg = 0.5 * (c + t)
+    return np.maximum(_default_tau_vectorised(c, t), 0.01 * np.sqrt(avg * (1 - avg)))
 
 
 @pytest.mark.slow
@@ -350,9 +380,7 @@ def test_default_conversion_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate():
     rate, reps = 0.01, 20_000
     design = {"rate": rate, "n_max": 1_000_000, "looks": 200, "reps": reps, "seed": 101}
 
-    def default(c, t):  # the library rule itself, applied cell by cell
-        rule = np.frompyfunc(lambda ci, ti: default_sequential_tau("conversion_rate", ci, ti), 2, 1)
-        return rule(c, t).astype(float)
+    default = _checked_tau_rule(_default_tau_vectorised, default_sequential_tau)
 
     oracle = _first_look_rejections(
         lambda c, t: np.full_like(c, default_sequential_tau("conversion_rate", rate, rate)),
@@ -406,23 +434,35 @@ def test_guardrail_tau_for_means_is_the_usual_default(metric):
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("rate", "n_max"), [(0.0003, 1_000_000), (0.0003, 100_000), (0.002, 1_000_000)]
+    ("rate", "n_control", "n_treatment"),
+    [
+        (0.0003, 1_000_000, 1_000_000),
+        (0.0003, 100_000, 100_000),
+        (0.002, 1_000_000, 1_000_000),
+        # A 90/10 split: with 0-1 events in the small arm its variance estimate is too small,
+        # so even the oracle exceeds alpha early on.
+        pytest.param(0.0003, 900_000, 100_000, marks=pytest.mark.xfail(strict=True, reason="#119")),
+    ],
 )
-def test_rare_event_guardrail_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate(rate, n_max):
+def test_rare_event_guardrail_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate(
+    rate, n_control, n_treatment
+):
     """Issue #106: the same oracle check as above for the guardrail default, at rare rates
     where its floor is active. It must not reject more often than a tau fixed in advance at
     the true rate, and on the same data the check must catch an invalid rule."""
     reps = 20_000
-    design = {"rate": rate, "n_max": n_max, "looks": 200, "reps": reps, "seed": 106}
+    design = {
+        "rate": rate,
+        "n_max": n_control,
+        "n_treatment_max": n_treatment,
+        "looks": 200,
+        "reps": reps,
+        "seed": 106,
+    }
     tau_at_truth = default_guardrail_sequential_tau("conversion_rate", rate, rate)
     assert tau_at_truth == pytest.approx(_rare_event_floor(rate, rate))
     oracle = _first_look_rejections(lambda c, t: np.full_like(c, tau_at_truth), **design)
-
-    def rule(c, t):
-        cell = np.frompyfunc(
-            lambda ci, ti: default_guardrail_sequential_tau("conversion_rate", ci, ti), 2, 1
-        )
-        return cell(c, t).astype(float)
+    rule = _checked_tau_rule(_guardrail_tau_vectorised, default_guardrail_sequential_tau)
 
     def excess(tau_rule) -> tuple[float, float]:
         diff = _first_look_rejections(tau_rule, **design).astype(float) - oracle
@@ -431,6 +471,6 @@ def test_rare_event_guardrail_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate(ra
     assert oracle.mean() < 0.05
     gap, bound = excess(rule)
     assert gap <= bound, (gap, bound)
-    if n_max >= 1_000_000:  # enough events for the invalid rule to show
-        gap, bound = excess(lambda c, t: np.maximum(np.abs(t - c), 1e-6))
-        assert gap > bound, (gap, bound)
+    # A tau chosen from the observed difference itself is invalid: the check must see it.
+    gap, bound = excess(lambda c, t: np.maximum(np.abs(t - c), 1e-6))
+    assert gap > bound, (gap, bound)
