@@ -1601,7 +1601,7 @@ def _frequentist_comparisons(
                     tau,
                     pin=inp.sequential_tau is not None
                     or pinned is not None
-                    or not default_sequential_tau_is_degenerate(metric, c_mean, t_mean),
+                    or _default_tau_is_pinnable(metric, control, treatment, c_mean, t_mean),
                 )
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)
@@ -2042,6 +2042,23 @@ def fisher_exact_p_value(x1: int, n1: int, x2: int, n2: int) -> float:
 
 def _log_comb(n: int, k: int) -> float:
     return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+
+
+def _default_tau_is_pinnable(
+    metric: str, control: VariantInput, treatment: VariantInput, c_mean: float, t_mean: float
+) -> bool:
+    """Whether this look's default tau may be fixed for the later looks of a ``--state`` test.
+
+    Not from data with no signal: both means 0, or a conversion tau at its floor
+    (``default_sequential_tau_is_degenerate``). Nor from sparse conversions, where an expected
+    2x2 cell is below 5 (``_is_sparse_table``, the rule that sends a fixed-horizon test to
+    Fisher's exact test): one conversion in 2,000 visitors would otherwise pin a tau of 5e-5,
+    blind to any realistic lift. Such a default is recomputed at each look until it can be
+    pinned.
+    """
+    if default_sequential_tau_is_degenerate(metric, c_mean, t_mean):
+        return False
+    return metric != "conversion_rate" or not _is_sparse_table(control, treatment)
 
 
 def _is_sparse_table(control: VariantInput, treatment: VariantInput) -> bool:

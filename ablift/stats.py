@@ -718,7 +718,8 @@ def default_sequential_tau_is_degenerate(
 
     True when both means are 0 (an ARPU or ratio tau then comes from the standard error, or is
     0) or a conversion tau is at its 1e-6 floor. Such a tau says nothing about the effect sizes
-    to expect, so ``--state`` does not fix it for later looks (see ablift/state.py).
+    to expect, so ``--state`` does not fix it for later looks (nor one from sparse conversions;
+    see ``engine._default_tau_is_pinnable``).
     """
     average_scale = 0.05 * (abs(control_mean) + abs(treatment_mean))
     if metric == "conversion_rate":

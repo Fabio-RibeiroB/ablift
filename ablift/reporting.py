@@ -742,7 +742,8 @@ def _sequential_state_lines(seq: dict | None) -> list[str]:
     )
     pinned = seq["sequential_tau_pinned"]
     taus = ", ".join(
-        f"`{name}` {tau:.6g}" + ("" if pinned[name] else " (not fixed yet: no signal in the data)")
+        f"`{name}` {tau:.6g}"
+        + ("" if pinned[name] else " (not fixed yet: too little data to set it from)")
         for name, tau in seq["sequential_tau"].items()
     )
     maxima = ", ".join(f"`{name}` {e:.4g}" for name, e in seq["running_max_e_values"].items())

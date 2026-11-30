@@ -87,10 +87,10 @@ class TauPins:
     """Each treatment's mSPRT tau: pinned at earlier looks, and the one this look used.
 
     A treatment's tau is pinned at its first look, unless that look's default came from data
-    with no signal (both means 0, or a conversion tau at its floor; see
-    ``stats.default_sequential_tau_is_degenerate``). That default is recomputed at each look
-    until the data is non-degenerate, and pinned then. An explicit ``--sequential-tau`` is
-    always pinned.
+    with no signal (both means 0, a conversion tau at its floor, or sparse conversions with an
+    expected 2x2 cell below 5; see ``engine._default_tau_is_pinnable``). That default is
+    recomputed at each look until it can be pinned. An explicit ``--sequential-tau`` is always
+    pinned.
     """
 
     def __init__(self, pinned: dict[str, float | None]) -> None:

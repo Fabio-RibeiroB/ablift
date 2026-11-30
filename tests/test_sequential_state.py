@@ -545,7 +545,8 @@ def plain_e_value(data: str, *extra: str) -> float:
 
 
 class TestDegenerateFirstLook:
-    """A default tau from data with no signal (both means 0) is not pinned (review of #116)."""
+    """A default tau from data with no signal (both means 0, or sparse conversions) is not
+    pinned (review of #116)."""
 
     def test_zero_conversion_first_look_does_not_pin_the_floor_tau(self, tmp_path):
         ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
@@ -578,6 +579,28 @@ class TestDegenerateFirstLook:
         assert second["analysis_settings"]["sequential_state"]["sequential_tau_pinned"] == {
             "B": True
         }
+
+    def test_a_sparse_first_look_does_not_pin_its_tau(self, tmp_path):
+        # 1 conversion in 2,000 visitors: an expected cell count of 0.5, far below 5.
+        first = ok(run_look(tmp_path, {"control": (1000, 1), "B": (1000, 0)}))
+        assert first["analysis_settings"]["sequential_state"]["sequential_tau_pinned"] == {
+            "B": False
+        }
+        assert read_state(tmp_path)["sequential_tau"] == {"B": None}
+
+        later = {"control": (50000, 2000), "B": (50000, 3000)}  # 4% vs 6%
+        out = ok(run_look(tmp_path, later))
+
+        assert out["comparisons"][0]["e_value"] == plain_e_value(
+            write_input(tmp_path / "plain.json", later)
+        )
+        assert out["comparisons"][0]["significant"] is True
+        assert read_state(tmp_path)["sequential_tau"] == {"B": pytest.approx(0.005)}
+
+    def test_a_look_with_expected_counts_of_five_pins_its_tau(self, tmp_path):
+        # 10 conversions in 2,000 visitors: the smallest expected cell count is exactly 5.
+        ok(run_look(tmp_path, {"control": (1000, 5), "B": (1000, 5)}))
+        assert read_state(tmp_path)["sequential_tau"] == {"B": pytest.approx(0.0005)}
 
     def test_an_explicit_tau_is_pinned_even_on_degenerate_data(self, tmp_path):
         ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}, "--sequential-tau", TAU))
