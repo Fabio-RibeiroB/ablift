@@ -528,3 +528,100 @@ def compute_cuped_adjustment(
         "covariate_imbalanced": bool(min_balance_p < 0.001),
     }
     return arm_stats, diagnostics
+
+
+CORRECTIONS = ("none", "bonferroni", "holm", "bh", "ebh")
+# Error rate each correction controls at ``alpha``.
+CORRECTION_ERROR_RATES = {
+    "none": "none",
+    "bonferroni": "fwer",
+    "holm": "fwer",
+    "bh": "fdr",
+    "ebh": "fdr",
+}
+
+
+def adjust_p_values(p_values: list[float], correction: str) -> list[float]:
+    """Multiplicity-adjusted p-values, in input order.
+
+    ``holm`` is the Holm (1979) step-down and ``bh`` the Benjamini-Hochberg (1995) step-up,
+    each made monotone in the raw p-value, so a hypothesis is rejected at level ``alpha``
+    exactly when its adjusted p-value is ``<= alpha``. Matches statsmodels ``multipletests``
+    (``holm``, ``fdr_bh``, ``bonferroni``). A NaN p-value stays NaN and still counts towards
+    ``m``, ranked after every real one, so it leaves the others as if it were 1 (where
+    statsmodels' ``fdr_bh`` would turn every result into NaN).
+    """
+    m = len(p_values)
+    if correction == "none":
+        return list(p_values)
+    if correction == "bonferroni":
+        return [p if math.isnan(p) else min(1.0, p * m) for p in p_values]
+    order = sorted((i for i in range(m) if not math.isnan(p_values[i])), key=lambda i: p_values[i])
+    adjusted = list(p_values)
+    if correction == "holm":
+        running = 0.0
+        for rank, i in enumerate(order):  # smallest first; multiplier m, m-1, ..., 1
+            running = max(running, min(1.0, (m - rank) * p_values[i]))
+            adjusted[i] = running
+        return adjusted
+    if correction == "bh":
+        running = 1.0
+        for rank in range(len(order) - 1, -1, -1):  # largest first; multiplier m/k
+            i = order[rank]
+            # p / (k/m) rather than p * m / k: never rounds below the raw p-value.
+            running = min(running, p_values[i] / ((rank + 1) / m))
+            adjusted[i] = running
+        return adjusted
+    raise ValueError(
+        f"Unknown correction {correction!r}; expected one of {', '.join(CORRECTIONS)}."
+    )
+
+
+def e_bh_adjusted_p_values(e_values: list[float]) -> list[float]:
+    """e-BH (Wang & Ramdas 2022) adjusted p-values from e-values, in input order.
+
+    e-BH rejects the k* largest e-values, k* = max{k : e_(k) >= m / (alpha k)}. That is
+    Benjamini-Hochberg applied to ``min(1, 1/e)``, and it controls the FDR at ``alpha`` under
+    any dependence between the e-values. Decide with :func:`e_value_threshold`, which applies
+    the rule to the e-values themselves; these p-values can round to one ulp above ``alpha``
+    at an exact tie.
+    """
+    return adjust_p_values([min(1.0, 1.0 / e) if e > 0 else 1.0 for e in e_values], "bh")
+
+
+def e_value_threshold(e_values: list[float], alpha: float, correction: str) -> float:
+    """The e-value cut-off ``correction`` applies to these e-values at level ``alpha``.
+
+    Hypothesis ``i`` is rejected exactly when ``e_values[i] >= threshold``. The rule runs on
+    the e-values, never on rounded ``1/e`` p-values, so an exact tie such as ``e = m/alpha``
+    is decided the way the procedure states it. With ``m`` e-values, ranked largest first:
+
+    - ``none``: ``1/alpha``; ``bonferroni``: ``1/(alpha/m)``.
+    - ``holm``: step down while ``e_(k) >= 1/(alpha/(m-k+1))``; with ``r`` rejections the
+      cut-off is ``1/(alpha/max(m-r, 1))``. The first step is Bonferroni's.
+    - ``bh`` and ``ebh``: e-BH (Wang & Ramdas 2022), ``k* = max{k : e_(k) >= 1/(alpha k/m)}``
+      and the cut-off ``1/(alpha max(k*, 1)/m)``.
+
+    Every cut-off is ``1/(alpha * a / b)`` for integers ``a, b``, so ``bonferroni``'s
+    matches the Bonferroni-only releases bit for bit. NaN e-values are never rejected.
+    """
+    m = max(len(e_values), 1)
+    if correction == "none":
+        return 1.0 / alpha
+    if correction == "bonferroni":
+        return 1.0 / (alpha / m)
+    ranked = sorted((e for e in e_values if not math.isnan(e)), reverse=True)
+    if correction == "holm":
+        rejected = 0
+        while rejected < len(ranked) and ranked[rejected] >= 1.0 / (alpha / (m - rejected)):
+            rejected += 1
+        return 1.0 / (alpha / max(m - rejected, 1))
+    if correction in {"bh", "ebh"}:
+        k_star = max(
+            (k for k in range(1, len(ranked) + 1) if ranked[k - 1] >= 1.0 / (alpha * k / m)),
+            default=0,
+        )
+        return 1.0 / (alpha * max(k_star, 1) / m)
+    raise ValueError(
+        f"Unknown correction {correction!r}; expected one of {', '.join(CORRECTIONS)}."
+    )

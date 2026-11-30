@@ -5,6 +5,7 @@ import io
 import math
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -20,16 +21,14 @@ from .table import (
     Column,
     Factor,
     Table,
+    UsageOptionError,
     drop_blank_rows,
     is_blank,
     read_plain_csv,
+    select_headers,
     to_bool,
     to_finite_float,
 )
-
-
-class UsageOptionError(ValueError):
-    """Raised when a CLI/analysis option is incompatible with the input shape or metric."""
 
 
 def _group_rows(
@@ -72,20 +71,32 @@ def _raise_first_invalid(
     raise AssertionError("column-wide float conversion rejected cells the per-row check accepts")
 
 
-def read_csv_text(text: str) -> Sequence[dict[str, Any]]:
+def read_csv_text(text: str, mapping: ColumnMapping | None = None) -> Sequence[dict[str, Any]]:
+    """Read CSV text; with a ``mapping``, only its columns (see ``read_table``)."""
     # Strip a leading UTF-8 BOM if present (e.g. Excel "CSV UTF-8" piped via stdin).
     cleaned = text.lstrip("\ufeff")
     try:
         data = cleaned.encode("utf-8")
     except UnicodeEncodeError:  # lone surrogates
         data = None
-    rows = None if data is None else read_plain_csv(data)
-    return rows if rows is not None else _read_csv_lines(io.StringIO(cleaned, newline=""))
+    roles = None if mapping is None else mapping.roles
+    rows = None if data is None else read_plain_csv(data, roles)
+    return rows if rows is not None else _read_csv_lines(io.StringIO(cleaned, newline=""), roles)
 
 
-def read_table(path: str, sheet: str | None = None) -> Sequence[dict[str, Any]]:
+def read_table(
+    path: str, sheet: str | None = None, mapping: ColumnMapping | None = None
+) -> Sequence[dict[str, Any]]:
+    """Read a CSV or XLSX table.
+
+    With a ``mapping``, the table holds only the mapped columns, in role order, keyed by
+    header and tagged with their roles. The headers are found on the raw header row, so a
+    repeated one is an error rather than a silent pick, and every row must have one cell
+    per header, so a stray comma cannot shift the mapped cells.
+    """
     p = Path(path)
     suffix = p.suffix.lower()
+    roles = None if mapping is None else mapping.roles
 
     if suffix == ".csv":
         # Decode as utf-8-sig does: drop one byte-order mark, which Excel adds to "CSV UTF-8".
@@ -96,11 +107,11 @@ def read_table(path: str, sheet: str | None = None) -> Sequence[dict[str, Any]]:
         except UnicodeDecodeError:
             # Decode line by line instead, so the error names the byte position it always has.
             with p.open("r", encoding="utf-8-sig", newline="") as f:
-                return _read_csv_lines(f)
-        rows = read_plain_csv(data)
+                return _read_csv_lines(f, roles)
+        rows = read_plain_csv(data, roles)
         if rows is not None:
             return rows
-        return _read_csv_lines(io.StringIO(data.decode("utf-8"), newline=""))
+        return _read_csv_lines(io.StringIO(data.decode("utf-8"), newline=""), roles)
 
     if suffix in {".xlsx", ".xlsm"}:
         from openpyxl import load_workbook
@@ -116,23 +127,31 @@ def read_table(path: str, sheet: str | None = None) -> Sequence[dict[str, Any]]:
         rows = list(ws.iter_rows(values_only=True))
         if len(rows) < 2:
             return []
-        headers = [str(h).strip() if h is not None else "" for h in rows[0]]
-        # A repeated header keeps its first position and its last cell, as a dict row would.
-        index = {key: i for i, key in enumerate(headers) if key}
+        if roles is None:
+            headers = [str(h).strip() if h is not None else "" for h in rows[0]]
+            # A repeated header keeps its first position and its last cell, as a dict row would.
+            index = {key: i for i, key in enumerate(headers) if key}
+        else:
+            headers = ["" if h is None else str(h) for h in rows[0]]
+            index = dict(zip(roles.values(), select_headers(headers, roles), strict=True))
         body = rows[1:]
         columns: dict[str, Column] = {
             key: Factor.from_values([row[i] if i < len(row) else None for row in body], typed=True)
             for key, i in index.items()
         }
-        return drop_blank_rows(Table(columns, len(body)))
+        return drop_blank_rows(Table(columns, len(body), roles))
 
     raise ValueError("Unsupported file type. Use .csv or .xlsx/.xlsm")
 
 
-def _read_csv_lines(lines: Iterable[str]) -> Sequence[dict[str, Any]]:
+def _read_csv_lines(
+    lines: Iterable[str], roles: dict[str, str] | None = None
+) -> Sequence[dict[str, Any]]:
     try:
         reader = csv.reader(lines)
         header = next(reader, None)
+        if roles is not None:
+            return _read_mapped_records(reader, header, roles)
         records = list(filter(None, reader))  # csv.DictReader skips empty lines
     except csv.Error as exc:
         raise ValueError(f"Malformed CSV input: {exc}") from exc
@@ -148,6 +167,34 @@ def _read_csv_lines(lines: Iterable[str]) -> Sequence[dict[str, Any]]:
     # Empty or repeated headers, or ragged rows: build the dicts csv.DictReader would.
     rows = (_dict_reader_row(header, record) for record in records)
     return [row for row in rows if not _is_blank_row(row)]
+
+
+def _read_mapped_records(
+    reader: Any, header: list[str] | None, roles: dict[str, str]
+) -> Sequence[dict[str, Any]]:
+    """The mapped columns of ``reader``'s records (see ``read_table``); blank lines are skipped."""
+    if header is None:
+        return []
+    picks = select_headers(header, roles)
+    width = len(header)
+    records: list[list[str]] = []
+    for record in reader:
+        if len(record) != width:
+            if all(map(is_blank, record)):
+                continue
+            raise ValueError(
+                "With --columns every row needs one cell per header: "
+                f"line {reader.line_num} has {len(record)} cells but the header has {width}. "
+                "Quote any cell that contains a comma."
+            )
+        records.append(record)
+    if not records:
+        return []
+    columns: dict[str, Column] = {
+        key: Factor.from_values([record[j] for record in records], typed=False)
+        for j, key in zip(picks, roles.values(), strict=True)
+    }
+    return drop_blank_rows(Table(columns, len(records), roles))
 
 
 def _dict_reader_row(header: list[str], record: list[str]) -> dict[Any, Any]:
@@ -201,7 +248,10 @@ def _find_control_column(
     being read as a metric. Without that header hint, the column must hold boolean words
     (true/false, yes/no, y/n) with at least one true and one false value.
     Columns are searched from the right so that numeric metric columns are not mistaken for it.
+    A table narrowed by ``--columns`` has exactly the control column it maps, if any.
     """
+    if table.roles is not None:
+        return table.roles.get("is_control")
     if not table:
         return None
     excluded = exclude_cols or set()
@@ -268,7 +318,10 @@ def _reject_misplaced_control_column(table: Table, value_positions: int) -> None
 
     Inputs are read by position, so ``name, is_control, visitors, conversions`` would read
     the flag as visitor counts. Catch the header-hinted case and say where the column goes.
+    Columns mapped by ``--columns`` are where the caller said they are.
     """
+    if table.roles is not None:
+        return
     cols = list(table.columns)
     for col in cols[1 : 1 + value_positions]:
         # Only flag-like headers (is_control, control, control_group, ...): a metric such as
@@ -554,7 +607,7 @@ def _build_payload_from_row_level(
                 method = defaults.get("method") or "bayesian"
                 raw_alpha = defaults.get("alpha")
                 alpha = 0.05 if raw_alpha is None else float(raw_alpha)
-                if method in {"fixed", "sequential"}:
+                if method in {"fixed", "sequential"} and defaults.get("correction") != "none":
                     alpha_boot = alpha / max(len(treatment_names), 1)
                 else:
                     alpha_boot = 0.05
@@ -772,6 +825,7 @@ def _build_final_payload(
         "method": defaults.get("method", "bayesian"),
         "primary_metric": primary_metric,
         "alpha": defaults.get("alpha", 0.05),
+        "correction": defaults.get("correction"),
         "sequential_tau": defaults.get("sequential_tau"),
         "decision_thresholds": defaults.get("decision_thresholds"),
         "decision_policy": defaults.get("decision_policy"),
@@ -784,10 +838,231 @@ def _build_final_payload(
     }
 
 
+# Named column mapping (``--columns role=header,...``). The roles are the positional layouts'
+# column names, listed in positional order: a mapped table is narrowed to its mapped columns
+# in this order and read by the positional builders, so every positional check still applies.
+_RATIO_SUM_ROLES = (
+    "numerator_sum",
+    "numerator_sum_squares",
+    "denominator_sum",
+    "denominator_sum_squares",
+    "numerator_denominator_sum",
+)
+_AGGREGATED_ROLES = ("visitors", "conversions", "revenue_sum", "revenue_sum_squares")
+_AGGREGATED_ROLES += _RATIO_SUM_ROLES
+_ROW_LEVEL_ROLES = ("outcome", "numerator", "denominator", "covariate")
+COLUMN_ROLES = ("variant", *_AGGREGATED_ROLES, *_ROW_LEVEL_ROLES, "is_control")
+
+
+def parse_column_mapping(value: Any, *, source: str = "--columns") -> dict[str, str]:
+    """Parse a column mapping: ``'role=header,...'`` or a ``{role: header}`` table.
+
+    Roles and headers are stripped of surrounding whitespace. Errors name ``source``.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise UsageOptionError(f"{source} cannot be empty.")
+        pairs: list[tuple[str, str]] = []
+        for part in text.split(","):
+            if not part.strip():
+                raise UsageOptionError(f"Malformed {source} {value!r}: empty entry between commas.")
+            role, eq, header = part.partition("=")
+            if not eq:
+                raise UsageOptionError(
+                    f"Malformed {source} entry {part.strip()!r}: expected role=header."
+                )
+            pairs.append((role, header))
+    elif isinstance(value, dict):
+        pairs = list(value.items())
+        if not pairs:
+            raise UsageOptionError(f"{source} cannot be empty.")
+    else:
+        raise UsageOptionError(
+            f"{source} must be 'role=header,...' or a table of role = header, got {value!r}."
+        )
+
+    mapping: dict[str, str] = {}
+    role_of: dict[str, str] = {}
+    for raw_role, raw_header in pairs:
+        if not isinstance(raw_role, str) or not isinstance(raw_header, str):
+            raise UsageOptionError(
+                f"{source} must map role names to header strings, got {raw_role!r} = {raw_header!r}."
+            )
+        role, header = raw_role.strip(), raw_header.strip()
+        if role not in COLUMN_ROLES:
+            raise UsageOptionError(
+                f"Unknown role {role!r} in {source}. Valid roles: {', '.join(COLUMN_ROLES)}."
+            )
+        if not header:
+            raise UsageOptionError(f"Malformed {source} entry for {role!r}: empty header.")
+        if role in mapping:
+            raise UsageOptionError(f"Role {role!r} is mapped more than once in {source}.")
+        if header in role_of:
+            raise UsageOptionError(
+                f"Header {header!r} is mapped to more than one role in {source} "
+                f"({role_of[header]}, {role})."
+            )
+        mapping[role] = header
+        role_of[header] = role
+    return mapping
+
+
+@dataclass(frozen=True)
+class ColumnMapping:
+    """A validated column mapping: roles in positional order, and the shape they describe."""
+
+    roles: dict[str, str]
+    shape: str  # "aggregated" or "row_level"
+    primary_metric: str | None
+
+
+def resolve_column_mapping(
+    defaults: dict[str, Any], *, source: str = "--columns"
+) -> ColumnMapping | None:
+    """Validate ``defaults['columns']`` against the roles each input shape needs.
+
+    ``--covariate-column NAME`` is an alias for ``covariate=NAME``. Returns None without a
+    mapping. Raises ``UsageOptionError``: every problem here is with the mapping itself.
+    Errors parsing the mapping name ``source``.
+    """
+    raw = defaults.get("columns")
+    if raw is None:
+        return None
+    roles = parse_column_mapping(raw, source=source)
+    covariate = defaults.get("covariate_column")
+    if covariate is not None:
+        header = str(covariate).strip()
+        if not header:
+            raise UsageOptionError("--covariate-column cannot be empty.")
+        if header.isdigit():
+            raise UsageOptionError(
+                f"--covariate-column takes a header name with --columns, not an index "
+                f"({header}). Pass the header, or map covariate=HEADER in --columns."
+            )
+        if roles.get("covariate", header) != header:
+            raise UsageOptionError(
+                f"--covariate-column {header!r} conflicts with covariate={roles['covariate']} "
+                "in --columns; pass only one of them."
+            )
+        roles = parse_column_mapping({**roles, "covariate": header})
+
+    aggregated = [r for r in _AGGREGATED_ROLES if r in roles]
+    row_level = [r for r in _ROW_LEVEL_ROLES if r in roles]
+    if aggregated and row_level:
+        raise UsageOptionError(
+            f"--columns mixes aggregated role(s) {', '.join(aggregated)} with row-level role(s) "
+            f"{', '.join(row_level)}. Aggregated tables map visitors= and per-variant sums; "
+            "row-level tables map outcome= (or numerator= and denominator=), plus an optional "
+            "covariate=."
+        )
+    if not aggregated and not row_level:
+        raise UsageOptionError(
+            "--columns needs more than variant and is_control. Map visitors= for aggregated "
+            "data or outcome= for row-level data."
+        )
+
+    metric = defaults.get("primary_metric")
+    hint = ""
+    if row_level:
+        shape = "row_level"
+        if "numerator" in roles or "denominator" in roles:
+            if "outcome" in roles:
+                raise UsageOptionError(
+                    "--columns: outcome= cannot be combined with numerator= and denominator=. "
+                    "Map outcome= for conversion or ARPU rows, or numerator= and denominator= "
+                    "for ratio rows."
+                )
+            if "covariate" in roles:
+                raise UsageOptionError(
+                    "A CUPED covariate is only supported for row-level conversion_rate or arpu "
+                    "data, not ratio."
+                )
+            if metric not in (None, "ratio"):
+                raise UsageOptionError(
+                    "--columns numerator= and denominator= are for --primary-metric ratio, "
+                    f"not {metric}."
+                )
+            metric = "ratio"
+            required: tuple[str, ...] = ("variant", "numerator", "denominator")
+        else:
+            if metric == "ratio":
+                raise UsageOptionError(
+                    "Row-level ratio input has two value columns: map numerator= and "
+                    "denominator= instead of outcome=."
+                )
+            required = ("variant", "outcome")
+    else:
+        shape = "aggregated"
+        required = ("variant", "visitors")
+        has_ratio = any(r in roles for r in _RATIO_SUM_ROLES)
+        simple = [r for r in ("conversions", "revenue_sum", "revenue_sum_squares") if r in roles]
+        if has_ratio and metric not in (None, "ratio"):
+            raise UsageOptionError(
+                f"--columns ratio sums are for --primary-metric ratio, not {metric}."
+            )
+        if has_ratio and simple:
+            raise UsageOptionError(
+                f"--columns: ratio sums cannot be combined with {', '.join(simple)}. Map one "
+                "aggregated layout.\n" + AGGREGATED_LAYOUT_HELP
+            )
+        if not has_ratio and not simple:
+            raise UsageOptionError(
+                "--columns maps no metric roles: map conversions, revenue_sum and "
+                "revenue_sum_squares, or the five ratio sums.\n" + AGGREGATED_LAYOUT_HELP
+            )
+        if has_ratio:
+            required += _RATIO_SUM_ROLES
+        elif "revenue_sum" in roles or "revenue_sum_squares" in roles:
+            required += ("revenue_sum", "revenue_sum_squares")
+            hint = " Variance needs both revenue_sum and revenue_sum_squares."
+    missing = [r for r in required if r not in roles]
+    if missing:
+        raise UsageOptionError(
+            f"--columns is missing required role(s): {', '.join(missing)}.{hint}"
+        )
+    ordered = {role: roles[role] for role in COLUMN_ROLES if role in roles}
+    return ColumnMapping(ordered, shape, metric)
+
+
+def _build_payload_from_mapped(
+    rows: Sequence[dict[str, Any]], mapping: ColumnMapping, defaults: dict[str, Any]
+) -> dict[str, Any]:
+    if not rows:
+        raise ValueError("Input table is empty.")
+    if not isinstance(rows, Table) or rows.roles != mapping.roles:
+        raise TypeError("Read a mapped table with read_table or read_csv_text and its mapping.")
+    table = rows
+    control = mapping.roles.get("is_control")
+    if control is not None and not table.columns[control].is_binary():
+        raise ValueError(
+            f"Column '{control}' (is_control) must hold true/false, yes/no or 1/0 values."
+        )
+    defaults = {
+        **defaults,
+        "primary_metric": mapping.primary_metric,
+        "covariate_column": mapping.roles.get("covariate"),
+    }
+    if mapping.shape == "row_level":
+        return _build_payload_from_row_level(table, defaults)
+    repeated = _repeated_names(table)
+    if repeated:
+        raise ValueError(
+            f"Variant name(s) {', '.join(repeated)} appear in more than one row, but --columns "
+            "maps aggregated roles (one row per variant). For row-level data map variant= and "
+            "outcome= instead; for aggregated data, combine rows so each variant appears once."
+        )
+    return _build_payload_from_aggregated(table, defaults)
+
+
 def build_payload_from_rows(
     rows: Sequence[dict[str, Any]],
     defaults: dict[str, Any] | None = None,
+    mapping: ColumnMapping | None = None,
 ) -> dict[str, Any]:
+    """Build the analysis payload; a ``mapping`` needs ``rows`` read with it (see read_table)."""
+    if mapping is not None:
+        return _build_payload_from_mapped(rows, mapping, defaults or {})
     primary_metric = (defaults or {}).get("primary_metric")
     covariate_column = (defaults or {}).get("covariate_column")
     # Convert once, so the shape check and the builder share its cached column scans.

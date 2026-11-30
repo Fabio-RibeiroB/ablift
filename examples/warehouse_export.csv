@@ -1,0 +1,4 @@
+experiment_id,dt,country,platform,variant_name,exposed_users,converters,revenue_sum,revenue_sum_squares,is_control
+exp_checkout_42,2026-11-28,GB,web,new_checkout,24150,1062,55545.0,5743520.0,false
+exp_checkout_42,2026-11-28,GB,web,control,24000,960,52800.0,5516160.0,true
+exp_checkout_42,2026-11-28,GB,web,express_pay,23890,1001,53280.5,5490210.0,false

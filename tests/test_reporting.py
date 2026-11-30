@@ -121,7 +121,7 @@ class SequentialReportTests(unittest.TestCase):
         self.assertIn("`bonferroni` across 1 comparison(s), alpha per comparison `0.05`", report)
         self.assertIn("e-value:", report)
         self.assertIn("e-threshold:", report)
-        self.assertIn("Always-valid p-value:", report)
+        self.assertIn("Adjusted always-valid p-value:", report)
         self.assertIn("Always-valid confidence interval (absolute lift): [", report)
         self.assertIn("Significant now:", report)
 
@@ -155,10 +155,35 @@ class SequentialReportTests(unittest.TestCase):
         )
         self.assertIn("across 2 comparison(s), alpha per comparison `0.03", report)
 
+    def test_sequential_shows_raw_and_adjusted_p_values(self):
+        report = _report(
+            method="sequential",
+            correction="holm",
+            variants=_variants(("control", 10000, 400), ("a", 10000, 420), ("b", 10000, 450)),
+        )
+        self.assertIn("Raw always-valid p-value:", report)
+        self.assertIn("Adjusted always-valid p-value:", report)
+        self.assertIn("- Alpha (family-wise): `0.05`", report)
+
+    def test_alpha_label_follows_the_error_rate(self):
+        variants = _variants(("control", 10000, 400), ("a", 10000, 420), ("b", 10000, 450))
+        for method in ("fixed", "sequential"):
+            for correction, label in (
+                ("bonferroni", "family-wise"),
+                ("holm", "family-wise"),
+                ("bh", "false discovery rate"),
+                ("none", "per comparison, uncorrected"),
+            ):
+                with self.subTest(method=method, correction=correction):
+                    report = _report(method=method, correction=correction, variants=variants)
+                    self.assertIn(f"- Alpha ({label}): `0.05`", report)
+        report = _report(method="sequential", correction="ebh", variants=variants)
+        self.assertIn("- Alpha (false discovery rate): `0.05`", report)
+
     def test_sequential_arpu(self):
         report = _report(method="sequential", primary_metric="arpu", variants=_arpu_variants())
         self.assertIn("Control ARPU: 5.000000", report)
-        self.assertIn("Always-valid p-value:", report)
+        self.assertIn("Adjusted always-valid p-value:", report)
 
 
 class RecommendationSectionTests(unittest.TestCase):

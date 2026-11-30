@@ -23,8 +23,10 @@ Examples:
   ablift analyze experiment.csv
   ablift analyze --input experiment.csv
   ablift analyze experiment.csv --method fixed
+  ablift analyze experiment.csv --method fixed --correction holm
   ablift analyze experiment.csv --expected-split 0.9,0.1
   ablift analyze experiment.xlsx --sheet Results
+  ablift analyze export.csv --columns variant=arm,visitors=users,conversions=orders
   ablift analyze experiment.csv --recommend --prob-threshold 0.9 --max-expected-loss 0.005
   ablift analyze experiment.json --report report.md
   ablift example-input | ablift analyze -
@@ -344,6 +346,10 @@ def _reject_row_only_options_for_json(merged_defaults: dict[str, Any]) -> None:
         raise UsageOptionError(
             "--bootstrap-samples requires row-level ARPU CSV/XLSX input; aggregated JSON inputs have no rows to resample."
         )
+    if merged_defaults.get("columns") is not None:
+        raise UsageOptionError(
+            "--columns only applies to CSV/XLSX input; JSON input names its fields already."
+        )
     if merged_defaults.get("covariate_column") is not None:
         raise UsageOptionError(
             "--covariate-column requires row-level CSV/XLSX input; for JSON inputs, supply "
@@ -367,6 +373,9 @@ def _drop_unused_method_settings(
             unused.add("random_seed")
     if method != "sequential":
         unused.add("sequential_tau")
+        # Only sequential mode has the e-values e-BH needs; Bayesian mode takes no correction.
+        if method == "bayesian" or settings.get("correction") == "ebh":
+            unused.add("correction")
     return {k: v for k, v in settings.items() if k not in unused}
 
 
@@ -400,9 +409,19 @@ def _load_analysis_payload(
     defaults: dict[str, Any],
     config_payload: dict[str, Any],
 ) -> dict[str, Any]:
-    from .connectors import build_payload_from_rows, read_csv_text, read_table
+    from .connectors import (
+        ColumnMapping,
+        build_payload_from_rows,
+        read_csv_text,
+        read_table,
+        resolve_column_mapping,
+    )
 
     bootstrap = defaults.get("bootstrap_samples") is not None
+    # A [tool.ablift] column mapping is a default for tables only: --columns replaces it
+    # whole, and JSON input ignores it, as it names its fields already.
+    config_columns = config_payload.get("columns")
+    config_payload = {k: v for k, v in config_payload.items() if k != "columns"}
 
     def load_json(raw: str) -> dict[str, Any]:
         _reject_row_only_options_for_json(_deep_merge(config_payload, defaults))
@@ -423,12 +442,21 @@ def _load_analysis_payload(
         _drop_unused_method_settings(config_payload, str(method), bootstrap=bootstrap),
         defaults,
     )
+
+    def column_mapping() -> ColumnMapping | None:
+        """The table's column mapping: --columns, else the [tool.ablift] one, if any."""
+        if defaults.get("columns") is None and config_columns is not None:
+            config = {**merged_defaults, "columns": config_columns}
+            return resolve_column_mapping(config, source="[tool.ablift] columns")
+        return resolve_column_mapping(merged_defaults)
+
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
             return load_json(raw)
-        rows = read_csv_text(raw)
-        payload = build_payload_from_rows(rows, defaults=merged_defaults)
+        mapping = column_mapping()
+        rows = read_csv_text(raw, mapping)
+        payload = build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
         if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
             payload["experiment_name"] = "stdin"
         return payload
@@ -437,14 +465,16 @@ def _load_analysis_payload(
     if input_format == "json" or (input_format is None and suffix == ".json"):
         return load_json(Path(input_path).read_text(encoding="utf-8-sig"))
 
+    mapping = column_mapping()
     if input_format == "csv":
-        rows = read_csv_text(Path(input_path).read_text(encoding="utf-8-sig"))
+        text = Path(input_path).read_text(encoding="utf-8-sig")
+        rows = read_csv_text(text, mapping)
     elif suffix in {".csv", ".xlsx", ".xlsm"}:
-        rows = read_table(input_path, sheet=sheet)
+        rows = read_table(input_path, sheet=sheet, mapping=mapping)
     else:
         raise click.ClickException("Unsupported analysis input. Use .json, .csv, .xlsx, or .xlsm.")
 
-    payload = build_payload_from_rows(rows, defaults=merged_defaults)
+    payload = build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
     if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
         payload["experiment_name"] = Path(input_path).stem
     return payload
@@ -621,10 +651,22 @@ def _validate_analyze_method_flags(
     samples: int | None,
     random_seed: int | None,
     bootstrap_samples: int | None = None,
+    correction: str | None = None,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
             f"--sequential-tau only applies to --method sequential, not --method {effective_method}."
+        )
+    if correction not in (None, "none") and effective_method == "bayesian":
+        raise click.UsageError(
+            f"--correction {correction} only applies to --method sequential or fixed, not "
+            "--method bayesian (which reports joint probability_best instead); only "
+            "--correction none is accepted there."
+        )
+    if correction == "ebh" and effective_method != "sequential":
+        raise click.UsageError(
+            "--correction ebh needs mSPRT e-values, so it only applies to --method sequential; "
+            "use --correction bh for false discovery rate control with --method fixed."
         )
     if effective_method != "bayesian":
         bayesian_flags: list[str] = []
@@ -683,6 +725,16 @@ def cli() -> None:
 )
 @_option(
     IO,
+    "--columns",
+    "columns",
+    default=None,
+    help=(
+        "Map CSV/XLSX headers to roles, e.g. 'variant=arm,visitors=users,conversions=orders' "
+        "or 'variant=arm,outcome=revenue'. Other columns are ignored."
+    ),
+)
+@_option(
+    IO,
     "--experiment-name",
     required=False,
     default=None,
@@ -735,7 +787,8 @@ def cli() -> None:
     default=None,
     help=(
         "Pre-experiment covariate column name or 1-based column index for CUPED variance "
-        "reduction on row-level conversion_rate or arpu CSV/XLSX input."
+        "reduction on row-level conversion_rate or arpu CSV/XLSX input. With --columns, "
+        "a header name, the same as covariate=NAME."
     ),
 )
 @_option(
@@ -768,6 +821,18 @@ def cli() -> None:
     type=float,
     default=None,
     help="Family-wise alpha override (overrides input and config). [default: 0.05]",
+)
+@_option(
+    FIXED_SEQ,
+    "--correction",
+    type=click.Choice(["none", "bonferroni", "holm", "bh", "ebh"]),
+    default=None,
+    help=(
+        "Multiple-comparison correction across treatments: 'bonferroni' or 'holm' (family-wise "
+        "error rate; Holm is never less powerful), 'bh' (Benjamini-Hochberg false discovery "
+        "rate), 'ebh' (e-BH on mSPRT e-values; sequential only), or 'none'. Not used by "
+        "--method bayesian, which accepts only 'none'. [default: bonferroni]"
+    ),
 )
 @_option(
     SEQ,
@@ -834,6 +899,7 @@ def analyze(
     input_opt: str | None,
     input_format: str | None,
     sheet: str | None,
+    columns: str | None,
     experiment_name: str | None,
     method: str | None,
     primary_metric: str | None,
@@ -844,6 +910,7 @@ def analyze(
     prob_threshold: float | None,
     max_expected_loss: float | None,
     alpha: float | None,
+    correction: str | None,
     sequential_tau: float | None,
     samples: int | None,
     random_seed: int | None,
@@ -894,8 +961,10 @@ def analyze(
         "winsorize": winsorize,
         "bootstrap_samples": bootstrap_samples,
         "covariate_column": covariate_column,
+        "columns": columns,
         "decision_policy": decision_policy,
         "alpha": alpha,
+        "correction": correction,
         "sequential_tau": sequential_tau,
         "samples": samples,
         "random_seed": random_seed,
@@ -927,6 +996,7 @@ def analyze(
         samples=samples,
         random_seed=random_seed,
         bootstrap_samples=bootstrap_samples,
+        correction=correction,
     )
 
     try:

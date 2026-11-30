@@ -243,9 +243,13 @@ Column = Factor | Numbers
 class Table(Sequence[dict[str, Any]]):
     """An input table stored column by column."""
 
-    def __init__(self, columns: Mapping[str, Column], n_rows: int) -> None:
+    def __init__(
+        self, columns: Mapping[str, Column], n_rows: int, roles: dict[str, str] | None = None
+    ) -> None:
         self.columns = dict(columns)
         self.n_rows = n_rows
+        # Column roles fixed by ``--columns`` (role -> column key); None for a positional table.
+        self.roles = roles
         self._variant_codes: tuple[list[str], np.ndarray] | None = None
 
     @classmethod
@@ -318,7 +322,38 @@ class Table(Sequence[dict[str, Any]]):
         return self._variant_codes
 
     def subset(self, rows: np.ndarray) -> Table:
-        return Table({key: col.subset(rows) for key, col in self.columns.items()}, int(rows.size))
+        columns = {key: col.subset(rows) for key, col in self.columns.items()}
+        return Table(columns, int(rows.size), self.roles)
+
+
+class UsageOptionError(ValueError):
+    """Raised when a CLI/analysis option is incompatible with the input shape or metric."""
+
+
+def select_headers(header: Sequence[str], roles: Mapping[str, str]) -> list[int]:
+    """Where each header named in ``roles`` (role -> header) sits in ``header``, in role order.
+
+    ``header`` is a file's raw header row, matched after stripping whitespace. A header that
+    matches no column, or several, is an error: a dict row would silently keep the last one.
+    """
+    positions: dict[str, list[int]] = {}
+    for i, name in enumerate(header):
+        positions.setdefault(name.strip(), []).append(i)
+    missing = [f"{name!r} ({role})" for role, name in roles.items() if name not in positions]
+    if missing:
+        available = ", ".join(name for name in positions if name)
+        raise UsageOptionError(
+            f"--columns: Header(s) not found: {', '.join(missing)}. Available headers: "
+            f"{available}. Headers match exactly after stripping surrounding whitespace."
+        )
+    for name in roles.values():
+        if len(positions[name]) > 1:
+            found = ", ".join(repr(header[i]) for i in positions[name])
+            raise UsageOptionError(
+                f"--columns: Header {name!r} matches more than one column ({found}); "
+                "rename one of them."
+            )
+    return [positions[name][0] for name in roles.values()]
 
 
 def drop_blank_rows(table: Table) -> Sequence[dict[str, Any]]:
@@ -343,8 +378,14 @@ _POW10 = np.array([float(10**i) for i in range(_MAX_DIGITS + 3)])
 _POW10_INT = np.array([10**i for i in range(9)], dtype=np.int64)
 
 
-def read_plain_csv(data: bytes) -> Sequence[dict[str, Any]] | None:
+def read_plain_csv(
+    data: bytes, roles: dict[str, str] | None = None
+) -> Sequence[dict[str, Any]] | None:
     """Read valid UTF-8 CSV bytes that need no quote handling, with numpy, not ``csv.reader``.
+
+    ``roles`` (role -> header, variant first) names the only columns to read, so a wide export
+    does not pay to parse columns nobody uses; the table keeps them in role order, keyed by
+    header. See ``select_headers`` for how they are matched.
 
     Without quote characters, ``csv.reader`` splits records at newlines and cells at commas,
     so finding those bytes gives the same cells. Return None, for ``csv.reader`` to handle,
@@ -367,8 +408,14 @@ def read_plain_csv(data: bytes) -> Sequence[dict[str, Any]] | None:
         return [] if stop else None
     header = data[:header_end].decode("utf-8").split(",")
     limit = csv.field_size_limit()
-    if header_end == 0 or len(set(header)) != len(header) or max(map(len, header)) > limit:
+    if header_end == 0 or max(map(len, header)) > limit:
         return None
+    if roles is None:
+        if len(set(header)) != len(header):
+            return None
+        picks = list(enumerate(header))
+    else:
+        picks = list(zip(select_headers(header, roles), roles.values(), strict=True))
     width = len(header)
 
     # One newline ends the last row; zeros let _cell_words read 8 bytes past any cell.
@@ -390,13 +437,13 @@ def read_plain_csv(data: bytes) -> Sequence[dict[str, Any]] | None:
         return None
 
     columns: dict[str, Column] = {}
-    for j, key in enumerate(header):
+    for i, (j, key) in enumerate(picks):
         col_starts = np.ascontiguousarray(starts[j::width])
         lengths = np.ascontiguousarray(ends[j::width]) - col_starts
         # The variant column is grouped by its text ("1" and "1.0" are different variants).
-        numbers = None if j == 0 else _parse_decimals(data, buf, col_starts, lengths)
+        numbers = None if i == 0 else _parse_decimals(data, buf, col_starts, lengths)
         columns[key] = numbers or _factor_cells(data, buf, col_starts, lengths)
-    return drop_blank_rows(Table(columns, n_rows))
+    return drop_blank_rows(Table(columns, n_rows, roles))
 
 
 _LOW_BYTES = np.array([(1 << (8 * k)) - 1 for k in range(8)] + [2**64 - 1], dtype=np.uint64)

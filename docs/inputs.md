@@ -1,6 +1,6 @@
 # Inputs
 
-How to give `ablift analyze` your experiment data: which metric model to use, the JSON contract, positional CSV/XLSX layouts, stdin, and project-level defaults.
+How to give `ablift analyze` your experiment data: which metric model to use, the JSON contract, positional CSV/XLSX layouts, named columns for wide exports, stdin, and project-level defaults.
 
 ## Choosing the metric model
 
@@ -71,14 +71,15 @@ Opt-in recommendations (all methods):
 Sequential defaults:
 - `alpha` defaults to `0.05`
 - `sequential_tau` (CLI `--sequential-tau`) is the mSPRT mixing parameter: the prior standard deviation of the effect on the absolute scale. It defaults to 10% of the control baseline (conversion rate, ARPU, or ratio); for a zero ARPU or ratio baseline, 10% of the treatment mean (see [Units](methods.md)). Pass it explicitly if you expect much larger or smaller effects.
-- You may look at results as often as you like: the false-positive rate stays at `alpha`.
+- You may look at results as often as you like: the false-positive rate stays at `alpha` for the decisions you take at the run where you stop. To act on rejections collected across several runs, keep the default `bonferroni` or use `holm`; see [what peeking covers](methods.md#multiple-comparisons).
 
 Fixed-horizon defaults (`--method fixed`):
-- `alpha` defaults to `0.05` (Bonferroni-adjusted across `n_variants - 1` comparisons, matching `ablift duration --method fixed`).
+- `alpha` defaults to `0.05` (Bonferroni-adjusted across `n_variants - 1` comparisons, matching `ablift duration --method fixed`; pick another [correction](methods.md#multiple-comparisons) with `--correction`).
 - **Single-look assumption:** fixed-horizon p-values and confidence intervals are only valid when evaluated **once** at the planned end of the test. Do not peek repeatedly with `--method fixed`; use `--method sequential` for ongoing monitoring.
 
 Method-scoped CLI flag validation:
 - `--sequential-tau` is rejected with exit code 2 unless `--method sequential` is active.
+- `--correction` other than `none` is rejected with exit code 2 under `--method bayesian`, and `--correction ebh` unless `--method sequential` is active.
 - `--samples`, `--prob-threshold`, and `--max-expected-loss` (and `--random-seed` unless `--bootstrap-samples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active.
 
 Internal field meanings:
@@ -94,6 +95,7 @@ Top-level fields:
 - `method` (`"bayesian"`, `"sequential"`, or `"fixed"`)
 - `primary_metric` (`"conversion_rate"`, `"arpu"`, or `"ratio"`)
 - `alpha` (float, default `0.05`)
+- `correction` (optional: `"bonferroni"` (default), `"holm"`, `"bh"`, `"ebh"` or `"none"`; sequential and fixed only, and `"ebh"` sequential only; see [Multiple comparisons](methods.md#multiple-comparisons))
 - `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the control baseline)
 - `variants` (list): exactly one row must include `"is_control": true`
 - `expected_split` (optional): expected traffic allocation weights for the SRM check, either as a list of positive numbers matching `variants` order (e.g. `[0.9, 0.1]` or `[90, 10]`) or an object mapping each variant name to a positive number (e.g. `{"control": 0.8, "v1": 0.2}`). Weights are normalized to sum to `1.0`. Defaults to an equal `1/k` split when omitted. Cannot be combined with per-variant `expected_share`.
@@ -215,7 +217,7 @@ Sequential ARPU example (re-run it on cumulative data whenever new data arrives)
 
 ## CSV/XLSX input
 
-`ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. Use `--sheet` to select a worksheet in `.xlsx`/`.xlsm` files.
+By default `ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. Use `--sheet` to select a worksheet in `.xlsx`/`.xlsm` files. For wide exports with extra columns, name the columns you need with [`--columns`](#named-columns-for-wide-exports) instead.
 
 ### Aggregated input (one row per variant)
 
@@ -241,6 +243,42 @@ Notes:
 - Rows are detected as row-level when the first column has repeated values.
 - The first variant to appear is the control unless a boolean control column is present.
 
+### Named columns for wide exports
+
+Warehouse and BI exports usually carry more columns than an analysis needs, such as `experiment_id, dt, country, variant_name, exposed_users, converters, revenue_sum`. Pass `--columns role=header,...` to say which header plays which role. `ablift` then reads only the mapped columns, in the positional order of the layout they describe, and ignores every other column, so the column order in the file no longer matters:
+
+```bash
+ablift analyze examples/warehouse_export.csv \
+  --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control
+ablift analyze examples/warehouse_export.csv \
+  --columns variant=variant_name,visitors=exposed_users,revenue_sum=revenue_sum,revenue_sum_squares=revenue_sum_squares
+```
+
+The roles are the column names of the positional layouts:
+
+| Table | Required roles | Optional roles |
+|-------|----------------|----------------|
+| Aggregated conversion rate | `variant`, `visitors`, `conversions` | `is_control` |
+| Aggregated ARPU | `variant`, `visitors`, `revenue_sum`, `revenue_sum_squares` | `conversions`, `is_control` |
+| Aggregated ratio | `variant`, `visitors`, `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, `numerator_denominator_sum` | `is_control` |
+| Row-level conversion rate or ARPU | `variant`, `outcome` | `covariate`, `is_control` |
+| Row-level ratio | `variant`, `numerator`, `denominator` | `is_control` |
+
+For example, row-level data takes `--columns variant=arm,outcome=revenue,covariate=pre_revenue` and row-level ratio data `--columns variant=arm,numerator=clicks,denominator=orders`.
+
+Rules:
+- The mapped roles fix the table's shape: `visitors` means aggregated (one row per variant), `outcome` or `numerator`/`denominator` mean row-level (one row per unit). `numerator` and `denominator` imply `--primary-metric ratio`.
+- Headers match **exactly** after stripping surrounding whitespace from both the header and the mapping. Matching is case-sensitive. A mapped header that matches more than one column (`conv` twice, or `conv` and ` conv`) is an error; repeated headers that are not mapped are ignored.
+- Every row must have one cell per header, so an unquoted comma in any column, mapped or not, cannot shift the mapped cells. A row with too many or too few cells exits with code 1 and names its line. Blank lines are skipped. Positional reads without `--columns` are unchanged.
+- A mapped `is_control` column may hold `true`/`false`, `yes`/`no` or `1`/`0` under any header. Without an `is_control` role the first variant is the control; unmapped columns are never guessed to be the control flag.
+- Once narrowed, the table goes through the positional reader, so every positional rule and error message applies (for example, conversions may not exceed visitors).
+- `--covariate-column NAME` is an alias for `covariate=NAME` and must then name a header (not a column index). Passing both with different headers is an error.
+- `--columns` only applies to CSV/XLSX and piped CSV. With JSON input, whose fields are already named, it is a usage error (exit code 2).
+- Mapping problems exit with code 2: an unknown role (the message lists the valid ones), a role or header mapped twice, roles from both aggregated and row-level layouts, a missing required role, a header that is not in the file (the message lists the available headers) or that matches more than one column, ratio sums with a `--primary-metric` other than `ratio`, or a column index passed to `--covariate-column`. Data that does not fit the mapping, such as repeated variant names under an aggregated mapping, exits with code 1.
+- A header that contains a comma cannot be named on the command line; map it in [project config](#reusable-project-config) instead.
+
+`ablift duration` does not take `--columns`: its input is a one-row table whose columns are already named (see [Duration planning](duration.md)).
+
 The JSON output records what was detected in `analysis_settings.input_interpretation`:
 
 ```json
@@ -262,6 +300,7 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 - [examples/conversion_multivariant.csv](../examples/conversion_multivariant.csv): 3-variant conversion rate
 - [examples/arpu_bayesian.csv](../examples/arpu_bayesian.csv) and [examples/arpu_bayesian.xlsx](../examples/arpu_bayesian.xlsx): ARPU from aggregates
 - [examples/arpu_sequential.csv](../examples/arpu_sequential.csv): ARPU, use with `--method sequential`
+- [examples/warehouse_export.csv](../examples/warehouse_export.csv): a wide 10-column export, use with `--columns`
 - [examples/duration_inputs.csv](../examples/duration_inputs.csv) and [examples/duration_inputs.xlsx](../examples/duration_inputs.xlsx): conversion-rate duration assumptions
 - [examples/duration_arpu.csv](../examples/duration_arpu.csv): ARPU duration assumptions
 
@@ -311,13 +350,22 @@ bayes_prob_beats_control = 0.95
 max_expected_loss = 0.001
 ```
 
+A table of column roles makes `--columns` the project default for CSV/XLSX input. It may also be a string in the `--columns` format (`columns = "variant=arm,outcome=revenue"`). JSON input ignores it, and `--columns` on the command line replaces it whole rather than merging roles. To read a file positionally despite a configured mapping, pass `--no-config`, the only way to bypass it:
+
+```toml
+[tool.ablift.columns]
+variant = "variant_name"
+visitors = "exposed_users"
+conversions = "converters"
+```
+
 Precedence is:
 - CLI flags
 - input file
 - `pyproject.toml` `[tool.ablift]`
 - built-in defaults
 
-Method-scoped config values (`samples`, `random_seed`, `sequential_tau`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
+Method-scoped config values (`samples`, `random_seed`, `sequential_tau`, `correction`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
 
 Every `analyze` output records the file that was applied in `analysis_settings.config_source` (its absolute path, or `null` when no `[tool.ablift]` table was found). Pass `--no-config` to ignore `pyproject.toml` entirely, for example when running from a directory whose project config is not meant for this analysis:
 
