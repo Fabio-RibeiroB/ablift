@@ -39,6 +39,7 @@ class SectionedHelpTests(unittest.TestCase):
             [
                 "Input/Output",
                 "Method",
+                "Fixed and sequential",
                 "Sequential",
                 "Bayesian",
                 "Variance reduction",
@@ -49,6 +50,7 @@ class SectionedHelpTests(unittest.TestCase):
         )
         self.assertIn("--input", sections["Input/Output"])
         self.assertIn("--report", sections["Input/Output"])
+        self.assertEqual(sections["Fixed and sequential"], ["--correction"])
         self.assertEqual(sections["Sequential"], ["--sequential-tau"])
         self.assertEqual(sections["Variance reduction"], ["--covariate-column"])
         self.assertEqual(sections["Robustness"], ["--winsorize", "--bootstrap-samples"])

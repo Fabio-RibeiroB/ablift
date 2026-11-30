@@ -53,7 +53,7 @@ Common errors and fixes:
 
 Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `power`, `srm` and `doctor`).
 
-`analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `alpha_per_comparison`), `sequential_tau`, `samples`, `random_seed`, `priors`, `decision_policy`, `input_interpretation`, and `config_source`. `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian` or when a row-level `--bootstrap-samples` CI used it.
+`analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `error_rate` and `alpha_per_comparison`; see [Multiple comparisons](methods.md#multiple-comparisons)), `sequential_tau`, `samples`, `random_seed`, `priors`, `decision_policy`, `input_interpretation`, and `config_source`. `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian` or when a row-level `--bootstrap-samples` CI used it.
 
 `analysis_settings.config_source` is the absolute path of the `pyproject.toml` whose `[tool.ablift]` table was applied, or `null` when there was none (no `pyproject.toml` in the current directory, no `[tool.ablift]` table, or `--no-config`). `ablift analyze` reads that file from the directory it runs in, so pass `--no-config` when you want results that depend only on the input and flags.
 
@@ -63,17 +63,18 @@ Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `pow
 
 Each entry in `comparisons` has:
 - `control_rate`, `treatment_rate`, `absolute_lift`, `relative_lift`
-- `ci_low`, `ci_high`: interval on the **absolute** lift scale. Bayesian: 95% credible interval. Sequential: always-valid confidence interval. Fixed: Bonferroni-adjusted `(1 - alpha)` frequentist confidence interval (Newcombe hybrid score for `conversion_rate`, Welch t for `arpu`).
+- `ci_low`, `ci_high`: interval on the **absolute** lift scale. Bayesian: 95% credible interval. Sequential: always-valid confidence interval. Fixed: `(1 - alpha_per_comparison)` frequentist confidence interval, simultaneous across treatments unless `correction` is `none` (Newcombe hybrid score for `conversion_rate`, Welch t for `arpu`).
 - Bayesian only: `probability_beats_control`, `expected_loss` (pairwise vs. control), `probability_best` (probability this arm is best overall across control and all treatments), `multi_arm_expected_loss` (`E[max_j(theta_j) - theta_i]`), `relative_ci_low`, `relative_ci_high`. For 2-variant tests, `probability_best == probability_beats_control` and `multi_arm_expected_loss == expected_loss`.
-- Sequential only: `p_value` (always-valid and Bonferroni-adjusted, `min(1, n_comparisons/e_value)`; `p_value <= alpha` exactly when `significant`), `e_value`, `e_threshold`, `significant`
-- Fixed only: `p_value` (Bonferroni-adjusted, `min(1, raw_p_value * n_comparisons)`; `p_value <= alpha` exactly when `significant`), `raw_p_value`, `test_statistic` (`z` for `conversion_rate` or `null` on Fisher's exact sparse fallback, Welch `t` for `arpu`), `degrees_of_freedom` (Welch-Satterthwaite df for `arpu`, `null` for `conversion_rate`), `significant`
+- Sequential and fixed: `p_value` (adjusted by `correction`), `raw_p_value` (unadjusted), `significant`
+- Sequential only: `raw_p_value` is the always-valid `min(1, 1/e_value)`; `e_value`; `e_threshold`, the e-value cut-off the correction applied (`n_comparisons/alpha` for Bonferroni). `significant` is exactly `e_value >= e_threshold`; `p_value <= alpha` agrees except at an exact tie, where rounding can put `p_value` one floating-point step above `alpha`
+- Fixed only: `test_statistic` (`z` for `conversion_rate` or `null` on Fisher's exact sparse fallback, Welch `t` for `arpu`), `degrees_of_freedom` (Welch-Satterthwaite df for `arpu`, `null` for `conversion_rate`); `significant` is exactly `p_value <= alpha`
 
 `bayesian_arms` (Bayesian mode only; `null` for other methods) is a list covering **every** arm (control and all treatments, in input order) with `variant`, `is_control`, `probability_best` (sums to `1.0` across all arms), and `multi_arm_expected_loss`.
 
 `guardrails` is a list of evaluated guardrail results. Each entry has `name`, `direction`, `control`, `treatment`, `relative_change`, `max_relative_change`, `passed`, `reason`, plus:
 - `mode`: `"statistical"` for per-variant statistical guardrails, `"threshold"` for legacy scalar guardrails
 - `variant`: treatment variant name for statistical guardrails, or `null` for legacy global threshold guardrails
-- `comparison`: full `ComparisonResult` statistical estimate (lift, interval, p-value / posterior probability) for statistical guardrails, or `null` for threshold guardrails
+- `comparison`: full `ComparisonResult` statistical estimate (lift, interval, p-value / posterior probability) for statistical guardrails, or `null` for threshold guardrails. Sequential and fixed guardrails always use Bonferroni (or no correction under `correction: none`), whatever the run's `correction`; see [Multiple comparisons](methods.md#multiple-comparisons)
 
 `secondary_metrics` is a list of informational metric readouts (empty list `[]` when omitted), each with `name`, `metric`, `comparisons`, and `bayesian_arms` (Bayesian mode only; `null` otherwise). Secondary metrics never block `recommendation`.
 

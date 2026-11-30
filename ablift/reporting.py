@@ -89,7 +89,8 @@ def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
             [
                 f"  - e-value: {_fmt_float(comp.e_value, 4)}",
                 f"  - e-threshold: {_fmt_float(comp.e_threshold, 4)}",
-                f"  - Always-valid p-value: {_fmt_float(comp.p_value, 6)}",
+                f"  - Raw always-valid p-value: {_fmt_float(comp.raw_p_value, 6)}",
+                f"  - Adjusted always-valid p-value: {_fmt_float(comp.p_value, 6)}",
                 f"  - Significant now: `{comp.significant}`",
             ]
         )
@@ -136,6 +137,15 @@ def _guardrail_lines(guardrails: list[GuardrailResult], method: str) -> list[str
     return lines
 
 
+def _error_rate_label(multiple_comparisons: dict) -> str:
+    """What alpha bounds under the run's correction."""
+    return {
+        "fwer": "family-wise",
+        "fdr": "false discovery rate",
+        "none": "per comparison, uncorrected",
+    }.get(multiple_comparisons.get("error_rate", "fwer"), "family-wise")
+
+
 def build_markdown_report(result: AnalysisResult) -> str:
     risk_flags_display = ", ".join(result.risk_flags) if result.risk_flags else "none"
     lines = [
@@ -161,7 +171,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         mc = settings.multiple_comparisons
         lines.extend(
             [
-                f"- Alpha (family-wise): `{settings.alpha}`",
+                f"- Alpha ({_error_rate_label(mc)}): `{settings.alpha}`",
                 f"- Multiple comparisons: `{mc.get('correction')}` across "
                 f"{mc.get('n_comparisons')} comparison(s), "
                 f"alpha per comparison `{mc.get('alpha_per_comparison')}`",
@@ -173,7 +183,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         mc = settings.multiple_comparisons
         lines.extend(
             [
-                f"- Alpha (family-wise): `{settings.alpha}`",
+                f"- Alpha ({_error_rate_label(mc)}): `{settings.alpha}`",
                 f"- Multiple comparisons: `{mc.get('correction')}` across "
                 f"{mc.get('n_comparisons')} comparison(s), "
                 f"alpha per comparison `{mc.get('alpha_per_comparison')}`",
