@@ -94,10 +94,11 @@ def test_default_conversion_tau_is_continuous_at_a_zero_control_rate():
         assert math.isclose(
             default_sequential_tau("conversion_rate", c_rate, 0.1), at_zero, rel_tol=1e-6
         )
-    # The floor joins the averaged rule continuously as both rates shrink to 0.
-    for c_rate, t_rate in ((1e-5, 1e-5), (1e-6, 3e-5), (0.0, 1e-9)):
+    # No jump where the 1e-6 floor takes over (both rates near 2e-5) or as both shrink to 0.
+    for c_rate, t_rate in ((1e-5, 1e-5), (1e-6, 3e-5), (0.0, 1e-9), (0.0, 0.0)):
         tau = default_sequential_tau("conversion_rate", c_rate, t_rate)
-        assert tau == pytest.approx(max(0.05 * (c_rate + t_rate), 1e-6))
+        nudged = default_sequential_tau("conversion_rate", c_rate + 1e-12, t_rate + 1e-12)
+        assert math.isclose(tau, nudged, rel_tol=1e-6)
 
 
 def _conversion_payload(control: tuple[int, int], treatment: tuple[int, int]) -> dict:
@@ -314,27 +315,57 @@ def test_mde_solve_evaluates_the_default_tau_at_each_candidate_mde():
     assert plan(relative_mde=mde).power == pytest.approx(0.8, abs=1e-6)
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize(("rate", "n_max"), [(0.001, 20_000), (0.01, 100_000)])
-def test_default_conversion_tau_keeps_type_i_error_under_alpha_at_small_rates(rate, n_max):
-    """Issue #101: the default tau now depends on the observed treatment rate, so check the
-    always-valid test still holds alpha under the null with repeated looks, built from the same
-    pieces `analyze` uses. Seeded; in 2,000 runs a rate of 0.05 has a Monte Carlo SE of 0.005,
-    and the observed rates are far below it (0.0 and 0.0135; see the PR for 5,000-20,000-run
-    tables)."""
-    rng = np.random.default_rng(101)
-    reps, looks, alpha = 2000, 20, 0.05
+def _first_look_rejections(tau_rule, *, rate, n_max, looks, reps, seed, alpha=0.05):
+    """Whether each null replicate is ever rejected over ``looks`` evenly spaced looks.
+
+    Vectorised copies of `adjusted_difference_se` and `msprt_statistic` (checked against them
+    below), so a run of 20,000 replicates x 200 looks takes seconds.
+    """
+    rng = np.random.default_rng(seed)
     step = n_max // looks
-    control = rng.binomial(step, rate, size=(reps, looks)).cumsum(axis=1)
-    treatment = rng.binomial(step, rate, size=(reps, looks)).cumsum(axis=1)
-    rejections = 0
-    for xc_path, xt_path in zip(control, treatment, strict=True):
-        for look, (xc, xt) in enumerate(zip(xc_path, xt_path, strict=True), start=1):
-            n = step * look
-            c, t = xc / n, xt / n
-            se = adjusted_difference_se(int(xc), n, int(xt), n)
-            tau = default_sequential_tau("conversion_rate", c, t, se)
-            if msprt_statistic(t - c, se, tau) >= 1 / alpha:
-                rejections += 1
-                break
-    assert rejections / reps < alpha
+    n = step * np.arange(1, looks + 1)
+    xc = rng.binomial(step, rate, size=(reps, looks)).cumsum(axis=1)
+    xt = rng.binomial(step, rate, size=(reps, looks)).cumsum(axis=1)
+    pc, pt = (xc + 1) / (n + 2), (xt + 1) / (n + 2)
+    se = np.sqrt(pc * (1 - pc) / (n + 2) + pt * (1 - pt) / (n + 2))
+    c, t = xc / n, xt / n
+    tau = tau_rule(c, t)
+    h = np.hypot(se, tau)
+    a = np.abs(t - c) / se * (tau / h)
+    log_e = np.log(se / h) + 0.5 * a * a
+    for i, j in zip(rng.integers(reps, size=50), rng.integers(looks, size=50), strict=True):
+        assert se[i, j] == pytest.approx(adjusted_difference_se(xc[i, j], n[j], xt[i, j], n[j]))
+        e = msprt_statistic(t[i, j] - c[i, j], se[i, j], tau[i, j])
+        assert np.exp(log_e[i, j]) == pytest.approx(e, rel=1e-9)
+    return (log_e >= math.log(1 / alpha)).any(axis=1)
+
+
+@pytest.mark.slow
+def test_default_conversion_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate():
+    """Issue #101: the default tau now depends on the observed treatment rate. The mSPRT is so
+    conservative that "type-I below alpha" cannot tell a valid rule from an invalid one, so
+    compare, on the same null data, with an oracle tau fixed in advance at the true rate (exactly
+    anytime-valid). The default must not reject more often than the oracle beyond Monte Carlo
+    error, and the same check must catch an adaptive rule that is known to be invalid."""
+    rate, reps = 0.01, 20_000
+    design = {"rate": rate, "n_max": 1_000_000, "looks": 200, "reps": reps, "seed": 101}
+
+    def default(c, t):  # the library rule itself, applied cell by cell
+        rule = np.frompyfunc(lambda ci, ti: default_sequential_tau("conversion_rate", ci, ti), 2, 1)
+        return rule(c, t).astype(float)
+
+    oracle = _first_look_rejections(
+        lambda c, t: np.full_like(c, default_sequential_tau("conversion_rate", rate, rate)),
+        **design,
+    )
+
+    def excess(rule) -> tuple[float, float]:
+        diff = _first_look_rejections(rule, **design).astype(float) - oracle
+        return diff.mean(), 3 * diff.std(ddof=1) / math.sqrt(reps)
+
+    assert oracle.mean() < 0.05
+    gap, bound = excess(default)
+    assert gap <= bound, (gap, bound)
+    # A tau chosen from the observed difference itself is invalid: the check must see it.
+    gap, bound = excess(lambda c, t: np.maximum(np.abs(t - c), 1e-6))
+    assert gap > bound, (gap, bound)

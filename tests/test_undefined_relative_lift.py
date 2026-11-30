@@ -258,7 +258,9 @@ def _zero_control_secondary_and_guardrails(method: str, direction: str = "decrea
             "max_relative_change": 0.5,
             "variants": [
                 {"name": "control", "conversions": 0},
-                {"name": "treatment", "conversions": 60},
+                # A sequential test needs about 55 events to detect a rise from a zero control;
+                # fixed and Bayesian keep the small-count case.
+                {"name": "treatment", "conversions": 60 if method == "sequential" else 10},
             ],
         },
         {
