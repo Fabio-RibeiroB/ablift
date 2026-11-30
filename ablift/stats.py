@@ -711,6 +711,22 @@ def default_sequential_tau(
     return average_scale or 0.1 * se
 
 
+def default_sequential_tau_is_degenerate(
+    metric: str, control_mean: float, treatment_mean: float
+) -> bool:
+    """Whether ``default_sequential_tau`` fell back to a floor instead of the data's scale.
+
+    True when both means are 0 (an ARPU or ratio tau then comes from the standard error, or is
+    0) or a conversion tau is at its 1e-6 floor. Such a tau says nothing about the effect sizes
+    to expect, so ``--state`` does not fix it for later looks (nor one from sparse conversions;
+    see ``engine._default_tau_is_pinnable``).
+    """
+    average_scale = 0.05 * (abs(control_mean) + abs(treatment_mean))
+    if metric == "conversion_rate":
+        return average_scale <= 1e-6
+    return average_scale == 0.0
+
+
 # Share of the per-user standard deviation sqrt(p (1 - p)) below which a conversion
 # guardrail's default tau does not fall. It overtakes 10% of the rate below a ~1% average rate.
 GUARDRAIL_TAU_SD_SHARE = 0.01

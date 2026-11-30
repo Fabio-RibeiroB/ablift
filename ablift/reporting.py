@@ -322,6 +322,21 @@ def _exec_lift_bullet(
             ci_part = f"confidence interval: {lo} to {hi}"
         else:
             ci_part = f"always-valid interval: {lo} to {hi}"
+            seq = result.analysis_settings.sequential_state
+            # Under current_look (bh, ebh with several treatments) the verdict is this look's,
+            # so the summary quotes this look's interval only.
+            running = (
+                _running_interval(result, focal)
+                if seq is not None and seq["stopping_rule"] == "running_max"
+                else None
+            )
+            if running is not None:
+                run_lo = _fmt_exec_delta(running[0], metric)
+                run_hi = _fmt_exec_delta(running[1], metric)
+                ci_part = (
+                    f"always-valid interval across looks: {run_lo} to {run_hi}; "
+                    f"this look's: {lo} to {hi}"
+                )
     else:
         ci_part = "uncertainty interval unavailable"
 
@@ -389,7 +404,17 @@ def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None
     if result.method == "sequential":
         p_label = "adjusted always-valid p" if adjusted else "always-valid p"
         p_expr = _fmt_exec_p_expr(p_label, focal.p_value)
-        if focal.e_value is not None and focal.e_threshold is not None:
+        earlier = _decided_at_earlier_look(result, focal)
+        crossed = "crossed the significance boundary"
+        if earlier is not None and focal.e_threshold is not None:
+            decided_e, look = earlier
+            crossed += f" at look {look}"
+            stats_detail = (
+                f"running max e-value {_fmt_exec_e(decided_e)} vs threshold "
+                f"{_fmt_exec_e(focal.e_threshold)}; this look's e-value "
+                f"{_fmt_exec_e(focal.e_value)}; {p_expr}"
+            )
+        elif focal.e_value is not None and focal.e_threshold is not None:
             stats_detail = (
                 f"e-value {_fmt_exec_e(focal.e_value)} vs threshold "
                 f"{_fmt_exec_e(focal.e_threshold)}; {p_expr}"
@@ -399,12 +424,12 @@ def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None
         if focal.significant:
             if focal.absolute_lift > 0:
                 return (
-                    f"- **Evidence**: Sequential test crossed the significance boundary for "
+                    f"- **Evidence**: Sequential test {crossed} for "
                     f"`{focal.treatment}` ({stats_detail}), indicating a statistically "
                     f"significant positive lift.{loser_note}"
                 )
             return (
-                f"- **Evidence**: Sequential test crossed the significance boundary against "
+                f"- **Evidence**: Sequential test {crossed} against "
                 f"`{focal.treatment}` ({stats_detail}), indicating a statistically significant "
                 f"drop vs `{focal.control}`.{loser_note}"
             )
@@ -670,6 +695,97 @@ def _error_rate_label(multiple_comparisons: dict) -> str:
     }.get(multiple_comparisons.get("error_rate", "fwer"), "family-wise")
 
 
+def _decided_at_earlier_look(
+    result: AnalysisResult, comp: ComparisonResult
+) -> tuple[float, int] | None:
+    """``(e-value, look number)`` when ``comp`` was decided on an earlier look's e-value."""
+    seq = result.analysis_settings.sequential_state
+    if seq is None or comp.e_value is None:
+        return None
+    decided = seq["decision_e_values"].get(comp.treatment)
+    if decided is None or decided <= comp.e_value:
+        return None
+    return decided, seq["running_max_look_numbers"][comp.treatment]
+
+
+def _running_interval(result: AnalysisResult, comp: ComparisonResult) -> tuple[float, float] | None:
+    """The intersection of ``comp``'s always-valid intervals across looks, when tracked."""
+    seq = result.analysis_settings.sequential_state
+    if seq is None:
+        return None
+    interval = seq["running_intervals"].get(comp.treatment)
+    if interval is None or interval["ci_low"] is None or interval["ci_high"] is None:
+        return None
+    return interval["ci_low"], interval["ci_high"]
+
+
+def _sequential_comparison_lines(result: AnalysisResult, comp: ComparisonResult) -> list[str]:
+    """Per-comparison lines for a look tracked with ``--state``."""
+    seq = result.analysis_settings.sequential_state
+    if seq is None or comp.treatment not in seq["running_max_e_values"]:
+        return []
+    running = _running_interval(result, comp)
+    interval = (
+        f"[{_fmt_float(running[0])}, {_fmt_float(running[1])}]"
+        if running is not None
+        else "n/a (no interval yet, or the looks' intervals do not overlap)"
+    )
+    label = "absolute lift"
+    if seq["stopping_rule"] == "current_look":
+        # The intervals are simultaneous Bonferroni intervals; bh and ebh decide on this look.
+        correction = result.analysis_settings.multiple_comparisons.get("correction", "bh")
+        label += f", Bonferroni level; not what the {correction} verdict is decided on"
+    return [
+        f"  - Running max e-value: {_fmt_float(seq['running_max_e_values'][comp.treatment], 4)} "
+        f"(look {seq['running_max_look_numbers'][comp.treatment]})",
+        f"  - Decided on e-value: {_fmt_float(seq['decision_e_values'][comp.treatment], 4)}",
+        f"  - Always-valid interval across looks ({label}): {interval}",
+    ]
+
+
+def _sequential_state_lines(seq: dict | None) -> list[str]:
+    """Summary lines for a look tracked with ``--state``."""
+    if seq is None:
+        return []
+    rule = (
+        "a threshold crossed at any look stays crossed (running max e-value)"
+        if seq["stopping_rule"] == "running_max"
+        else "decided on this look's e-values"
+    )
+    pinned = seq["sequential_tau_pinned"]
+    taus = ", ".join(
+        f"`{name}` {tau:.6g}"
+        + ("" if pinned[name] else " (not fixed yet: too little data to set it from)")
+        for name, tau in seq["sequential_tau"].items()
+    )
+    maxima = ", ".join(f"`{name}` {e:.4g}" for name, e in seq["running_max_e_values"].items())
+    lines = [
+        f"- Look: {seq['look_number']} ({len(seq['previous_looks'])} earlier look(s) in the "
+        f"state file); {rule}",
+        f"- mSPRT tau per treatment (fixed at its first look with signal): {taus}",
+        f"- Running max e-value: {maxima}",
+    ]
+    stale = seq["stale_sequential_tau"]
+    if stale:
+        drift = ", ".join(_stale_tau_text(name, seq) for name in stale)
+        lines.append(
+            f"- Stale mSPRT tau (`stale_sequential_tau`): {drift}. The default tau pinned at an "
+            "earlier look is more than 10x off the effect sizes this look's rates suggest, so "
+            "the test is tuned to the wrong scale of lift. To fix it, start a new state file, "
+            "ideally with an explicit `--sequential-tau` set to the smallest lift worth "
+            "detecting (a different `--sequential-tau` with this state file is a mismatch)."
+        )
+    if seq["forced"]:
+        lines.append(f"- Forced past state mismatches: {'; '.join(seq['mismatches'])}")
+    return lines
+
+
+def _stale_tau_text(name: str, seq: dict) -> str:
+    pinned, default = seq["sequential_tau"][name], seq["default_sequential_tau"][name]
+    ratio = max(pinned / default, default / pinned)
+    return f"`{name}` pinned {pinned:.6g}, this look's default {default:.6g} ({ratio:.3g}x)"
+
+
 def _expected_loss_threshold_line(thresholds: dict[str, Any] | None) -> str | None:
     """Readable expected-loss cutoff, naming the relative threshold when one applied."""
     if not isinstance(thresholds, dict):
@@ -734,6 +850,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 f"`{settings.sequential_tau or 'default (10% of the average arm rate or mean)'}`",
             ]
         )
+        lines.extend(_sequential_state_lines(settings.sequential_state))
     lines += [
         f"- Control: `{result.control_variant}`",
         f"- Guardrails passed: `{result.guardrails_passed}`",
@@ -799,6 +916,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
     bootstrap_ci = interp.get("bootstrap_ci")
     for comp in result.comparisons:
         lines.extend(_comparison_lines(comp, result.method))
+        lines.extend(_sequential_comparison_lines(result, comp))
         if isinstance(bootstrap_ci, dict) and isinstance(bootstrap_ci.get(comp.treatment), dict):
             bci = bootstrap_ci[comp.treatment]
             lines.append(

@@ -4,6 +4,7 @@ from copy import deepcopy
 from typing import Any
 
 from .models import SCHEMA_VERSION
+from .state import STATE_SCHEMA_VERSION
 
 JSON_SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
 
@@ -14,6 +15,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "duration-output",
     "power-output",
     "srm-output",
+    "sequential-state",
 )
 
 
@@ -38,6 +40,237 @@ def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
         out["type"] = [schema["type"], "null"]
         return out
     return {"anyOf": [schema, {"type": "null"}]}
+
+
+_E_VALUE_MAP = {
+    "type": "object",
+    "additionalProperties": {"type": "number", "minimum": 0},
+}
+
+
+def _sequential_look_schema() -> dict[str, Any]:
+    """One recorded look of a ``--state`` history (``looks[]`` and ``previous_looks[]``)."""
+    return {
+        "type": "object",
+        "properties": {
+            "look_number": {"type": "integer", "minimum": 1},
+            "timestamp": {"type": "string", "description": "UTC time of the look (ISO 8601)."},
+            "forced": {
+                "type": "boolean",
+                "description": "True when --force recorded the look despite mismatches.",
+            },
+            "mismatches": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "What this look broke (empty unless forced).",
+            },
+            "arms": {
+                "type": "object",
+                "description": (
+                    "Cumulative counts per arm: visitors plus conversions (conversion_rate), "
+                    "revenue_sum (arpu), or numerator_sum and denominator_sum (ratio)."
+                ),
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "visitors": {"type": "integer", "minimum": 0},
+                        "conversions": {"type": "integer", "minimum": 0},
+                        "revenue_sum": {"type": "number"},
+                        "numerator_sum": {"type": "number"},
+                        "denominator_sum": {"type": "number"},
+                    },
+                    "required": ["visitors"],
+                    "additionalProperties": False,
+                },
+            },
+            "comparisons": {
+                "type": "object",
+                "description": "Per treatment: this look's statistics and verdict.",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "e_value": {"type": "number", "minimum": 0},
+                        "running_max_e_value": {"type": "number", "minimum": 0},
+                        "p_value": {"type": "number", "minimum": 0, "maximum": 1},
+                        "significant": {"type": "boolean"},
+                        "absolute_lift": {"type": "number"},
+                        "sequential_tau": {
+                            "type": "number",
+                            "minimum": 0,
+                            "description": (
+                                "The mSPRT tau this look used; 0 only for an ARPU or ratio "
+                                "look whose means and standard error were all 0."
+                            ),
+                        },
+                        "ci_low": {"type": ["number", "null"]},
+                        "ci_high": {
+                            "type": ["number", "null"],
+                            "description": "This look's always-valid interval (absolute lift).",
+                        },
+                        "running_ci_low": {"type": ["number", "null"]},
+                        "running_ci_high": {
+                            "type": ["number", "null"],
+                            "description": (
+                                "The intersection of the always-valid intervals of this look "
+                                "and the earlier unforced looks with the same tau; null when "
+                                "there is none or they do not overlap."
+                            ),
+                        },
+                    },
+                    "required": [
+                        "e_value",
+                        "running_max_e_value",
+                        "p_value",
+                        "significant",
+                        "absolute_lift",
+                        "sequential_tau",
+                        "ci_low",
+                        "ci_high",
+                        "running_ci_low",
+                        "running_ci_high",
+                    ],
+                    "additionalProperties": False,
+                },
+            },
+            "recommendation_action": {
+                "type": ["string", "null"],
+                "description": "recommendation.action of the look, or null without --recommend.",
+            },
+        },
+        "required": [
+            "look_number",
+            "timestamp",
+            "forced",
+            "mismatches",
+            "arms",
+            "comparisons",
+            "recommendation_action",
+        ],
+        "additionalProperties": False,
+    }
+
+
+def _sequential_state_settings_schema() -> dict[str, Any]:
+    """``analysis_settings.sequential_state``: this look's place in a ``--state`` history."""
+    return {
+        "type": "object",
+        "description": (
+            "Set with --state (sequential only), null otherwise. The look's place in the "
+            "experiment's recorded history."
+        ),
+        "properties": {
+            "look_number": {"type": "integer", "minimum": 1},
+            "previous_looks": {
+                "type": "array",
+                "items": _sequential_look_schema(),
+                "description": "Every earlier look, as recorded in the state file.",
+            },
+            "stopping_rule": {
+                "type": "string",
+                "enum": ["running_max", "current_look"],
+                "description": (
+                    "running_max: significant, p_value and raw_p_value come from each "
+                    "treatment's running maximum e-value, so a crossed threshold stays crossed "
+                    "(none, bonferroni, holm, and bh or ebh with one treatment, where they are "
+                    "the same test as bonferroni). current_look: from this look's e-values (bh, "
+                    "ebh with two or more treatments)."
+                ),
+            },
+            "sequential_tau": {
+                "type": "object",
+                "additionalProperties": {"type": "number", "minimum": 0},
+                "description": (
+                    "The mSPRT tau each treatment used at this look: the pinned one, or this "
+                    "look's default while it is not pinned yet (see sequential_tau_pinned; 0 "
+                    "only for an ARPU or ratio look whose means and standard error were all 0)."
+                ),
+            },
+            "sequential_tau_pinned": {
+                "type": "object",
+                "additionalProperties": {"type": "boolean"},
+                "description": (
+                    "Per treatment, whether its tau is fixed for later looks. A default tau "
+                    "from data with no signal (both means 0, a conversion tau at its 1e-6 "
+                    "floor, or sparse conversions: an expected 2x2 cell count below 5) is not: "
+                    "later looks recompute it until it can be pinned."
+                ),
+            },
+            "default_sequential_tau": {
+                "type": "object",
+                "additionalProperties": {"type": ["number", "null"], "minimum": 0},
+                "description": (
+                    "Per treatment, the default tau this look's own data gives (whatever tau "
+                    "was used); null when the data is too sparse to set one from."
+                ),
+            },
+            "stale_sequential_tau": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Treatments whose tau is a default pinned at an earlier look (not an "
+                    "explicit --sequential-tau, at that look or this one) and more than 10x "
+                    "off default_sequential_tau either way; risk_flags then holds "
+                    "stale_sequential_tau."
+                ),
+            },
+            "running_max_e_values": {
+                **_E_VALUE_MAP,
+                "description": (
+                    "Each treatment's largest e-value over this look and the earlier looks it "
+                    "builds on: not forced, and run with the same tau."
+                ),
+            },
+            "running_max_look_numbers": {
+                "type": "object",
+                "additionalProperties": {"type": "integer", "minimum": 1},
+                "description": "Per treatment, the look its running max e-value came from.",
+            },
+            "decision_e_values": {
+                **_E_VALUE_MAP,
+                "description": (
+                    "The e-value each treatment's verdict was decided on: the running max "
+                    "under running_max, unless the estimate changed sign since its first "
+                    "significant look; this look's e_value otherwise."
+                ),
+            },
+            "running_intervals": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "ci_low": {"type": ["number", "null"]},
+                        "ci_high": {"type": ["number", "null"]},
+                    },
+                    "required": ["ci_low", "ci_high"],
+                    "additionalProperties": False,
+                },
+                "description": (
+                    "Per treatment, the intersection of the always-valid intervals (absolute "
+                    "lift) of this look and the earlier looks the running max uses. With tau "
+                    "and alpha fixed it has the same coverage as one look's interval. Null "
+                    "bounds when no look has an interval or the intervals do not overlap."
+                ),
+            },
+            "forced": {"type": "boolean"},
+            "mismatches": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": [
+            "look_number",
+            "previous_looks",
+            "stopping_rule",
+            "sequential_tau",
+            "sequential_tau_pinned",
+            "default_sequential_tau",
+            "stale_sequential_tau",
+            "running_max_e_values",
+            "running_max_look_numbers",
+            "decision_e_values",
+            "running_intervals",
+            "forced",
+            "mismatches",
+        ],
+        "additionalProperties": False,
+    }
 
 
 def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
@@ -199,10 +432,11 @@ def _comparison_result_schema() -> dict[str, Any]:
             },
             "sequential_tau": {
                 "type": ["number", "null"],
-                "exclusiveMinimum": 0,
+                "minimum": 0,
                 "description": (
                     "Sequential only: the mSPRT mixing scale this comparison used, given or "
-                    "default, in the metric's unit; null for other methods."
+                    "default, in the metric's unit; null for other methods. 0 only for an ARPU "
+                    "or ratio comparison whose means and standard error are all 0."
                 ),
             },
         },
@@ -691,6 +925,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "required": ["enabled", "source", "thresholds"],
                     },
                     "input_interpretation": {"type": "object"},
+                    "sequential_state": _nullable(_sequential_state_settings_schema()),
                     "config_source": {
                         "type": ["string", "null"],
                         "description": (
@@ -709,6 +944,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "priors",
                     "decision_policy",
                     "input_interpretation",
+                    "sequential_state",
                     "config_source",
                 ],
                 "additionalProperties": False,
@@ -1173,6 +1409,82 @@ def build_srm_output_schema() -> dict[str, Any]:
     }
 
 
+def build_sequential_state_schema() -> dict[str, Any]:
+    """Return the JSON Schema for the ``ablift analyze --state`` file."""
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/state/v{STATE_SCHEMA_VERSION}/sequential-state.json",
+        "title": "ablift sequential state file",
+        "description": (
+            "The file 'ablift analyze --method sequential --state PATH' reads and rewrites: the "
+            "experiment's configuration from its first look, and every look since. Versioned "
+            f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
+            "schema_version."
+        ),
+        "type": "object",
+        "properties": {
+            "state_schema_version": {"type": "string", "const": STATE_SCHEMA_VERSION},
+            "experiment_name": {"type": "string"},
+            "primary_metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+            "alpha": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+            "correction": {
+                "type": "string",
+                "enum": ["none", "bonferroni", "holm", "bh", "ebh"],
+            },
+            "control_variant": {"type": "string"},
+            "cuped": {
+                "type": "boolean",
+                "description": (
+                    "Whether the first look used CUPED covariates; switching CUPED on or off "
+                    "at a later look is a mismatch."
+                ),
+            },
+            "treatments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "sequential_tau": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                    "anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]
+                },
+                "description": (
+                    "The mSPRT tau per treatment, fixed at the treatment's first look; later "
+                    "looks reuse it, and an explicit --sequential-tau must match it. null "
+                    "while the treatment's looks have had no signal to set the default from "
+                    "(both means 0, a conversion tau at its 1e-6 floor, or sparse "
+                    "conversions with an expected 2x2 cell count below 5): each look then "
+                    "recomputes the default until one can be pinned."
+                ),
+            },
+            "sequential_tau_explicit": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Treatments whose sequential_tau was pinned from an explicit "
+                    "--sequential-tau rather than the data-dependent default; they are never "
+                    "flagged stale_sequential_tau."
+                ),
+            },
+            "created_at": {"type": "string", "description": "UTC time of the first look."},
+            "looks": {"type": "array", "minItems": 1, "items": _sequential_look_schema()},
+        },
+        "required": [
+            "state_schema_version",
+            "experiment_name",
+            "primary_metric",
+            "alpha",
+            "correction",
+            "control_variant",
+            "cuped",
+            "treatments",
+            "sequential_tau",
+            "sequential_tau_explicit",
+            "created_at",
+            "looks",
+        ],
+        "additionalProperties": False,
+    }
+
+
 _SCHEMA_BUILDERS = {
     "analyze-input": build_analyze_input_schema,
     "analyze-output": build_analyze_output_schema,
@@ -1180,6 +1492,7 @@ _SCHEMA_BUILDERS = {
     "duration-output": build_duration_output_schema,
     "power-output": build_power_output_schema,
     "srm-output": build_srm_output_schema,
+    "sequential-state": build_sequential_state_schema,
 }
 
 

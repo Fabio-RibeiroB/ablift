@@ -15,18 +15,19 @@ ablift schema duration-input
 ablift schema duration-output
 ablift schema power-output
 ablift schema srm-output
+ablift schema sequential-state
 ablift schema --all
 ablift schema analyze-output --output analyze-output.schema.json
 ```
 
 ## Agent playbook
 
-1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `duration-input` / `duration-output` / `power-output` / `srm-output`).
+1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `duration-input` / `duration-output` / `power-output` / `srm-output` / `sequential-state`).
 2. Run `ablift analyze <file>` (or `ablift analyze --input <file>`) with a JSON, CSV, or XLSX file, or pipe JSON/CSV into `ablift analyze -` (or `ablift analyze --input -`) without temporary files. Stdin is only read when you pass `-`, so a run with no input exits 2 at once instead of waiting on an open stdin; stdin auto-detects JSON vs CSV when `--input-format` is omitted. Pass `--report report.md` for a Markdown summary, or `--report - --output result.json` to print Markdown to stdout while writing JSON to a file (passing `--report -` without `--output FILE` exits with code 2). Every `--output` also accepts `-` for stdout.
 3. For CSV/XLSX (or piped CSV), format data with positional columns (see [CSV/XLSX input](inputs.md#csvxlsx-input)), or map the headers of a wide export with `--columns variant=arm,visitors=users,conversions=orders` (see [Named columns](inputs.md#named-columns-for-wide-exports)).
 4. Inspect `srm.passed` (or run `ablift srm --visitors ...` when you only have visitor counts), `guardrails_passed`, top-level `risk_flags`, and `comparisons` (plus `bayesian_arms` in Bayesian mode).
 5. If `srm_detected` or `covariate_imbalance` is in `risk_flags`, resolve tracking or randomization issues before acting on lift estimates.
-6. If you want an opt-in rule-based decision summary (`ship_<variant>`, `continue_collecting_data`, `do_not_ship`, `stop_and_rollback`, `investigate_data_quality`), pass `--recommend` (or set `decision_policy.enabled = true`) and read `recommendation`. With `--method sequential`, re-running on cumulative data is always safe, however often you look.
+6. If you want an opt-in rule-based decision summary (`ship_<variant>`, `continue_collecting_data`, `do_not_ship`, `stop_and_rollback`, `investigate_data_quality`), pass `--recommend` (or set `decision_policy.enabled = true`) and read `recommendation`. With `--method sequential`, re-running on cumulative data is always safe, however often you look. Pass `--state <experiment>.state.json` (with `--experiment-name` for CSV/XLSX files named per day) so ablift checks that each look continues the last one, pins `sequential_tau`, and keeps a crossed threshold significant; a look that breaks the state exits `1` with the offending field, and `--force` records it anyway with `state_mismatch` in `risk_flags` (see [Sequential looks](methods.md#sequential-looks---state)).
 7. For planning questions, run `ablift duration --method <sequential|fixed|bayesian>` (flags, file, or `--input -`; the method is required and should match the one you will analyze with). When the sample size is already fixed, run `ablift power --method <fixed|sequential>` to get the power for a given lift, or the smallest detectable lift.
 
 When aggregating raw exposure and event tables in SQL before piping into `ablift`, start from the [reference SQL query](sql.md). For a complete dbt → S3 → LangGraph automation walkthrough with SRM validation, sequential analysis, audit reports, and a human approval gate, see the [end-to-end pipeline example](pipeline-example.md).
@@ -42,7 +43,7 @@ ablift doctor --text     # human-readable results
 
 Exit codes:
 - `0`: success
-- `1`: analysis or input error (a clean `Error: ...` message on stderr, no traceback)
+- `1`: analysis or input error (a clean `Error: ...` message on stderr, no traceback), including a corrupt `--state` file or a look that does not continue it
 - `2`: CLI usage error (bad flag value, missing file, missing required duration assumptions)
 
 Common errors and fixes:
@@ -55,13 +56,15 @@ Common errors and fixes:
 
 Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `power`, `srm` and `doctor`).
 
-`analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `error_rate` and `alpha_per_comparison`; see [Multiple comparisons](methods.md#multiple-comparisons)), `sequential_tau`, `samples`, `random_seed`, `priors`, `decision_policy`, `input_interpretation`, and `config_source`. With Bayesian thresholds, `decision_policy.thresholds` holds `bayes_prob_beats_control`, `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` (`null` when absolute) and `max_expected_loss`, the absolute cutoff applied (`null` when a relative threshold meets a control value of 0). `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian` or when a row-level `--bootstrap-samples` CI used it.
+`analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `error_rate` and `alpha_per_comparison`; see [Multiple comparisons](methods.md#multiple-comparisons)), `sequential_tau`, `samples`, `random_seed`, `priors`, `decision_policy`, `input_interpretation`, `sequential_state`, and `config_source`. With Bayesian thresholds, `decision_policy.thresholds` holds `bayes_prob_beats_control`, `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` (`null` when absolute) and `max_expected_loss`, the absolute cutoff applied (`null` when a relative threshold meets a control value of 0). `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian` or when a row-level `--bootstrap-samples` CI used it.
+
+`analysis_settings.sequential_state` is `null` unless `--state` was passed. With it, it holds `look_number`, `previous_looks` (every earlier look as recorded in the state file), `stopping_rule` (`running_max` or `current_look`), `sequential_tau` (the tau each treatment used), `sequential_tau_pinned` (whether that tau is fixed for later looks; `false` while the data has no signal to set the default from, such as sparse conversions), `default_sequential_tau` (the default this look's data gives; `null` while too sparse), `stale_sequential_tau` (treatments whose pinned default is more than 10x off it, which adds `stale_sequential_tau` to `risk_flags`: start a new state file, ideally with an explicit `--sequential-tau`) and per treatment `running_max_e_values`, `running_max_look_numbers` (the look each came from), `decision_e_values` (the e-value the verdict was decided on) and `running_intervals` (`ci_low`/`ci_high`, the intersection of the always-valid intervals across looks; `null` bounds when there is none or they do not overlap), and `forced` and `mismatches` for a look recorded with `--force`. Under `running_max`, `significant`, `p_value` and `raw_p_value` follow the running max e-value (over this look and earlier looks not recorded with `--force`) while `e_value` is this look's own, so a comparison can be significant with `e_value < e_threshold`, and with a `ci_low`/`ci_high` that contains 0: read `running_intervals` for the interval that matches the verdict.
 
 `analysis_settings.config_source` is the absolute path of the `pyproject.toml` whose `[tool.ablift]` table was applied, or `null` when there was none (no `pyproject.toml` in the current directory, no `[tool.ablift]` table, or `--no-config`). `ablift analyze` reads that file from the directory it runs in, so pass `--no-config` when you want results that depend only on the input and flags.
 
 `srm` includes `passed`, `p_value`, `observed`, `expected`, `expected_proportions` (normalized to sum to `1.0`), and `reason`.
 
-`risk_flags` is a top-level list of strings that is **always present** (empty when nothing was flagged), even when `recommendation` is `null` (e.g. `srm_detected`, `guardrail_failure`, `some_variants_guardrail_failure`, `covariate_imbalance`, `heavy_tailed_revenue`, `sparse_conversions`; `relative_expected_loss_undefined` appears only in an opted-in recommendation).
+`risk_flags` is a top-level list of strings that is **always present** (empty when nothing was flagged), even when `recommendation` is `null` (e.g. `srm_detected`, `guardrail_failure`, `some_variants_guardrail_failure`, `covariate_imbalance`, `heavy_tailed_revenue`, `sparse_conversions`, `state_mismatch`, `stale_sequential_tau`; `relative_expected_loss_undefined` appears only in an opted-in recommendation).
 
 Each entry in `comparisons` has:
 - `control_rate`, `treatment_rate`, `absolute_lift`, `relative_lift` (`absolute_lift / |control_rate|`, using the unadjusted control mean under CUPED). `relative_lift`, `relative_ci_low` and `relative_ci_high` are `null` when the control mean is 0 (or within summation rounding of 0), since a change relative to 0 is undefined; use `absolute_lift` and `ci_low`/`ci_high` then

@@ -1,0 +1,644 @@
+"""Look-by-look state for sequential (mSPRT) analyses: ``ablift analyze --state PATH``.
+
+The mSPRT's always-valid guarantee assumes every look re-analyzes the *cumulative* data of one
+experiment with one fixed test. A state file makes that checkable between runs: the first look
+records the experiment's configuration, and every look is appended to its history. A later look
+that drops data (a count goes down) or changes the test (tau, alpha, correction, metric, the
+variant set) is rejected unless forced, and a forced look is recorded with what it broke.
+
+The history also carries each treatment's running maximum e-value, ``max_{s <= t} E_s``, over
+the looks not recorded with ``--force``. By
+Ville's inequality the mSPRT crosses ``1/alpha`` at *any* look with probability at most
+``alpha`` under the null, so a rejection may stand from the look it first happened: for the
+corrections that keep that guarantee across looks (``none``, ``bonferroni``, ``holm``) the
+verdict is decided on the running maximum (see docs/methods.md).
+
+The module is light (standard library only) so ``ablift schema`` can import it.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .models import AnalysisInput, AnalysisResult, ComparisonResult
+
+STATE_SCHEMA_VERSION = "1"
+
+# Corrections whose error guarantee covers rejections accumulated across looks, so a crossed
+# threshold may stay crossed. bh and ebh control the FDR of one look's rejections only, unless
+# there is one treatment: they then reject exactly when bonferroni does (see stopping_rule).
+STICKY_CORRECTIONS = frozenset({"none", "bonferroni", "holm"})
+
+# The cumulative counts per arm that may never go down between looks, by primary metric.
+COUNT_FIELDS: dict[str, tuple[str, ...]] = {
+    "conversion_rate": ("visitors", "conversions"),
+    "arpu": ("visitors", "revenue_sum"),
+    "ratio": ("visitors", "numerator_sum", "denominator_sum"),
+}
+
+_CONFIG_FIELDS = (
+    "experiment_name",
+    "primary_metric",
+    "alpha",
+    "correction",
+    "control_variant",
+    "cuped",
+)
+_REQUIRED = (
+    "state_schema_version",
+    *_CONFIG_FIELDS,
+    "treatments",
+    "sequential_tau",
+    "sequential_tau_explicit",
+    "created_at",
+    "looks",
+)
+_LOOK_FIELDS = (
+    "look_number",
+    "timestamp",
+    "forced",
+    "mismatches",
+    "arms",
+    "comparisons",
+    "recommendation_action",
+)
+
+_ARM_FIELDS = {"visitors", "conversions", "revenue_sum", "numerator_sum", "denominator_sum"}
+_COUNT_ARM_FIELDS = {"visitors", "conversions"}  # whole numbers of units
+_CORRECTIONS = ("none", "bonferroni", "holm", "bh", "ebh")  # stats.CORRECTIONS, kept light
+_COMPARISON_NUMBERS = {
+    "e_value",
+    "running_max_e_value",
+    "p_value",
+    "absolute_lift",
+    "sequential_tau",
+}
+_COMPARISON_INTERVAL = {"ci_low", "ci_high", "running_ci_low", "running_ci_high"}  # or null
+_COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "significant"}
+
+# A pinned default tau more than this factor away from the current look's default, either way,
+# is flagged stale_sequential_tau.
+STALE_TAU_RATIO = 10.0
+
+
+class StateError(ValueError):
+    """A state file that cannot be used, or a look that breaks it (exit code 1)."""
+
+
+class TauPins:
+    """Each treatment's mSPRT tau: pinned at earlier looks, and the one this look used.
+
+    A treatment's tau is pinned at its first look, unless that look's default came from data
+    with no signal (both means 0, a conversion tau at its floor, or sparse conversions with an
+    expected 2x2 cell below 5; see ``engine._default_tau_is_pinnable``). That default is
+    recomputed at each look until it can be pinned. An explicit ``--sequential-tau`` is always
+    pinned, and remembered as explicit.
+
+    A default pinned early can drift far from the default the data gives later, when the rates
+    turn out much higher or lower than at the first look. ``stale`` names the treatments whose
+    pinned default is more than ``STALE_TAU_RATIO`` times off this look's, either way.
+    """
+
+    def __init__(self, pinned: dict[str, float | None], explicit: list[str]) -> None:
+        self._pinned = dict(pinned)
+        self._explicit = set(explicit)
+        self.used: dict[str, float] = {}
+        self.pin: dict[str, bool] = {}
+        self.explicit_now: dict[str, bool] = {}
+        self.defaults: dict[str, float | None] = {}
+
+    def pinned(self, treatment: str) -> float | None:
+        return self._pinned.get(treatment)
+
+    def use(
+        self, treatment: str, tau: float, *, pin: bool, explicit: bool, default: float | None
+    ) -> None:
+        """Record the tau this look used for ``treatment``.
+
+        ``pin``: whether it is fixed for later looks. ``explicit``: whether this look passed
+        ``--sequential-tau``. ``default``: this look's own default tau, or None when the data is
+        too sparse to set one from.
+        """
+        self.used[treatment] = tau
+        self.pin[treatment] = pin
+        self.explicit_now[treatment] = explicit
+        self.defaults[treatment] = default
+
+    def pinned_explicitly(self, treatment: str) -> bool:
+        """Whether the tau pinned after this look came from an explicit ``--sequential-tau``."""
+        if treatment in self._explicit:
+            return True
+        return self._pinned.get(treatment) is None and self.explicit_now.get(treatment, False)
+
+    def stale(self) -> list[str]:
+        """Treatments whose pinned *default* tau is far from this look's default."""
+        out = []
+        for treatment in self.used:
+            pinned, default = self._pinned.get(treatment), self.defaults.get(treatment)
+            if (
+                pinned is None
+                or default is None
+                or default <= 0
+                or treatment in self._explicit
+                or self.explicit_now[treatment]
+            ):
+                continue
+            if max(pinned / default, default / pinned) > STALE_TAU_RATIO:
+                out.append(treatment)
+        return out
+
+
+class LookHistory:
+    """The recorded looks of one sequential experiment, read from (and written to) ``path``.
+
+    Use: ``load`` the file, ``check`` this look against it, pass the history to
+    ``engine.analyze`` (which asks for ``sequential_taus``, ``decision_e_values`` and
+    ``settings``), then ``record`` the result and write the returned JSON to ``path``.
+    """
+
+    def __init__(self, path: str, data: dict[str, Any] | None) -> None:
+        self.path = path
+        self._data = data
+        self.mismatches: list[str] = []
+        self.forced = False
+        self._taus = (
+            TauPins({}, [])
+            if data is None
+            else TauPins(data["sequential_tau"], data["sequential_tau_explicit"])
+        )
+
+    @classmethod
+    def load(cls, path: str) -> LookHistory:
+        """Read ``path``; a missing file is an empty history (the first look)."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except FileNotFoundError:
+            return cls(path, None)
+        except (OSError, UnicodeDecodeError) as exc:
+            reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+            raise StateError(f"Could not read state file {path}: {reason}") from exc
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise StateError(f"Could not read state file {path}: not valid JSON ({exc}).") from exc
+        _validate(data, path)
+        return cls(path, data)
+
+    @property
+    def looks(self) -> list[dict[str, Any]]:
+        return [] if self._data is None else self._data["looks"]
+
+    @property
+    def look_number(self) -> int:
+        return len(self.looks) + 1
+
+    @property
+    def compromised(self) -> bool:
+        """Whether this look or an earlier one was forced past a mismatch."""
+        return self.forced or any(look["forced"] for look in self.looks)
+
+    def check(self, inp: AnalysisInput, *, correction: str, force: bool) -> None:
+        """Compare this look with the recorded ones; raise ``StateError`` on a mismatch.
+
+        With ``force`` the mismatches are kept (``mismatches``, ``forced``) instead, to be
+        recorded with the look and flagged ``state_mismatch``.
+        """
+        if self._data is None:
+            return
+        mismatches = self._config_mismatches(inp, correction) + self._count_mismatches(inp)
+        if mismatches and not force:
+            listed = "\n".join(f"  - {m}" for m in mismatches)
+            raise StateError(
+                f"This look does not continue the sequential experiment in {self.path} "
+                f"(look {self.look_number}):\n{listed}\n"
+                "Every look must re-analyze the cumulative data of the same experiment with "
+                "the same settings, or the always-valid error guarantee no longer holds. Pass "
+                "--force to record the look anyway (flagged state_mismatch)."
+            )
+        self.mismatches = mismatches
+        self.forced = bool(mismatches)
+
+    def _config_mismatches(self, inp: AnalysisInput, correction: str) -> list[str]:
+        assert self._data is not None
+        control = next(v.name for v in inp.variants if v.is_control)
+        now = {
+            "experiment_name": inp.experiment_name,
+            "primary_metric": inp.primary_metric,
+            "alpha": inp.alpha,
+            "correction": correction,
+            "control_variant": control,
+            "cuped": _uses_cuped(inp),
+        }
+        out = []
+        for field in _CONFIG_FIELDS:
+            before = self._data[field]
+            if now[field] != before:
+                hint = (
+                    " (CSV and XLSX inputs are named after the file; pass --experiment-name)"
+                    if field == "experiment_name"
+                    else ""
+                )
+                out.append(f"{field}: {before!r} in the state file, {now[field]!r} now{hint}")
+        treatments = [v.name for v in inp.variants if not v.is_control]
+        if set(treatments) != set(self._data["treatments"]):
+            out.append(
+                f"treatments: {sorted(self._data['treatments'])} in the state file, "
+                f"{sorted(treatments)} now"
+            )
+        if inp.sequential_tau is not None:
+            for name, pinned in self._data["sequential_tau"].items():
+                if name in treatments and pinned is not None and pinned != inp.sequential_tau:
+                    out.append(
+                        f"sequential_tau: {pinned!r} for {name} at earlier looks, "
+                        f"{inp.sequential_tau!r} now"
+                    )
+        return out
+
+    def _count_mismatches(self, inp: AnalysisInput) -> list[str]:
+        """Counts below their maximum over all earlier looks, forced ones included.
+
+        Against the maximum rather than the last look, so a forced look with lower counts
+        (one day's export, say) does not lower the bar for the looks after it.
+        """
+        out = []
+        for variant in inp.variants:
+            for field in COUNT_FIELDS.get(inp.primary_metric, ("visitors",)):
+                earlier = [
+                    look["arms"][variant.name][field]
+                    for look in self.looks
+                    if field in look["arms"].get(variant.name, {})
+                ]
+                old, new = max(earlier, default=None), _count(variant, field)
+                if old is not None and new < old:
+                    out.append(
+                        f"{field} for {variant.name} decreased from {old!r} to {new!r} "
+                        "(looks must use cumulative totals, not one period's data)"
+                    )
+        return out
+
+    def sequential_taus(self) -> TauPins:
+        """Each treatment's tau from earlier looks, so a data-dependent default stays fixed.
+
+        The engine records in the returned ``TauPins`` the tau it uses for each treatment.
+        """
+        return self._taus
+
+    def stopping_rule(self, correction: str, treatments: int) -> str:
+        """``running_max`` when a threshold crossed at an earlier look may stay crossed.
+
+        Under a sticky correction, and under bh or ebh with one treatment: with ``m = 1`` both
+        reject when ``e >= 1/alpha`` (``p <= alpha``), the same test as bonferroni, and their
+        FDR is its family-wise error rate.
+        """
+        sticky = correction in STICKY_CORRECTIONS or treatments == 1
+        return "running_max" if sticky else "current_look"
+
+    def _counted_looks(self, treatment: str) -> list[tuple[int, dict[str, Any]]]:
+        """``(look_number, record)`` of the earlier looks of ``treatment`` this look builds on.
+
+        Those that ran the same test as this look: not forced (their data broke the test's
+        assumptions, so their evidence must not keep a later verdict significant) and with the
+        tau this look uses. Once tau is pinned that is every unforced look; looks from before a
+        default tau could be pinned (see ``TauPins``) ran another test and are left out.
+        """
+        tau = self._taus.used.get(treatment)
+        return [
+            (look["look_number"], look["comparisons"][treatment])
+            for look in self.looks
+            if not look["forced"]
+            and treatment in look["comparisons"]
+            and look["comparisons"][treatment]["sequential_tau"] == tau
+        ]
+
+    def _running_max(self, comp: ComparisonResult) -> tuple[float, int]:
+        """The running max e-value of ``comp``'s treatment and the look it was reached at."""
+        best, at = float(comp.e_value or 0.0), self.look_number
+        for number, record in self._counted_looks(comp.treatment):
+            if record["e_value"] > best:
+                best, at = record["e_value"], number
+        return best, at
+
+    def running_max_e_values(self, comparisons: list[ComparisonResult]) -> dict[str, float]:
+        """``max_{s <= t} E_s`` per treatment over the counted earlier looks and this one."""
+        return {comp.treatment: self._running_max(comp)[0] for comp in comparisons}
+
+    def running_intervals(
+        self, comparisons: list[ComparisonResult]
+    ) -> dict[str, dict[str, float | None]]:
+        """Per treatment, the intersection of the always-valid intervals of the counted looks.
+
+        With tau and alpha fixed, the looks' intervals form one confidence sequence, which
+        covers the true difference at every look at once, so its running intersection has
+        the same coverage. An unbounded interval adds nothing. The bounds are null when no
+        look has an interval, or when the intervals do not overlap (data that breaks the
+        test's assumptions, or a miss with probability at most alpha).
+        """
+        out: dict[str, dict[str, float | None]] = {}
+        for comp in comparisons:
+            intervals = [
+                (r["ci_low"], r["ci_high"])
+                for _, r in self._counted_looks(comp.treatment)
+                if r["ci_low"] is not None and r["ci_high"] is not None
+            ]
+            if comp.ci_low is not None and comp.ci_high is not None:
+                intervals.append((comp.ci_low, comp.ci_high))
+            low = max((lo for lo, _ in intervals), default=None)
+            high = min((hi for _, hi in intervals), default=None)
+            if low is None or high is None or low > high:
+                low = high = None
+            out[comp.treatment] = {"ci_low": low, "ci_high": high}
+        return out
+
+    def decision_e_values(
+        self, comparisons: list[ComparisonResult], correction: str
+    ) -> dict[str, float] | None:
+        """The e-values to decide this look on, or None to decide on this look's own.
+
+        Under a sticky stopping rule, each treatment's running maximum: a threshold crossed at
+        an earlier look stays crossed. Not once the estimate has changed sign since the first
+        significant look, where this look's e-value is used instead (never less conservative).
+        """
+        if self.stopping_rule(correction, len(comparisons)) != "running_max":
+            return None
+        running = self.running_max_e_values(comparisons)
+        out = {}
+        for comp in comparisons:
+            direction = self._first_significant_direction(comp.treatment)
+            flipped = direction is not None and _sign(comp.absolute_lift) != direction
+            out[comp.treatment] = float(comp.e_value or 0.0) if flipped else running[comp.treatment]
+        return out
+
+    def _first_significant_direction(self, treatment: str) -> int | None:
+        for _, comp in self._counted_looks(treatment):
+            if comp["significant"]:
+                return _sign(comp["absolute_lift"])
+        return None
+
+    def settings(
+        self,
+        comparisons: list[ComparisonResult],
+        *,
+        correction: str,
+        decision_e_values: dict[str, float] | None,
+    ) -> dict[str, Any]:
+        """The ``analysis_settings.sequential_state`` object for this look.
+
+        ``decision_e_values`` as ``decision_e_values`` returned it (None: this look's own).
+        """
+        sequential_taus = self._taus
+        decided = decision_e_values or {c.treatment: float(c.e_value or 0.0) for c in comparisons}
+        return {
+            "look_number": self.look_number,
+            "previous_looks": [dict(look) for look in self.looks],
+            "stopping_rule": self.stopping_rule(correction, len(comparisons)),
+            "sequential_tau": {c.treatment: sequential_taus.used[c.treatment] for c in comparisons},
+            "sequential_tau_pinned": {
+                c.treatment: sequential_taus.pin[c.treatment] for c in comparisons
+            },
+            "default_sequential_tau": {
+                c.treatment: sequential_taus.defaults[c.treatment] for c in comparisons
+            },
+            "stale_sequential_tau": sequential_taus.stale(),
+            "running_max_e_values": self.running_max_e_values(comparisons),
+            "running_max_look_numbers": {c.treatment: self._running_max(c)[1] for c in comparisons},
+            "decision_e_values": {c.treatment: decided[c.treatment] for c in comparisons},
+            "running_intervals": self.running_intervals(comparisons),
+            "forced": self.forced,
+            "mismatches": list(self.mismatches),
+        }
+
+    def record(
+        self,
+        inp: AnalysisInput,
+        result: AnalysisResult,
+        *,
+        correction: str,
+        now: datetime | None = None,
+    ) -> str:
+        """The state file's new content: the history with ``result`` appended as a look."""
+        seq = result.analysis_settings.sequential_state
+        if seq is None:
+            raise ValueError("record() needs a result analyzed with this history.")
+        stamp = (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data: dict[str, Any]
+        if self._data is None:
+            data = {
+                "state_schema_version": STATE_SCHEMA_VERSION,
+                "experiment_name": inp.experiment_name,
+                "primary_metric": inp.primary_metric,
+                "alpha": inp.alpha,
+                "correction": correction,
+                "control_variant": result.control_variant,
+                "cuped": _uses_cuped(inp),
+                "treatments": [c.treatment for c in result.comparisons],
+                "sequential_tau": {},
+                "sequential_tau_explicit": [],
+                "created_at": stamp,
+                "looks": [],
+            }
+        else:
+            data = {**self._data, "looks": list(self.looks)}
+        # A pinned tau is kept; one still unpinned (null) takes this look's when it is pinnable.
+        # A treatment added by a forced look gets its own.
+        taus = dict(data["sequential_tau"])
+        for name, tau in seq["sequential_tau"].items():
+            if taus.get(name) is None:
+                taus[name] = tau if seq["sequential_tau_pinned"][name] else None
+        data["sequential_tau"] = taus
+        data["sequential_tau_explicit"] = sorted(
+            name for name in taus if taus[name] is not None and self._taus.pinned_explicitly(name)
+        )
+        fields = COUNT_FIELDS.get(inp.primary_metric, ("visitors",))
+        running = seq["running_max_e_values"]
+        intervals = seq["running_intervals"]
+        data["looks"].append(
+            {
+                "look_number": self.look_number,
+                "timestamp": stamp,
+                "forced": self.forced,
+                "mismatches": list(self.mismatches),
+                "arms": {v.name: {f: _count(v, f) for f in fields} for v in inp.variants},
+                "comparisons": {
+                    c.treatment: {
+                        "e_value": c.e_value,
+                        "running_max_e_value": running[c.treatment],
+                        "p_value": c.p_value,
+                        "significant": c.significant,
+                        "absolute_lift": c.absolute_lift,
+                        "sequential_tau": seq["sequential_tau"][c.treatment],
+                        "ci_low": c.ci_low,
+                        "ci_high": c.ci_high,
+                        "running_ci_low": intervals[c.treatment]["ci_low"],
+                        "running_ci_high": intervals[c.treatment]["ci_high"],
+                    }
+                    for c in result.comparisons
+                },
+                "recommendation_action": (
+                    result.recommendation.action if result.recommendation is not None else None
+                ),
+            }
+        )
+        # Never write a file the loader (and the schema) would reject at the next look.
+        _validate(data, self.path)
+        return json.dumps(data, indent=2) + "\n"
+
+
+def _count(variant: Any, field: str) -> int | float:
+    value = getattr(variant, field)
+    if field in ("visitors", "conversions"):
+        return int(value)
+    return float(value or 0.0)
+
+
+def _uses_cuped(inp: AnalysisInput) -> bool:
+    """Whether the look carries CUPED covariates (``engine._has_cuped``, kept light)."""
+    return any(
+        v.covariate_sum is not None
+        or v.covariate_sum_squares is not None
+        or v.outcome_covariate_sum is not None
+        for v in inp.variants
+    )
+
+
+def _sign(value: float) -> int:
+    return (value > 0) - (value < 0)
+
+
+def _validate(data: Any, path: str) -> None:
+    """Raise ``StateError`` unless ``data`` has the shape this module reads and echoes."""
+
+    def fail(msg: str) -> StateError:
+        return StateError(f"State file {path} is not a usable ablift state file: {msg}")
+
+    if not isinstance(data, dict):
+        raise fail("it must hold a JSON object.")
+    version = data.get("state_schema_version")
+    if version != STATE_SCHEMA_VERSION:
+        raise fail(
+            f"unsupported state_schema_version {version!r} (this ablift reads "
+            f"{STATE_SCHEMA_VERSION!r})."
+        )
+    missing = [k for k in _REQUIRED if k not in data]
+    if missing:
+        raise fail(f"missing field(s) {', '.join(missing)}.")
+    for key in ("experiment_name", "control_variant"):
+        if not isinstance(data[key], str):
+            raise fail(f"{key} must be a string.")
+    if data["primary_metric"] not in COUNT_FIELDS:
+        raise fail(f"primary_metric must be one of {', '.join(COUNT_FIELDS)}.")
+    if data["correction"] not in _CORRECTIONS:
+        raise fail(f"correction must be one of {', '.join(_CORRECTIONS)}.")
+    if not _is_number(data["alpha"]) or not 0 < data["alpha"] < 1:
+        raise fail("alpha must be a number between 0 and 1.")
+    if not isinstance(data["cuped"], bool):
+        raise fail("cuped must be true or false.")
+    if not _is_str_list(data["treatments"]) or not data["treatments"]:
+        raise fail("treatments must be a non-empty list of variant names.")
+    taus: Any = data["sequential_tau"]
+    if not isinstance(taus, dict) or not all(
+        t is None or (_is_number(t) and t > 0) for t in taus.values()
+    ):
+        raise fail(
+            "sequential_tau must map treatments to positive numbers (or null while unpinned)."
+        )
+    explicit: Any = data["sequential_tau_explicit"]
+    if not _is_str_list(explicit) or any(taus.get(name) is None for name in explicit):
+        raise fail(
+            "sequential_tau_explicit must list treatments whose sequential_tau is pinned "
+            "(a number)."
+        )
+    looks: Any = data["looks"]
+    if not isinstance(looks, list) or not looks:
+        raise fail("looks must be a non-empty list.")
+    for i, look in enumerate(looks):
+        problem = _look_problem(look, i + 1)
+        if problem:
+            raise fail(f"looks[{i}]{problem}")
+    # Every treatment has a tau entry (null while unpinned), and no other variant does: the
+    # treatments of the first look, plus any a forced look added.
+    compared = set(data["treatments"]).union(*(look["comparisons"] for look in looks))
+    if set(taus) != compared:
+        raise fail(
+            f"sequential_tau must have an entry for exactly the treatments compared at any "
+            f"look ({', '.join(sorted(compared))}), not {', '.join(sorted(taus)) or 'none'}."
+        )
+
+
+def _look_problem(look: Any, number: int) -> str | None:
+    """What is wrong with one recorded look, or None."""
+    if not isinstance(look, dict):
+        return " must be an object."
+    fields = set(look)
+    if fields != set(_LOOK_FIELDS):
+        return f" must have exactly the fields {', '.join(_LOOK_FIELDS)}."
+    if not _is_int(look["look_number"]) or look["look_number"] != number:
+        return f".look_number must be {number}."
+    if not isinstance(look["timestamp"], str):
+        return ".timestamp must be a string."
+    if not isinstance(look["forced"], bool):
+        return ".forced must be true or false."
+    if not _is_str_list(look["mismatches"]):
+        return ".mismatches must be a list of strings."
+    action = look["recommendation_action"]
+    if action is not None and not isinstance(action, str):
+        return ".recommendation_action must be a string or null."
+    arms: Any = look["arms"]
+    if not isinstance(arms, dict):
+        return ".arms must be an object."
+    for arm, counts in arms.items():
+        if (
+            not isinstance(counts, dict)
+            or "visitors" not in counts
+            or not set(counts) <= _ARM_FIELDS
+            or not all(
+                _is_int(v) and v >= 0 if k in _COUNT_ARM_FIELDS else _is_number(v)
+                for k, v in counts.items()
+            )
+        ):
+            return (
+                f".arms.{arm} must map visitors (and conversions) to whole numbers >= 0, "
+                "and revenue_sum, numerator_sum or denominator_sum to numbers."
+            )
+    comparisons: Any = look["comparisons"]
+    if not isinstance(comparisons, dict):
+        return ".comparisons must be an object."
+    if not set(comparisons) <= set(arms) or len(comparisons) != len(arms) - 1:
+        return ".comparisons must have an entry for every arm in .arms but the control."
+    for name, comp in comparisons.items():
+        if (
+            not isinstance(comp, dict)
+            or set(comp) != _COMPARISON_FIELDS
+            or not isinstance(comp["significant"], bool)
+            or not all(_is_number(comp[k]) for k in _COMPARISON_NUMBERS)
+            or not all(comp[k] is None or _is_number(comp[k]) for k in _COMPARISON_INTERVAL)
+            or comp["sequential_tau"] < 0
+            or comp["e_value"] < 0
+            or comp["running_max_e_value"] < 0
+            or not 0 <= comp["p_value"] <= 1
+        ):
+            return (
+                f".comparisons.{name} must hold numeric {', '.join(sorted(_COMPARISON_NUMBERS))} "
+                "(e-values and sequential_tau >= 0, p_value in [0, 1]), "
+                f"{', '.join(sorted(_COMPARISON_INTERVAL))} as numbers or null, and significant "
+                "true or false."
+            )
+        if comp["running_max_e_value"] < comp["e_value"]:
+            return f".comparisons.{name}.running_max_e_value must be at least its e_value."
+    return None
+
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
