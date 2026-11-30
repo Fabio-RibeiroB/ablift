@@ -123,6 +123,41 @@ class PrimaryRelativeLiftTests(unittest.TestCase):
         self.assertIsNone(comp["relative_ci_low"])
         self.assertIsNone(comp["relative_ci_high"])
 
+    def test_bayesian_negative_control_mean(self):
+        # ARPU dominated by refunds: control mean -0.5, treatment -0.4. Before #96 the
+        # Bayesian path divided by max(control, 1e-12), giving relative_lift 1e11.
+        sd = 14.0
+        n = 100_000
+        payload = {
+            "experiment_name": "arpu_refunds",
+            "method": "bayesian",
+            "primary_metric": "arpu",
+            "random_seed": 7,
+            "variants": [
+                {
+                    "name": "control",
+                    "visitors": n,
+                    "conversions": 5000,
+                    "revenue_sum": -0.5 * n,
+                    "revenue_sum_squares": n * (0.5**2 + sd**2),
+                    "is_control": True,
+                },
+                {
+                    "name": "treatment",
+                    "visitors": n,
+                    "conversions": 5000,
+                    "revenue_sum": -0.4 * n,
+                    "revenue_sum_squares": n * (0.4**2 + sd**2),
+                    "is_control": False,
+                },
+            ],
+        }
+        comp = _run_cli(payload)["comparisons"][0]
+        # Relative to |control|: moving from -0.5 to -0.4 is a 20% improvement.
+        self.assertAlmostEqual(comp["relative_lift"], 0.2)
+        self.assertAlmostEqual(comp["relative_ci_low"], -0.05, delta=0.02)
+        self.assertAlmostEqual(comp["relative_ci_high"], 0.40, delta=0.02)
+
     def test_nonzero_control_keeps_relative_values(self):
         payload = _conversion_control_zero("bayesian")
         payload["variants"][0]["conversions"] = 20
