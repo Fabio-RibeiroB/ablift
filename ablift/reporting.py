@@ -18,6 +18,11 @@ def _fmt_float(value: float | None, digits: int = 6) -> str:
     return f"{value:.{digits}f}"
 
 
+def _fmt_tau(value: float | None) -> str:
+    """Significant digits, not decimals: a tau can be tiny (a rare rate) or large (dollars)."""
+    return "n/a" if value is None else f"{value:.6g}"
+
+
 def _fmt_exec_rate(value: float, metric: str) -> str:
     if metric == "conversion_rate":
         pct = value * 100.0
@@ -595,6 +600,7 @@ def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
     else:
         lines.extend(
             [
+                f"  - mSPRT tau: {_fmt_tau(comp.sequential_tau)}",
                 f"  - e-value: {_fmt_float(comp.e_value, 4)}",
                 f"  - e-threshold: {_fmt_float(comp.e_threshold, 4)}",
                 f"  - Raw always-valid p-value: {_fmt_float(comp.raw_p_value, 6)}",
@@ -648,6 +654,8 @@ def _guardrail_lines(guardrails: list[GuardrailResult], method: str) -> list[str
                 )
             else:
                 entry.append(f"  - p-value: {_fmt_float(comp.p_value, 6)}")
+            if comp.sequential_tau is not None:
+                entry.append(f"  - mSPRT tau: {_fmt_tau(comp.sequential_tau)}")
         entry.append(f"  - reason: {g.reason}")
         lines.extend(entry)
     return lines
@@ -722,7 +730,8 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 f"- Multiple comparisons: `{mc.get('correction')}` across "
                 f"{mc.get('n_comparisons')} comparison(s), "
                 f"alpha per comparison `{mc.get('alpha_per_comparison')}`",
-                f"- mSPRT tau: `{settings.sequential_tau or 'default (10% of the average arm rate or mean)'}`",
+                f"- mSPRT tau (primary metric): "
+                f"`{settings.sequential_tau or 'default (10% of the average arm rate or mean)'}`",
             ]
         )
     lines += [

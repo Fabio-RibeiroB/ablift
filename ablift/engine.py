@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import math
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from statistics import NormalDist
-from typing import Any
+from typing import Any, TypeGuard
 
 import numpy as np
 
@@ -34,6 +35,7 @@ from .stats import (
     check_aggregate_magnitude,
     check_count_magnitude,
     compute_cuped_adjustment,
+    default_guardrail_sequential_tau,
     default_sequential_tau,
     delta_ratio_z_test,
     e_bh_adjusted_p_values,
@@ -62,7 +64,7 @@ _RATIO_FIELDS = (
 )
 
 
-def _is_finite_number(value: object) -> bool:
+def _is_finite_number(value: object) -> TypeGuard[int | float]:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
 
 
@@ -292,7 +294,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     for row in raw_secondary or []:
         if not isinstance(row, dict):
             raise ValueError("Each secondary_metrics entry must be a JSON object.")
-        unknown_keys = sorted(set(row) - {"name", "metric", "variants"})
+        unknown_keys = sorted(set(row) - {"name", "metric", "variants", "sequential_tau"})
         if unknown_keys:
             raise ValueError(
                 f"Secondary metric entry has unknown field(s): {', '.join(unknown_keys)}."
@@ -304,7 +306,9 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             primary_by_name=primary_by_name,
             label=f"Secondary metric {s_name!r}",
         )
-        secondary_metrics.append(SecondaryMetricInput(s_name, s_metric, s_variants))
+        secondary_metrics.append(
+            SecondaryMetricInput(s_name, s_metric, s_variants, row.get("sequential_tau"))
+        )
 
     decision_policy_payload = payload.get("decision_policy")
     threshold_payload = payload.get("decision_thresholds")
@@ -426,6 +430,17 @@ def _resolve_submetric_variants(
     return ordered, *_split_arms(ordered)
 
 
+def _validate_sequential_tau(value: object, method: str, label: str = "") -> None:
+    """An explicit tau must be a positive finite number, and only sequential mode uses it."""
+    if value is None:
+        return
+    prefix = f"{label}: " if label else ""
+    if not _is_finite_number(value) or value <= 0:
+        raise ValueError(f"{prefix}sequential_tau must be positive and finite, got {value!r}.")
+    if method != "sequential":
+        raise ValueError(f"{prefix}sequential_tau only applies when method is 'sequential'.")
+
+
 def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
     if not isinstance(item.name, str) or not item.name.strip():
         raise ValueError("Guardrail 'name' must be a non-empty string.")
@@ -447,10 +462,15 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
                 f"{label}: statistical guardrail with 'variants' requires 'metric' "
                 "('conversion_rate', 'arpu', or 'ratio')."
             )
+        _validate_sequential_tau(item.sequential_tau, inp.method, label)
         _resolve_submetric_variants(inp.variants, item.variants, item.metric, label)
     else:
         if item.metric is not None:
             raise ValueError(f"{label}: 'metric' requires 'variants' for a statistical guardrail.")
+        if item.sequential_tau is not None:
+            raise ValueError(
+                f"{label}: 'sequential_tau' requires 'variants' for a statistical guardrail."
+            )
         if item.control is None or item.treatment is None:
             raise ValueError(
                 f"{label}: threshold guardrail requires numeric 'control' and 'treatment'."
@@ -486,8 +506,6 @@ def validate_input(inp: AnalysisInput) -> None:
     if inp.alpha <= 0 or inp.alpha >= 1:
         raise ValueError("alpha must be in (0, 1).")
 
-    if inp.sequential_tau is not None and inp.sequential_tau <= 0:
-        raise ValueError("sequential_tau must be positive.")
     if inp.samples <= 0:
         raise ValueError("samples must be positive.")
     if inp.method == "bayesian" and inp.samples * len(inp.variants) > MAX_POSTERIOR_DRAWS:
@@ -500,8 +518,7 @@ def validate_input(inp: AnalysisInput) -> None:
 
     if inp.method not in {"bayesian", "sequential", "fixed"}:
         raise ValueError("method must be 'bayesian', 'sequential', or 'fixed'.")
-    if inp.method != "sequential" and inp.sequential_tau is not None:
-        raise ValueError("sequential_tau only applies when method is 'sequential'.")
+    _validate_sequential_tau(inp.sequential_tau, inp.method)
     _validate_correction(inp.method, inp.correction)
     if inp.primary_metric not in SUPPORTED_METRICS:
         raise ValueError("primary_metric must be 'conversion_rate', 'arpu', or 'ratio'.")
@@ -542,9 +559,9 @@ def validate_input(inp: AnalysisInput) -> None:
     for sec in inp.secondary_metrics:
         if not isinstance(sec.name, str) or not sec.name.strip():
             raise ValueError("Secondary metric 'name' must be a non-empty string.")
-        _resolve_submetric_variants(
-            inp.variants, sec.variants, sec.metric, f"Secondary metric {sec.name!r}"
-        )
+        label = f"Secondary metric {sec.name!r}"
+        _validate_sequential_tau(sec.sequential_tau, inp.method, label)
+        _resolve_submetric_variants(inp.variants, sec.variants, sec.metric, label)
 
 
 def _validate_correction(method: str, correction: str | None) -> None:
@@ -827,12 +844,17 @@ def evaluate_srm(
     )
 
 
+# (metric, control mean, treatment mean, se) -> the mSPRT tau used when none is given.
+DefaultTau = Callable[[str, float, float, float], float]
+
+
 def _run_metric_comparisons(
     inp: AnalysisInput,
     control: VariantInput,
     treatments: list[VariantInput],
     *,
     cuped_arms: dict[str, CupedArm] | None = None,
+    default_tau: DefaultTau = default_sequential_tau,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
         rates, draws, control_denom_draws = _draw_bayesian_samples(
@@ -847,7 +869,9 @@ def _run_metric_comparisons(
             draws,
             control_denom_draws=control_denom_draws,
         )
-    return _frequentist_comparisons(inp, control, treatments, cuped_arms), None
+    return _frequentist_comparisons(
+        inp, control, treatments, cuped_arms, default_tau=default_tau
+    ), None
 
 
 def _submetric_analysis_input(
@@ -856,6 +880,7 @@ def _submetric_analysis_input(
     name: str,
     metric: str,
     variants: list[VariantInput],
+    sequential_tau: float | None,
     correction: str | None = None,
 ) -> AnalysisInput:
     return AnalysisInput(
@@ -864,8 +889,9 @@ def _submetric_analysis_input(
         variants=variants,
         primary_metric=metric,
         alpha=inp.alpha,
-        # Sub-metrics use their own scale; do not leak primary metric's sequential_tau.
-        sequential_tau=None,
+        # A sub-metric has its own scale and unit: its own tau or its own default, never the
+        # primary metric's.
+        sequential_tau=sequential_tau,
         correction=correction if correction is not None else inp.correction,
         decision_policy=inp.decision_policy,
         random_seed=inp.random_seed,
@@ -980,7 +1006,12 @@ def _evaluate_statistical_guardrail(
     # verdict at margin 0 then agrees with the verdict as the margin shrinks towards 0.
     guardrail_correction = "none" if effective_correction(inp) == "none" else "bonferroni"
     sub_inp = _submetric_analysis_input(
-        inp, name=item.name, metric=item.metric, variants=ordered, correction=guardrail_correction
+        inp,
+        name=item.name,
+        metric=item.metric,
+        variants=ordered,
+        sequential_tau=item.sequential_tau,
+        correction=guardrail_correction,
     )
     limit = f"{item.max_relative_change * 100:.2f}%"
     control_is_zero = _control_mean_is_zero(control, item.metric)
@@ -1016,7 +1047,9 @@ def _evaluate_statistical_guardrail(
             )
             verdicts.append((comp, passed, reason))
     else:
-        comparisons, _ = _run_metric_comparisons(sub_inp, control, treatments)
+        comparisons, _ = _run_metric_comparisons(
+            sub_inp, control, treatments, default_tau=default_guardrail_sequential_tau
+        )
         for comp in comparisons:
             effective_control = 0.0 if control_is_zero else comp.control_rate
             margin = _regression_margin(item.max_relative_change, effective_control)
@@ -1121,7 +1154,13 @@ def evaluate_secondary_metrics(inp: AnalysisInput) -> list[SecondaryMetricResult
         ordered, control, treatments = _resolve_submetric_variants(
             inp.variants, sec.variants, sec.metric, f"Secondary metric {sec.name!r}"
         )
-        sub_inp = _submetric_analysis_input(inp, name=sec.name, metric=sec.metric, variants=ordered)
+        sub_inp = _submetric_analysis_input(
+            inp,
+            name=sec.name,
+            metric=sec.metric,
+            variants=ordered,
+            sequential_tau=sec.sequential_tau,
+        )
         comparisons, bayesian_arms = _run_metric_comparisons(sub_inp, control, treatments)
         results.append(SecondaryMetricResult(sec.name, sec.metric, comparisons, bayesian_arms))
     return results
@@ -1446,6 +1485,8 @@ def _frequentist_comparisons(
     control: VariantInput,
     treatments: list[VariantInput],
     cuped_arms: dict[str, CupedArm] | None = None,
+    *,
+    default_tau: DefaultTau = default_sequential_tau,
 ) -> list[ComparisonResult]:
     """Multiplicity-adjusted comparisons of each treatment with the control.
 
@@ -1508,7 +1549,7 @@ def _frequentist_comparisons(
             tau = (
                 inp.sequential_tau
                 if inp.sequential_tau is not None
-                else default_sequential_tau(metric, c_mean, t_mean, se)
+                else default_tau(metric, c_mean, t_mean, se)
             )
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)
@@ -1530,6 +1571,7 @@ def _frequentist_comparisons(
                     e_value=float(e_val),
                     ci_low=float(diff_lo - margin) if finite else None,
                     ci_high=float(diff_hi + margin) if finite else None,
+                    sequential_tau=float(tau),
                 )
             )
             continue

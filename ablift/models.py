@@ -32,6 +32,9 @@ class GuardrailInput:
     max_relative_change: float = 0.0
     metric: str | None = None
     variants: list[VariantInput] | None = None
+    # mSPRT mixing scale for this statistical guardrail, in its metric's unit; None means the
+    # default for its own data. Never the primary metric's sequential_tau.
+    sequential_tau: float | None = None
 
 
 @dataclass
@@ -39,6 +42,8 @@ class SecondaryMetricInput:
     name: str
     metric: str
     variants: list[VariantInput]
+    # As GuardrailInput.sequential_tau.
+    sequential_tau: float | None = None
 
 
 DEFAULT_MAX_EXPECTED_LOSS = 0.001
@@ -129,6 +134,8 @@ class ComparisonResult:
     ci_high: float | None = None
     relative_ci_low: float | None = None
     relative_ci_high: float | None = None
+    # The mSPRT mixing scale this comparison used (given or default); None unless sequential.
+    sequential_tau: float | None = None
 
 
 @dataclass
