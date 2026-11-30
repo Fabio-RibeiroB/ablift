@@ -6,7 +6,8 @@ records the experiment's configuration, and every look is appended to its histor
 that drops data (a count goes down) or changes the test (tau, alpha, correction, metric, the
 variant set) is rejected unless forced, and a forced look is recorded with what it broke.
 
-The history also carries each treatment's running maximum e-value, ``max_{s <= t} E_s``. By
+The history also carries each treatment's running maximum e-value, ``max_{s <= t} E_s``, over
+the looks not recorded with ``--force``. By
 Ville's inequality the mSPRT crosses ``1/alpha`` at *any* look with probability at most
 ``alpha`` under the null, so a rejection may stand from the look it first happened: for the
 corrections that keep that guarantee across looks (``none``, ``bonferroni``, ``holm``) the
@@ -223,15 +224,23 @@ class LookHistory:
     def stopping_rule(self, correction: str) -> str:
         return "running_max" if correction in STICKY_CORRECTIONS else "current_look"
 
+    def _counted_looks(self, treatment: str) -> list[dict[str, Any]]:
+        """The earlier looks' records of ``treatment`` that later verdicts may build on.
+
+        Forced looks are left out: their data broke the test's assumptions, so evidence from
+        them must not keep a later verdict significant.
+        """
+        return [
+            look["comparisons"][treatment]
+            for look in self.looks
+            if not look["forced"] and treatment in look["comparisons"]
+        ]
+
     def running_max_e_values(self, comparisons: list[ComparisonResult]) -> dict[str, float]:
-        """``max_{s <= t} E_s`` per treatment, this look included."""
+        """``max_{s <= t} E_s`` per treatment over unforced earlier looks and this one."""
         out = {}
         for comp in comparisons:
-            earlier = [
-                look["comparisons"][comp.treatment]["e_value"]
-                for look in self.looks
-                if comp.treatment in look["comparisons"]
-            ]
+            earlier = [c["e_value"] for c in self._counted_looks(comp.treatment)]
             out[comp.treatment] = max([*earlier, float(comp.e_value or 0.0)])
         return out
 
@@ -255,9 +264,8 @@ class LookHistory:
         return out
 
     def _first_significant_direction(self, treatment: str) -> int | None:
-        for look in self.looks:
-            comp = look["comparisons"].get(treatment)
-            if comp is not None and comp["significant"]:
+        for comp in self._counted_looks(treatment):
+            if comp["significant"]:
                 return _sign(comp["absolute_lift"])
         return None
 

@@ -332,6 +332,40 @@ class TestStickyStopping:
         assert out["recommendation"]["action"] == "ship_B"
         assert "running max e-value" in out["recommendation"]["rationale"]
 
+    def test_a_forced_look_does_not_count_toward_later_running_maxima(self, tmp_path):
+        first = ok(
+            run_look(
+                tmp_path, {"control": (10000, 400), "B": (10000, 410)}, "--sequential-tau", TAU
+            )
+        )
+        # Wrong data (one period's export, with a spurious lift), recorded with --force.
+        forced = ok(
+            run_look(
+                tmp_path,
+                {"control": (5000, 100), "B": (5000, 400)},
+                "--sequential-tau",
+                TAU,
+                "--force",
+            )
+        )
+        assert forced["comparisons"][0]["significant"] is True  # this look decides on its own
+
+        out = ok(
+            run_look(
+                tmp_path, {"control": (20000, 800), "B": (20000, 830)}, "--sequential-tau", TAU
+            )
+        )
+
+        comp = out["comparisons"][0]
+        e_first = first["comparisons"][0]["e_value"]
+        assert out["analysis_settings"]["sequential_state"]["running_max_e_values"] == {
+            "B": max(e_first, comp["e_value"])
+        }
+        assert comp["significant"] is False
+        assert read_state(tmp_path)["looks"][2]["comparisons"]["B"]["running_max_e_value"] == max(
+            e_first, comp["e_value"]
+        )
+
     def test_without_state_the_same_look_is_not_significant(self, tmp_path):
         data = write_input(tmp_path / "plain.json", LOOK_2)
         plain = ok(
