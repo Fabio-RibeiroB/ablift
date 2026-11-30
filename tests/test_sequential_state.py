@@ -843,6 +843,25 @@ class TestFdrReportAgreesWithTheVerdict:
         assert "Keep running" not in text
         assert "crossed the significance boundary at look 2" in text
 
+    def test_with_several_treatments_the_running_interval_is_labelled_and_kept_out_of_the_summary(
+        self, tmp_path
+    ):
+        args = ("--sequential-tau", TAU, "--correction", "bh")
+        ok(run_look(tmp_path, {**LOOK_1, "C": (10000, 400)}, *args))
+        report = tmp_path / "look2.md"
+        out = ok(run_look(tmp_path, {**LOOK_2, "C": (20000, 800)}, *args, "--report", str(report)))
+        assert out["analysis_settings"]["sequential_state"]["stopping_rule"] == "current_look"
+        text = report.read_text(encoding="utf-8")
+        lift = next(line for line in text.splitlines() if line.startswith("- **Lift**"))
+        assert "across looks" not in lift
+        line = next(
+            ln
+            for ln in text.splitlines()
+            if ln.startswith("  - Always-valid interval across looks")
+        )
+        assert "Bonferroni level" in line
+        assert "not what the bh verdict is decided on" in line
+
 
 def read_demo_state(tmp_path: Path) -> dict:
     return json.loads((tmp_path / "checkout.state.json").read_text(encoding="utf-8"))

@@ -322,7 +322,14 @@ def _exec_lift_bullet(
             ci_part = f"confidence interval: {lo} to {hi}"
         else:
             ci_part = f"always-valid interval: {lo} to {hi}"
-            running = _running_interval(result, focal)
+            seq = result.analysis_settings.sequential_state
+            # Under current_look (bh, ebh with several treatments) the verdict is this look's,
+            # so the summary quotes this look's interval only.
+            running = (
+                _running_interval(result, focal)
+                if seq is not None and seq["stopping_rule"] == "running_max"
+                else None
+            )
             if running is not None:
                 run_lo = _fmt_exec_delta(running[0], metric)
                 run_hi = _fmt_exec_delta(running[1], metric)
@@ -723,11 +730,16 @@ def _sequential_comparison_lines(result: AnalysisResult, comp: ComparisonResult)
         if running is not None
         else "n/a (no interval yet, or the looks' intervals do not overlap)"
     )
+    label = "absolute lift"
+    if seq["stopping_rule"] == "current_look":
+        # The intervals are simultaneous Bonferroni intervals; bh and ebh decide on this look.
+        correction = result.analysis_settings.multiple_comparisons.get("correction", "bh")
+        label += f", Bonferroni level; not what the {correction} verdict is decided on"
     return [
         f"  - Running max e-value: {_fmt_float(seq['running_max_e_values'][comp.treatment], 4)} "
         f"(look {seq['running_max_look_numbers'][comp.treatment]})",
         f"  - Decided on e-value: {_fmt_float(seq['decision_e_values'][comp.treatment], 4)}",
-        f"  - Always-valid interval across looks (absolute lift): {interval}",
+        f"  - Always-valid interval across looks ({label}): {interval}",
     ]
 
 
