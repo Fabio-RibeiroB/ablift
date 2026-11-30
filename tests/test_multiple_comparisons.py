@@ -1,0 +1,549 @@
+"""Multiple-comparison corrections: none, bonferroni, holm, bh and ebh (issue #45).
+
+Holm and Benjamini-Hochberg are checked against statsmodels, e-BH against a hand computation
+of Wang & Ramdas (2022), and the error-rate guarantees by seeded simulation.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from click.testing import CliRunner
+from hypothesis import given
+from hypothesis import strategies as st
+from statsmodels.stats.multitest import multipletests
+
+from ablift.cli import cli
+from ablift.engine import analyze, parse_payload
+from ablift.models import AnalysisResult, ComparisonResult
+from ablift.stats import adjust_p_values, e_bh_adjusted_p_values
+
+ALPHA = 0.05
+P_VALUES = st.lists(
+    st.one_of(st.floats(0.0, 1.0), st.sampled_from([0.0, 0.01, 0.05, 1.0])),
+    min_size=1,
+    max_size=12,
+)
+
+
+# --- the adjustments themselves -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("ours", "theirs"), [("holm", "holm"), ("bh", "fdr_bh")])
+def test_matches_statsmodels_on_random_vectors(ours: str, theirs: str) -> None:
+    rng = np.random.default_rng(45)
+    for _ in range(50):
+        m = int(rng.integers(1, 15))
+        # Mix uniform p-values with tiny ones and exact ties, where step-down/up order matters.
+        p = rng.uniform(size=m) ** rng.choice([1.0, 4.0])
+        if m > 2:
+            p[1] = p[0]
+        expected = multipletests(p, alpha=ALPHA, method=theirs)[1]
+        np.testing.assert_allclose(adjust_p_values(list(p), ours), expected, rtol=1e-12)
+
+
+@given(P_VALUES)
+def test_matches_statsmodels_property(p: list[float]) -> None:
+    for ours, theirs in (("holm", "holm"), ("bh", "fdr_bh"), ("bonferroni", "bonferroni")):
+        expected = multipletests(p, method=theirs)[1]
+        np.testing.assert_allclose(adjust_p_values(p, ours), expected, rtol=1e-12, atol=1e-300)
+
+
+@given(P_VALUES)
+def test_none_leaves_p_values_alone(p: list[float]) -> None:
+    assert adjust_p_values(p, "none") == p
+
+
+@given(P_VALUES)
+def test_holm_is_never_less_powerful_than_bonferroni(p: list[float]) -> None:
+    holm = adjust_p_values(p, "holm")
+    bonferroni = adjust_p_values(p, "bonferroni")
+    assert all(h <= b for h, b in zip(holm, bonferroni, strict=True))
+    for alpha in (0.01, 0.05, 0.1):
+        assert {i for i, b in enumerate(bonferroni) if b <= alpha} <= {
+            i for i, h in enumerate(holm) if h <= alpha
+        }
+
+
+@given(P_VALUES)
+def test_bh_is_at_most_holm(p: list[float]) -> None:
+    bh = adjust_p_values(p, "bh")
+    holm = adjust_p_values(p, "holm")
+    assert all(b <= h * (1 + 1e-12) for b, h in zip(bh, holm, strict=True))
+
+
+@given(P_VALUES)
+def test_adjusted_p_values_are_monotone_and_bounded(p: list[float]) -> None:
+    for correction in ("bonferroni", "holm", "bh"):
+        adjusted = adjust_p_values(p, correction)
+        assert all(raw <= adj <= 1.0 for raw, adj in zip(p, adjusted, strict=True))
+        # A smaller raw p-value never gets a larger adjusted one.
+        order = sorted(range(len(p)), key=lambda i: p[i])
+        assert all(adjusted[a] <= adjusted[b] for a, b in itertools.pairwise(order))
+
+
+def test_unknown_correction_is_rejected() -> None:
+    with pytest.raises(ValueError, match="correction"):
+        adjust_p_values([0.01], "hommel")
+
+
+def test_e_bh_matches_hand_computation() -> None:
+    # Wang & Ramdas (2022): with e-values sorted e_(1) >= ... >= e_(m), reject the k* largest,
+    # k* = max{k : e_(k) >= m / (alpha k)}. Here m = 5, so the cut-offs are 100/k:
+    # k=1: 90 < 100, k=2: 60 >= 50, k=3: 40 >= 33.3, k=4: 3 < 25, k=5: 0.5 < 20 -> k* = 3.
+    # The step-up rejects the top e-value too, though it alone misses 100.
+    e_values = [3.0, 90.0, 0.5, 40.0, 60.0]
+    adjusted = e_bh_adjusted_p_values(e_values)
+    # Adjusted p for rank k is min over j >= k of m / (j e_(j)), capped at 1:
+    # ranks 1-3: min(5/90, 5/120, 5/120, ...) = 1/24; rank 4: 5/12; rank 5: 1.
+    expected = [5 / 12, 1 / 24, 1.0, 1 / 24, 1 / 24]
+    assert adjusted == pytest.approx(expected, rel=1e-12)
+    assert [a <= ALPHA for a in adjusted] == [False, True, False, True, True]
+
+
+@given(st.lists(st.floats(0.0, 1e6), min_size=1, max_size=12))
+def test_e_bh_rejects_exactly_the_paper_set(e_values: list[float]) -> None:
+    m = len(e_values)
+    ranked = sorted(e_values, reverse=True)
+    k_star = max((k for k in range(1, m + 1) if ranked[k - 1] * ALPHA * k >= m), default=0)
+    expected = {i for i, e in enumerate(e_values) if k_star and e >= ranked[k_star - 1]}
+    adjusted = e_bh_adjusted_p_values(e_values)
+    rejected = {i for i, a in enumerate(adjusted) if a <= ALPHA}
+    # Ties straddling the boundary aside (excluded by the tolerance), the sets agree.
+    boundary = [e for e in e_values if math.isclose(e * ALPHA * (k_star or 1), m, rel_tol=1e-9)]
+    if not boundary:
+        assert rejected == expected
+
+
+# --- the engine -----------------------------------------------------------------------------
+
+
+def run(payload: dict[str, Any]) -> AnalysisResult:
+    return analyze(parse_payload(payload))
+
+
+def conversion_payload(
+    method: str, conversions: list[int], correction: str | None = None, visitors: int = 100_000
+) -> dict[str, Any]:
+    """Control first; every arm has ``visitors`` users."""
+    payload: dict[str, Any] = {
+        "method": method,
+        "alpha": ALPHA,
+        "variants": [
+            {"name": f"arm{i}", "visitors": visitors, "conversions": x, "is_control": i == 0}
+            for i, x in enumerate(conversions)
+        ],
+    }
+    if correction is not None:
+        payload["correction"] = correction
+    return payload
+
+
+def raw_p_values(
+    comparisons: list[ComparisonResult] | list[ComparisonResult | None],
+) -> list[float]:
+    raw = []
+    for comp in comparisons:
+        assert comp is not None and comp.raw_p_value is not None
+        raw.append(comp.raw_p_value)
+    return raw
+
+
+def e_values_of(comparisons: list[ComparisonResult]) -> list[float]:
+    values = []
+    for comp in comparisons:
+        assert comp.e_value is not None
+        values.append(comp.e_value)
+    return values
+
+
+FIVE_ARMS = [5_000, 5_210, 4_750, 5_260, 5_020]
+
+
+@pytest.mark.parametrize("correction", ["none", "bonferroni", "holm", "bh"])
+def test_fixed_p_value_is_the_adjusted_raw_p_value(correction: str) -> None:
+    result = run(conversion_payload("fixed", FIVE_ARMS, correction))
+    expected = adjust_p_values(raw_p_values(result.comparisons), correction)
+    for comp, adj in zip(result.comparisons, expected, strict=True):
+        assert comp.p_value == pytest.approx(adj, rel=1e-12)
+        assert comp.significant == (comp.p_value <= ALPHA)
+    mc = result.analysis_settings.multiple_comparisons
+    assert mc["correction"] == correction
+    assert mc["n_comparisons"] == 4
+    assert (
+        mc["error_rate"]
+        == {"none": "none", "bonferroni": "fwer", "holm": "fwer", "bh": "fdr"}[correction]
+    )
+    assert mc["alpha_per_comparison"] == (ALPHA if correction == "none" else ALPHA / 4)
+
+
+def test_fixed_default_is_still_bonferroni() -> None:
+    result = run(conversion_payload("fixed", FIVE_ARMS))
+    assert result.analysis_settings.multiple_comparisons["correction"] == "bonferroni"
+    explicit = run(conversion_payload("fixed", FIVE_ARMS, "bonferroni"))
+    assert result.comparisons == explicit.comparisons
+
+
+def test_none_uses_unadjusted_intervals() -> None:
+    none = run(conversion_payload("fixed", FIVE_ARMS, "none")).comparisons[0]
+    bonferroni = run(conversion_payload("fixed", FIVE_ARMS, "bonferroni")).comparisons[0]
+    assert none.p_value == none.raw_p_value
+    assert none.ci_low is not None and bonferroni.ci_low is not None
+    assert none.ci_high is not None and bonferroni.ci_high is not None
+    assert bonferroni.ci_low < none.ci_low < none.ci_high < bonferroni.ci_high
+
+
+@pytest.mark.parametrize("correction", ["none", "bonferroni", "holm", "bh", "ebh"])
+def test_sequential_significance_follows_adjusted_p_and_e_threshold(correction: str) -> None:
+    result = run(conversion_payload("sequential", [5_000, 5_400, 4_700, 5_330, 5_020], correction))
+    raw = []
+    for comp in result.comparisons:
+        assert comp.e_value is not None and comp.e_threshold is not None
+        assert comp.p_value is not None and comp.raw_p_value is not None
+        assert comp.raw_p_value == pytest.approx(min(1.0, 1.0 / comp.e_value), rel=1e-12)
+        assert comp.significant == (comp.p_value <= ALPHA)
+        assert comp.significant == (comp.e_value >= comp.e_threshold)
+        raw.append(comp.raw_p_value)
+    expected = adjust_p_values(raw, "bh" if correction == "ebh" else correction)
+    assert [c.p_value for c in result.comparisons] == pytest.approx(expected, rel=1e-12)
+    assert result.analysis_settings.multiple_comparisons["correction"] == correction
+
+
+def test_sequential_bonferroni_matches_previous_definition() -> None:
+    result = run(conversion_payload("sequential", [5_000, 5_400, 4_700, 5_330, 5_020]))
+    for comp in result.comparisons:
+        assert comp.e_value is not None
+        assert comp.e_threshold == pytest.approx(4 / ALPHA)
+        assert comp.p_value == pytest.approx(min(1.0, 4 / comp.e_value), rel=1e-12)
+
+
+def test_sequential_ebh_equals_bh_on_always_valid_p_values() -> None:
+    arms = [5_000, 5_400, 4_700, 5_330, 5_020]
+    ebh = run(conversion_payload("sequential", arms, "ebh"))
+    bh = run(conversion_payload("sequential", arms, "bh"))
+    assert ebh.comparisons == bh.comparisons
+    assert ebh.analysis_settings.multiple_comparisons["error_rate"] == "fdr"
+
+
+def test_sequential_ebh_rejects_the_hand_computed_set() -> None:
+    result = run(conversion_payload("sequential", [5_000, 5_400, 4_700, 5_330, 5_020], "ebh"))
+    e_values = e_values_of(result.comparisons)
+    m = len(e_values)
+    ranked = sorted(e_values, reverse=True)
+    k_star = max((k for k in range(1, m + 1) if ranked[k - 1] * ALPHA * k >= m), default=0)
+    assert [c.significant for c in result.comparisons] == [
+        bool(k_star) and e >= ranked[k_star - 1] for e in e_values
+    ]
+    assert 0 < k_star < m  # the example exercises a partial rejection
+
+
+def test_holm_ships_where_bonferroni_cannot() -> None:
+    # Raw p: arm1 (worse) ~0.0094, arm2 (better) ~0.042. Bonferroni: 0.019 and 0.084; Holm
+    # lets arm2 through at 0.042 once arm1 is rejected.
+    arms = [5_000, 4_750, 5_200]
+    bonferroni = run(conversion_payload("fixed", arms, "bonferroni") | {"decision_policy": {}})
+    holm = run(conversion_payload("fixed", arms, "holm") | {"decision_policy": {}})
+    assert [c.significant for c in bonferroni.comparisons] == [True, False]
+    assert [c.significant for c in holm.comparisons] == [True, True]
+    assert bonferroni.recommendation is not None and holm.recommendation is not None
+    assert bonferroni.recommendation.action == "do_not_ship"
+    assert holm.recommendation.action == "ship_arm2"
+    assert "other_variant_significantly_worse" in holm.recommendation.risk_flags
+    p = holm.comparisons[1].p_value
+    assert p is not None
+    assert holm.recommendation.decision_confidence == pytest.approx(1.0 - p)
+
+
+def test_bh_ships_where_holm_cannot() -> None:
+    arms = [5_000, 5_200, 5_200]  # both raw p ~0.042
+    holm = run(conversion_payload("fixed", arms, "holm") | {"decision_policy": {}})
+    bh = run(conversion_payload("fixed", arms, "bh") | {"decision_policy": {}})
+    assert not any(c.significant for c in holm.comparisons)
+    assert all(c.significant for c in bh.comparisons)
+    assert holm.recommendation is not None and bh.recommendation is not None
+    assert holm.recommendation.action == "do_not_ship"
+    assert bh.recommendation.action.startswith("ship_")
+
+
+def test_guardrails_and_secondary_metrics_use_the_same_correction() -> None:
+    sub_variants = [
+        {"name": f"arm{i}", "conversions": x} for i, x in enumerate([5_000, 4_750, 5_200])
+    ]
+    payload = conversion_payload("fixed", [5_000, 5_010, 4_990], "holm")
+    payload["secondary_metrics"] = [
+        {"name": "clicks", "metric": "conversion_rate", "variants": sub_variants}
+    ]
+    payload["guardrails"] = [
+        {
+            "name": "errors",
+            "metric": "conversion_rate",
+            "direction": "decrease",
+            "max_relative_change": 0.0,
+            "variants": sub_variants,
+        }
+    ]
+    result = run(payload)
+    secondary = result.secondary_metrics[0].comparisons
+    guardrail = [g.comparison for g in result.guardrails]
+    for comps in (secondary, guardrail):
+        expected = adjust_p_values(raw_p_values(comps), "holm")
+        assert [c.p_value for c in comps if c is not None] == pytest.approx(expected, rel=1e-12)
+    # "decrease" guards against a rise. arm2's 4% rise (raw p ~0.042) is a significant
+    # regression under Holm (0.042), not under Bonferroni (0.084).
+    assert [g.passed for g in result.guardrails] == [True, False]
+    payload["correction"] = "bonferroni"
+    assert [g.passed for g in run(payload).guardrails] == [True, True]
+
+
+def test_bayesian_rejects_a_correction() -> None:
+    payload = conversion_payload("bayesian", FIVE_ARMS, "holm") | {"samples": 2_000}
+    with pytest.raises(ValueError, match="correction only applies"):
+        run(payload)
+    explicit_none = run(conversion_payload("bayesian", FIVE_ARMS, "none") | {"samples": 2_000})
+    assert explicit_none.analysis_settings.multiple_comparisons == {
+        "correction": "none",
+        "n_comparisons": 4,
+    }
+
+
+def test_fixed_rejects_ebh() -> None:
+    with pytest.raises(ValueError, match="'ebh' needs e-values"):
+        run(conversion_payload("fixed", FIVE_ARMS, "ebh"))
+
+
+def test_unknown_correction_in_input_is_rejected() -> None:
+    with pytest.raises(ValueError, match="correction must be one of"):
+        run(conversion_payload("fixed", FIVE_ARMS, "hochberg"))
+
+
+@st.composite
+def corrected_experiment(draw: st.DrawFn) -> dict[str, Any]:
+    """A 2-8 arm conversion test with effects near the decision boundaries, and a correction."""
+    method = draw(st.sampled_from(["fixed", "sequential"]))
+    corrections = ["none", "bonferroni", "holm", "bh"] + (["ebh"] if method == "sequential" else [])
+    n = draw(st.integers(min_value=200, max_value=200_000))
+    base = draw(st.floats(min_value=0.01, max_value=0.5))
+    se = math.sqrt(2 * base * (1 - base) / n)
+    rates = [base] + [
+        min(max(base + draw(st.floats(-6.0, 6.0)) * se, 0.0), 1.0)
+        for _ in range(draw(st.integers(1, 7)))
+    ]
+    return conversion_payload(
+        method, [round(n * r) for r in rates], draw(st.sampled_from(corrections)), visitors=n
+    )
+
+
+@given(corrected_experiment())
+def test_significance_follows_the_adjusted_p_value(payload: dict[str, Any]) -> None:
+    result = run(payload)
+    correction = payload["correction"]
+    raw = raw_p_values(result.comparisons)
+    expected = adjust_p_values(raw, "bh" if correction == "ebh" else correction)
+    for comp, adj in zip(result.comparisons, expected, strict=True):
+        assert comp.p_value == pytest.approx(adj, rel=1e-9, abs=1e-300)
+        assert comp.significant == (comp.p_value <= ALPHA)
+        if payload["method"] == "sequential":
+            assert comp.e_value is not None and comp.e_threshold is not None
+            assert comp.significant == (comp.e_value >= comp.e_threshold)
+    bonferroni = run(payload | {"correction": "bonferroni"})
+    holm = run(payload | {"correction": "holm"})
+    bh = run(payload | {"correction": "bh"})
+    for b, h, f in zip(bonferroni.comparisons, holm.comparisons, bh.comparisons, strict=True):
+        assert not b.significant or h.significant  # Holm never loses a Bonferroni rejection
+        assert not h.significant or f.significant  # nor BH a Holm one
+
+
+# --- error-rate guarantees by simulation ----------------------------------------------------
+
+
+def _simulate(
+    method: str,
+    correction: str,
+    true_lifts: list[float],
+    *,
+    reps: int,
+    seed: int,
+    visitors: int = 20_000,
+    base: float = 0.1,
+) -> tuple[float, float]:
+    """Monte Carlo (FWER, FDR) of ``correction`` over ``reps`` seeded experiments."""
+    rng = np.random.default_rng(seed)
+    null = [lift == 0.0 for lift in true_lifts]
+    any_false, fdp = 0, 0.0
+    for _ in range(reps):
+        rates = [base, *(base * (1.0 + lift) for lift in true_lifts)]
+        conversions = [int(x) for x in rng.binomial(visitors, rates)]
+        payload = conversion_payload(method, conversions, correction, visitors=visitors)
+        rejected = [bool(c.significant) for c in run(payload).comparisons]
+        false = sum(r and n for r, n in zip(rejected, null, strict=True))
+        any_false += false > 0
+        fdp += false / max(sum(rejected), 1)
+    return any_false / reps, fdp / reps
+
+
+def _upper(rate: float, reps: int) -> float:
+    """Alpha plus three binomial standard errors: the seeded estimate's allowed slack."""
+    return rate + 3.0 * math.sqrt(rate * (1.0 - rate) / reps)
+
+
+GLOBAL_NULL = [0.0] * 9  # 10 arms: a control and nine identical treatments
+MIXED = [0.0] * 6 + [0.08, 0.1, -0.08, 0.12]  # 11 arms: six null, four real effects
+
+
+@pytest.mark.parametrize("correction", ["bonferroni", "holm", "bh"])
+def test_fixed_error_rates_under_the_global_null(correction: str) -> None:
+    reps = 800
+    fwer, fdr = _simulate("fixed", correction, GLOBAL_NULL, reps=reps, seed=1)
+    # Under the global null every rejection is false, so FDR == FWER.
+    assert fdr == fwer
+    assert fwer <= _upper(ALPHA, reps)
+
+
+def test_uncorrected_tests_inflate_the_global_null_fwer() -> None:
+    fwer, _ = _simulate("fixed", "none", GLOBAL_NULL, reps=400, seed=1)
+    assert fwer > 0.2  # about 1 - 0.95**9 = 0.37 minus the shared-control correlation
+
+
+@pytest.mark.parametrize(("correction", "rate"), [("holm", "fwer"), ("bh", "fdr")])
+def test_fixed_error_rates_with_real_effects(correction: str, rate: str) -> None:
+    reps = 600
+    fwer, fdr = _simulate("fixed", correction, MIXED, reps=reps, seed=2)
+    assert {"fwer": fwer, "fdr": fdr}[rate] <= _upper(ALPHA, reps)
+
+
+def test_bh_finds_more_real_effects_than_holm() -> None:
+    def discoveries(correction: str) -> int:
+        rng = np.random.default_rng(3)
+        total = 0
+        for _ in range(200):
+            rates = [0.1, *(0.1 * (1.0 + lift) for lift in MIXED)]
+            conversions = [int(x) for x in rng.binomial(20_000, rates)]
+            result = run(conversion_payload("fixed", conversions, correction, visitors=20_000))
+            total += sum(bool(c.significant) for c in result.comparisons)
+        return total
+
+    assert discoveries("bonferroni") <= discoveries("holm") < discoveries("bh")
+
+
+@pytest.mark.parametrize("correction", ["holm", "bh", "ebh"])
+def test_sequential_error_rates_with_real_effects(correction: str) -> None:
+    reps = 300
+    fwer, fdr = _simulate("sequential", correction, MIXED, reps=reps, seed=4)
+    assert (fwer if correction == "holm" else fdr) <= _upper(ALPHA, reps)
+
+
+# --- CLI ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def five_arm_json(tmp_path: Path) -> Path:
+    path = tmp_path / "five_arms.json"
+    path.write_text(json.dumps(conversion_payload("fixed", FIVE_ARMS)), encoding="utf-8")
+    return path
+
+
+def invoke(*args: str) -> Any:
+    return CliRunner().invoke(cli, ["analyze", "--no-config", *args])
+
+
+@pytest.mark.parametrize("correction", ["none", "bonferroni", "holm", "bh"])
+def test_cli_fixed_correction(five_arm_json: Path, correction: str) -> None:
+    result = invoke(str(five_arm_json), "--correction", correction)
+    assert result.exit_code == 0, result.output
+    out = json.loads(result.output)
+    mc = out["analysis_settings"]["multiple_comparisons"]
+    assert mc["correction"] == correction and mc["n_comparisons"] == 4
+    raw = [c["raw_p_value"] for c in out["comparisons"]]
+    assert [c["p_value"] for c in out["comparisons"]] == pytest.approx(
+        adjust_p_values(raw, correction), rel=1e-12
+    )
+
+
+@pytest.mark.parametrize("correction", ["none", "bonferroni", "holm", "bh", "ebh"])
+def test_cli_sequential_correction(five_arm_json: Path, correction: str) -> None:
+    result = invoke(str(five_arm_json), "--method", "sequential", "--correction", correction)
+    assert result.exit_code == 0, result.output
+    out = json.loads(result.output)
+    assert out["analysis_settings"]["multiple_comparisons"]["correction"] == correction
+    for comp in out["comparisons"]:
+        assert comp["significant"] == (comp["p_value"] <= ALPHA)
+
+
+def test_cli_flag_overrides_the_input_field(tmp_path: Path) -> None:
+    path = tmp_path / "in.json"
+    path.write_text(json.dumps(conversion_payload("fixed", FIVE_ARMS, "bh")), encoding="utf-8")
+    result = invoke(str(path), "--correction", "holm")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["analysis_settings"]["multiple_comparisons"]["correction"] == (
+        "holm"
+    )
+
+
+def test_cli_correction_on_csv_input() -> None:
+    csv = Path(__file__).resolve().parents[1] / "examples" / "conversion_multivariant.csv"
+    result = invoke(str(csv), "--method", "fixed", "--correction", "bh")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["analysis_settings"]["multiple_comparisons"]["correction"] == (
+        "bh"
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--correction", "holm"], "--correction only applies to --method sequential or fixed"),
+        (["--method", "fixed", "--correction", "ebh"], "--correction ebh needs mSPRT e-values"),
+        (["--method", "fixed", "--correction", "hommel"], "Invalid value for '--correction'"),
+    ],
+)
+def test_cli_usage_errors_exit_two(five_arm_json: Path, args: list[str], message: str) -> None:
+    path = five_arm_json
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["method"] = "bayesian"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    result = invoke(str(path), *args)
+    assert result.exit_code == 2, result.output
+    assert message in result.output
+    assert "Traceback" not in result.output
+
+
+def test_cli_ebh_in_a_fixed_input_file_exits_one(tmp_path: Path) -> None:
+    path = tmp_path / "in.json"
+    path.write_text(json.dumps(conversion_payload("fixed", FIVE_ARMS, "ebh")), encoding="utf-8")
+    result = invoke(str(path))
+    assert result.exit_code == 1, result.output
+    assert "'ebh' needs e-values" in result.output
+
+
+def test_cli_method_override_drops_the_files_ebh(tmp_path: Path) -> None:
+    path = tmp_path / "in.json"
+    payload = conversion_payload("sequential", FIVE_ARMS, "ebh")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    fixed = invoke(str(path), "--method", "fixed")
+    assert fixed.exit_code == 0, fixed.output
+    mc = json.loads(fixed.output)["analysis_settings"]["multiple_comparisons"]
+    assert mc["correction"] == "bonferroni"
+    bayesian = invoke(str(path), "--method", "bayesian", "--samples", "2000")
+    assert bayesian.exit_code == 0, bayesian.output
+
+
+def test_project_config_correction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[tool.ablift]\ncorrection = "holm"\n')
+    (tmp_path / "in.json").write_text(json.dumps(conversion_payload("fixed", FIVE_ARMS)))
+    runner = CliRunner()
+    fixed = runner.invoke(cli, ["analyze", "in.json"])
+    assert fixed.exit_code == 0, fixed.output
+    mc = json.loads(fixed.output)["analysis_settings"]["multiple_comparisons"]
+    assert mc["correction"] == "holm"
+    # A project default is not an explicit request, so a Bayesian run ignores it.
+    bayesian = runner.invoke(
+        cli, ["analyze", "in.json", "--method", "bayesian", "--samples", "2000"]
+    )
+    assert bayesian.exit_code == 0, bayesian.output

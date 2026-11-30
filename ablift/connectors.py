@@ -554,7 +554,7 @@ def _build_payload_from_row_level(
                 method = defaults.get("method") or "bayesian"
                 raw_alpha = defaults.get("alpha")
                 alpha = 0.05 if raw_alpha is None else float(raw_alpha)
-                if method in {"fixed", "sequential"}:
+                if method in {"fixed", "sequential"} and defaults.get("correction") != "none":
                     alpha_boot = alpha / max(len(treatment_names), 1)
                 else:
                     alpha_boot = 0.05
@@ -772,6 +772,7 @@ def _build_final_payload(
         "method": defaults.get("method", "bayesian"),
         "primary_metric": primary_metric,
         "alpha": defaults.get("alpha", 0.05),
+        "correction": defaults.get("correction"),
         "sequential_tau": defaults.get("sequential_tau"),
         "decision_thresholds": defaults.get("decision_thresholds"),
         "decision_policy": defaults.get("decision_policy"),

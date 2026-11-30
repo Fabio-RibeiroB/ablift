@@ -73,11 +73,12 @@ Sequential defaults:
 - You may look at results as often as you like: the false-positive rate stays at `alpha`.
 
 Fixed-horizon defaults (`--method fixed`):
-- `alpha` defaults to `0.05` (Bonferroni-adjusted across `n_variants - 1` comparisons, matching `ablift duration --method fixed`).
+- `alpha` defaults to `0.05` (Bonferroni-adjusted across `n_variants - 1` comparisons, matching `ablift duration --method fixed`; pick another [correction](methods.md#multiple-comparisons) with `--correction`).
 - **Single-look assumption:** fixed-horizon p-values and confidence intervals are only valid when evaluated **once** at the planned end of the test. Do not peek repeatedly with `--method fixed`; use `--method sequential` for ongoing monitoring.
 
 Method-scoped CLI flag validation:
 - `--sequential-tau` is rejected with exit code 2 unless `--method sequential` is active.
+- `--correction` is rejected with exit code 2 under `--method bayesian`, and `--correction ebh` unless `--method sequential` is active.
 - `--samples`, `--prob-threshold`, and `--max-expected-loss` (and `--random-seed` unless `--bootstrap-samples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active.
 
 Internal field meanings:
@@ -93,6 +94,7 @@ Top-level fields:
 - `method` (`"bayesian"`, `"sequential"`, or `"fixed"`)
 - `primary_metric` (`"conversion_rate"`, `"arpu"`, or `"ratio"`)
 - `alpha` (float, default `0.05`)
+- `correction` (optional: `"bonferroni"` (default), `"holm"`, `"bh"`, `"ebh"` or `"none"`; sequential and fixed only, and `"ebh"` sequential only; see [Multiple comparisons](methods.md#multiple-comparisons))
 - `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the control baseline)
 - `variants` (list): exactly one row must include `"is_control": true`
 - `expected_split` (optional): expected traffic allocation weights for the SRM check, either as a list of positive numbers matching `variants` order (e.g. `[0.9, 0.1]` or `[90, 10]`) or an object mapping each variant name to a positive number (e.g. `{"control": 0.8, "v1": 0.2}`). Weights are normalized to sum to `1.0`. Defaults to an equal `1/k` split when omitted. Cannot be combined with per-variant `expected_share`.
@@ -316,7 +318,7 @@ Precedence is:
 - `pyproject.toml` `[tool.ablift]`
 - built-in defaults
 
-Method-scoped config values (`samples`, `random_seed`, `sequential_tau`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
+Method-scoped config values (`samples`, `random_seed`, `sequential_tau`, `correction`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
 
 Every `analyze` output records the file that was applied in `analysis_settings.config_source` (its absolute path, or `null` when no `[tool.ablift]` table was found). Pass `--no-config` to ignore `pyproject.toml` entirely, for example when running from a directory whose project config is not meant for this analysis:
 

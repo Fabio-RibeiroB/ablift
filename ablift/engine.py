@@ -25,11 +25,15 @@ from .models import (
     VariantInput,
 )
 from .stats import (
+    CORRECTION_ERROR_RATES,
+    CORRECTIONS,
     CupedArm,
     CupedSums,
+    adjust_p_values,
     aggregated_arpu_tail_diagnostics,
     compute_cuped_adjustment,
     delta_ratio_z_test,
+    e_bh_adjusted_p_values,
     ratio_mean_and_var,
     validate_ratio_aggregates,
 )
@@ -179,6 +183,7 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "method",
         "primary_metric",
         "alpha",
+        "correction",
         "sequential_tau",
         "variants",
         "expected_split",
@@ -322,6 +327,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         primary_metric=payload.get("primary_metric", "conversion_rate"),
         alpha=payload.get("alpha", 0.05),
         sequential_tau=payload.get("sequential_tau"),
+        correction=payload.get("correction"),
         guardrails=guardrails,
         secondary_metrics=secondary_metrics,
         decision_policy=decision_policy,
@@ -475,6 +481,7 @@ def validate_input(inp: AnalysisInput) -> None:
         raise ValueError("method must be 'bayesian', 'sequential', or 'fixed'.")
     if inp.method != "sequential" and inp.sequential_tau is not None:
         raise ValueError("sequential_tau only applies when method is 'sequential'.")
+    _validate_correction(inp.method, inp.correction)
     if inp.primary_metric not in SUPPORTED_METRICS:
         raise ValueError("primary_metric must be 'conversion_rate', 'arpu', or 'ratio'.")
 
@@ -506,6 +513,30 @@ def validate_input(inp: AnalysisInput) -> None:
         _resolve_submetric_variants(
             inp.variants, sec.variants, sec.metric, f"Secondary metric {sec.name!r}"
         )
+
+
+def _validate_correction(method: str, correction: str | None) -> None:
+    if correction is None:
+        return
+    if correction not in CORRECTIONS:
+        raise ValueError(f"correction must be one of: {', '.join(CORRECTIONS)}.")
+    if method == "bayesian" and correction != "none":
+        raise ValueError(
+            "correction only applies when method is 'sequential' or 'fixed'; Bayesian mode "
+            "reports joint multi-arm probabilities (probability_best) instead. Remove it."
+        )
+    if correction == "ebh" and method != "sequential":
+        raise ValueError(
+            "correction 'ebh' needs e-values, which only method 'sequential' produces; use "
+            "'bh' for false discovery rate control with method 'fixed'."
+        )
+
+
+def effective_correction(inp: AnalysisInput) -> str:
+    """The correction that runs: the input's, else bonferroni (none for bayesian)."""
+    if inp.correction is not None:
+        return inp.correction
+    return "none" if inp.method == "bayesian" else "bonferroni"
 
 
 def analyze(inp: AnalysisInput) -> AnalysisResult:
@@ -759,6 +790,7 @@ def _submetric_analysis_input(
         alpha=inp.alpha,
         # Sub-metrics use their own scale; do not leak primary metric's sequential_tau.
         sequential_tau=None,
+        correction=inp.correction,
         decision_policy=inp.decision_policy,
         random_seed=inp.random_seed,
         samples=inp.samples,
@@ -1055,11 +1087,13 @@ def build_analysis_settings(
     }
 
     n_comparisons = sum(1 for v in inp.variants if not v.is_control)
+    correction = effective_correction(inp)
     multiple_comparisons: dict[str, Any] = (
         {
-            "correction": "bonferroni",
+            "correction": correction,
+            "error_rate": CORRECTION_ERROR_RATES[correction],
             "n_comparisons": n_comparisons,
-            "alpha_per_comparison": per_comparison_alpha(inp.alpha, n_comparisons),
+            "alpha_per_comparison": interval_alpha(inp.alpha, n_comparisons, correction),
         }
         if inp.method in {"sequential", "fixed"}
         else {"correction": "none", "n_comparisons": n_comparisons}
@@ -1120,13 +1154,23 @@ def per_comparison_alpha(alpha: float, n_comparisons: int) -> float:
     return alpha / max(n_comparisons, 1)
 
 
+def interval_alpha(alpha: float, n_comparisons: int, correction: str) -> float:
+    """Per-comparison alpha of the confidence intervals.
+
+    Holm and the FDR procedures have no matching per-comparison interval, so they keep the
+    simultaneous Bonferroni intervals: still valid, though a comparison those procedures call
+    significant can have an interval that touches zero. ``none`` gives unadjusted intervals.
+    """
+    return alpha if correction == "none" else per_comparison_alpha(alpha, n_comparisons)
+
+
 def _frequentist_comparisons(
     inp: AnalysisInput,
     control: VariantInput,
     treatments: list[VariantInput],
     cuped_arms: dict[str, CupedArm] | None = None,
 ) -> list[ComparisonResult]:
-    """Bonferroni-adjusted comparisons of each treatment with the control.
+    """Multiplicity-adjusted comparisons of each treatment with the control.
 
     ``sequential`` runs the always-valid mSPRT (Johari et al. 2017). ``fixed`` runs a
     two-proportion z-test (Fisher's exact test for sparse tables) with Newcombe intervals
@@ -1134,8 +1178,8 @@ def _frequentist_comparisons(
     every CUPED-adjusted metric.
     """
     metric = inp.primary_metric
-    n_comparisons = len(treatments)
-    alpha_adj = per_comparison_alpha(inp.alpha, n_comparisons)
+    correction = effective_correction(inp)
+    alpha_adj = interval_alpha(inp.alpha, len(treatments), correction)
     z_crit = NormalDist().inv_cdf(1.0 - alpha_adj / 2.0)
 
     def moments(v: VariantInput) -> tuple[float, float, int]:
@@ -1179,8 +1223,6 @@ def _frequentist_comparisons(
             tau = inp.sequential_tau if inp.sequential_tau is not None else _default_tau(c_mean)
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)
-            # Bonferroni-adjusted always-valid p-value: p <= alpha exactly when significant.
-            p_value = min(1.0, (inp.alpha / alpha_adj) / e_val) if e_val > 0 else 1.0
             # An infinite margin means the variance could not be estimated; report no interval
             # rather than +/-inf, which is not valid JSON.
             finite = math.isfinite(margin)
@@ -1191,10 +1233,9 @@ def _frequentist_comparisons(
                     metric,
                     c_mean,
                     t_mean,
-                    p_value=float(p_value),
+                    # Always-valid p-value; _apply_correction adjusts it and sets the verdict.
+                    raw_p_value=min(1.0, 1.0 / e_val) if e_val > 0 else 1.0,
                     e_value=float(e_val),
-                    e_threshold=float(1.0 / alpha_adj),
-                    significant=bool(e_val >= 1.0 / alpha_adj),
                     ci_low=float(diff - margin) if finite else None,
                     ci_high=float(diff + margin) if finite else None,
                 )
@@ -1226,7 +1267,6 @@ def _frequentist_comparisons(
             else:
                 t_crit = student_t_ppf(1.0 - alpha_adj / 2.0, df)
                 ci = (diff - t_crit * se, diff + t_crit * se)
-        adj_p = min(1.0, raw_p * n_comparisons)
         out.append(
             _comparison(
                 control,
@@ -1234,16 +1274,47 @@ def _frequentist_comparisons(
                 metric,
                 c_mean,
                 t_mean,
-                p_value=float(adj_p),
                 raw_p_value=float(raw_p),
                 test_statistic=float(stat) if stat is not None else None,
                 degrees_of_freedom=float(df) if df is not None else None,
-                significant=bool(adj_p <= inp.alpha),
                 ci_low=float(ci[0]) if ci is not None else None,
                 ci_high=float(ci[1]) if ci is not None else None,
             )
         )
+    _apply_correction(out, correction, inp.alpha, sequential=inp.method == "sequential")
     return out
+
+
+def _apply_correction(
+    comparisons: list[ComparisonResult], correction: str, alpha: float, *, sequential: bool
+) -> None:
+    """Set each comparison's adjusted ``p_value`` and ``significant`` (``p_value <= alpha``).
+
+    For sequential results, the raw p-value is the always-valid ``min(1, 1/e)``, so ``bh`` and
+    ``ebh`` coincide. ``e_threshold`` is the e-value cut-off the procedure applied, so
+    ``significant`` is also ``e_value >= e_threshold``: with ``m`` comparisons and ``r``
+    rejections it is ``1/alpha`` (none), ``m/alpha`` (bonferroni), ``max(m - r, 1)/alpha``
+    (holm) or ``m/(alpha max(r, 1))`` (bh, ebh).
+    """
+    if correction == "ebh":
+        adjusted = e_bh_adjusted_p_values([c.e_value or 0.0 for c in comparisons])
+    else:
+        raw = [c.raw_p_value if c.raw_p_value is not None else 1.0 for c in comparisons]
+        adjusted = adjust_p_values(raw, correction)
+    m = len(comparisons)
+    rejected = sum(p <= alpha for p in adjusted)
+    e_cut = {
+        "none": 1.0,
+        "bonferroni": m,
+        "holm": max(m - rejected, 1),
+        "bh": m / max(rejected, 1),
+        "ebh": m / max(rejected, 1),
+    }[correction] / alpha
+    for comp, p in zip(comparisons, adjusted, strict=True):
+        comp.p_value = float(p)
+        comp.significant = bool(p <= alpha)
+        if sequential:
+            comp.e_threshold = float(e_cut)
 
 
 def adjusted_difference_se(x1: int, n1: int, x2: int, n2: int) -> float:

@@ -62,6 +62,8 @@ class AnalysisInput:
     primary_metric: str = "conversion_rate"
     alpha: float = 0.05
     sequential_tau: float | None = None
+    # None means the method's default: bonferroni for sequential/fixed, none for bayesian.
+    correction: str | None = None
     guardrails: list[GuardrailInput] = field(default_factory=list)
     secondary_metrics: list[SecondaryMetricInput] = field(default_factory=list)
     decision_policy: DecisionPolicy = field(default_factory=DecisionPolicy)

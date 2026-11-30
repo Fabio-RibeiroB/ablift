@@ -60,7 +60,7 @@ Add `--report report.md` to any `analyze` run for a human-readable Markdown summ
 
 Also included:
 
-- **A/B/n tests** with Bonferroni correction, or joint `probability_best` in Bayesian mode
+- **A/B/n tests** with Bonferroni, Holm, Benjamini-Hochberg or e-BH correction (`--correction`), or joint `probability_best` in Bayesian mode
 - **CUPED variance reduction** using a pre-experiment covariate, often cutting required traffic substantially
 - **Guardrail and secondary metrics** evaluated per variant
 - **SRM checks** with custom traffic splits (`--expected-split 90,10`), inside every analysis or standalone from visitor counts (`ablift srm --visitors 50000,48500`)

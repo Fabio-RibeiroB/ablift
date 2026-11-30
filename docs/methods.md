@@ -4,11 +4,37 @@ What `ablift` computes under each `--method`, and how it handles multiple varian
 
 - **Conversion rate (Bayesian):** Beta-Binomial posterior with a `Beta(1, 1)` prior. Pairwise (`probability_beats_control`, `expected_loss`) and joint multi-arm (`probability_best`, `multi_arm_expected_loss`) metrics come from the same joint posterior draw matrix across all arms; `ci_low`/`ci_high` are 95% credible intervals.
 - **ARPU (Bayesian):** Normal-Inverse-Gamma posterior for the mean revenue per visitor, built from `visitors`, `revenue_sum` and `revenue_sum_squares`, with the same pairwise and joint multi-arm summaries.
-- **Sequential (mSPRT):** mixture sequential probability ratio test (Johari et al. 2017) on the difference in means, giving an e-value and a Bonferroni-adjusted always-valid p-value `min(1, n_comparisons/e_value)` (so `p_value <= alpha` exactly when `significant`), plus an always-valid confidence interval. A comparison is significant when `e_value >= e_threshold`. The mixing parameter is `sequential_tau`.
+- **Sequential (mSPRT):** mixture sequential probability ratio test (Johari et al. 2017) on the difference in means, giving an e-value, an always-valid p-value `raw_p_value = min(1, 1/e_value)` and an always-valid confidence interval. `p_value` is `raw_p_value` adjusted by the `correction` (see [Multiple comparisons](#multiple-comparisons)), and a comparison is significant when `p_value <= alpha`, equivalently when `e_value >= e_threshold`. The mixing parameter is `sequential_tau`.
 - **Fixed-horizon frequentist (`--method fixed`):** two-proportion z-test (Fisher's exact test when any expected cell count is below 5, flagged `sparse_conversions`) with Newcombe hybrid score confidence intervals for `conversion_rate`, and Welch's two-sample t-test (Welch-Satterthwaite degrees of freedom) with t-based confidence intervals for `arpu`. Only valid when evaluated **once** at the planned experiment end; do not peek repeatedly.
 - **Zero-variance ARPU arms:** when both arms have zero variance (every user in an arm spent the same amount, to within a few ulps of floating-point rounding in the sum of squares), the difference in means is known exactly. Fixed-horizon then reports `p_value` `0` and an interval collapsed to the difference (`test_statistic` is `null`), or `p_value` `1` when the means are equal. Sequential gives an e-value that is decisive for any real difference and no evidence for equal means. A mean difference within floating-point rounding counts as zero, so `1000 x 0.70` vs `999 x 0.70` is "equal", not a one-ulp effect. Real variance, however small, is kept: a million users paying 9.99 with a hundred paying 10.00 is tested normally.
-- **Multiple variants:** in both sequential and fixed-horizon modes, alpha is Bonferroni-corrected: `alpha_per_comparison = alpha / number_of_treatments` (with `e_threshold = 1 / alpha_per_comparison` for sequential, and `p_value = min(1, raw_p_value * number_of_treatments)` plus simultaneous Bonferroni-adjusted CIs for fixed-horizon). Bayesian mode applies no alpha correction and reports joint multi-arm probabilities (`probability_best`, summing to `1.0` across control and all treatments) and `multi_arm_expected_loss = E[max_j(theta_j) - theta_i]`. Both are reported in `analysis_settings.multiple_comparisons`.
+- **Multiple variants:** sequential and fixed-horizon modes adjust each treatment-vs-control p-value for the number of treatments with the chosen `correction` (Bonferroni by default; see [Multiple comparisons](#multiple-comparisons)). Bayesian mode applies no alpha correction and reports joint multi-arm probabilities (`probability_best`, summing to `1.0` across control and all treatments) and `multi_arm_expected_loss = E[max_j(theta_j) - theta_i]`. Both are reported in `analysis_settings.multiple_comparisons`.
 - **SRM:** chi-square goodness-of-fit of the visitor counts against the configured expected traffic proportions (defaults to an equal `1/k` split; configurable via `expected_split`, per-variant `expected_share`, or `--expected-split`). Failure when `p < 0.001`.
+
+## Multiple comparisons
+
+With `m` treatments, `--correction` (JSON `correction`, or `correction` in `[tool.ablift]`) picks how sequential and fixed-horizon analyses control errors across the `m` treatment-vs-control comparisons. `raw_p_value` is always the unadjusted p-value, `p_value` the adjusted one, and `significant` is `p_value <= alpha`.
+
+| `correction` | Controls at `alpha` | Adjusted `p_value` |
+|---|---|---|
+| `bonferroni` (default) | family-wise error rate (FWER) | `min(1, m * p)` |
+| `holm` | FWER | Holm step-down: for the `k`-th smallest p-value, the running maximum of `(m - k + 1) * p` (capped at 1). Rejects everything Bonferroni does, and sometimes more. |
+| `bh` | false discovery rate (FDR) | Benjamini-Hochberg step-up: for the `k`-th smallest, the running minimum from the largest down of `m * p / k` (capped at 1). Never larger than Holm's. |
+| `ebh` | FDR | e-BH (Wang & Ramdas 2022) on the mSPRT e-values: rejects the `k*` largest, `k* = max{k : e_(k) >= m / (alpha k)}`; `p_value` is Benjamini-Hochberg on `min(1, 1/e)`. Sequential only. |
+| `none` | per-comparison error rate only | `p_value == raw_p_value` |
+
+`analysis_settings.multiple_comparisons` records the `correction`, the `error_rate` it controls (`fwer`, `fdr` or `none`), `n_comparisons` and `alpha_per_comparison`.
+
+- **Fixed-horizon:** Holm and Benjamini-Hochberg are applied to the single-look p-values and match statsmodels `multipletests(method="holm" / "fdr_bh")`. Benjamini-Hochberg assumes the p-values are independent or positively dependent (PRDS); comparisons that share a control are positively correlated, the usual case where it is valid. `ebh` is rejected (exit `2` for the flag, `1` from an input file): there are no e-values, and `bh` is the FDR choice.
+- **Sequential:** Holm and Benjamini-Hochberg take the always-valid p-values `min(1, 1/e)`. Both stay valid at any stopping time, because an always-valid p-value is a valid p-value wherever you stop, so re-running on cumulative data keeps the guarantee. Since these p-values are `1/e`, `bh` and `ebh` give identical results here, and the e-BH theorem gives both FDR control under any dependence between comparisons. `e_threshold` is the e-value cut-off the procedure applied, so `significant` is also `e_value >= e_threshold`: with `r` rejections it is `1/alpha` (`none`), `m/alpha` (`bonferroni`), `max(m - r, 1)/alpha` (`holm`) or `m / (alpha * max(r, 1))` (`bh`, `ebh`).
+- **Confidence intervals:** Holm and the FDR procedures have no per-comparison interval that matches their decisions, so `ci_low`/`ci_high` stay simultaneous Bonferroni intervals at `alpha_per_comparison = alpha / m` (`alpha` with `none`). They remain valid, but a comparison Holm or BH calls significant can have an interval that touches zero.
+- **Guardrails and secondary metrics:** each statistical guardrail and secondary metric is its own family. The correction runs over that metric's `m` treatments, as Bonferroni always has. Metrics are not pooled into one family.
+- **Bayesian:** corrections do not apply. Bayesian mode reports joint posterior probabilities instead, so `--correction` with `--method bayesian` exits `2`, and a `correction` other than `none` in a Bayesian input file exits `1`. A `[tool.ablift]` `correction` is ignored for Bayesian runs, and a config `ebh` is ignored for fixed runs.
+- **Planning:** `ablift duration` and `ablift power` size A/B/n tests with Bonferroni, which is conservative for `holm`, `bh` and `ebh`.
+
+```bash
+ablift analyze examples/conversion_multivariant.csv --method fixed --correction holm
+ablift analyze examples/conversion_multivariant.csv --method sequential --correction ebh
+```
 
 ## Standalone SRM check
 

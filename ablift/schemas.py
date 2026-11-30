@@ -360,7 +360,22 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "exclusiveMinimum": 0,
                 "exclusiveMaximum": 1,
                 "default": 0.05,
-                "description": "Family-wise Type I error rate (Bonferroni-adjusted for A/B/n).",
+                "description": (
+                    "Type I error rate for the family of treatment-vs-control comparisons; "
+                    "'correction' picks how it is controlled for A/B/n."
+                ),
+            },
+            "correction": {
+                "type": ["string", "null"],
+                "enum": ["none", "bonferroni", "holm", "bh", "ebh", None],
+                "default": None,
+                "description": (
+                    "Multiple-comparison correction across treatments for method 'sequential' "
+                    "or 'fixed': 'bonferroni' (default) or 'holm' control the family-wise error "
+                    "rate, 'bh' (Benjamini-Hochberg) and 'ebh' (e-BH on mSPRT e-values, "
+                    "sequential only) the false discovery rate, 'none' applies no correction. "
+                    "Must be null or 'none' for method 'bayesian'."
+                ),
             },
             "sequential_tau": {
                 "type": ["number", "null"],
@@ -519,9 +534,27 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "multiple_comparisons": {
                         "type": "object",
                         "properties": {
-                            "correction": {"type": "string", "enum": ["none", "bonferroni"]},
+                            "correction": {
+                                "type": "string",
+                                "enum": ["none", "bonferroni", "holm", "bh", "ebh"],
+                            },
+                            "error_rate": {
+                                "type": "string",
+                                "enum": ["none", "fwer", "fdr"],
+                                "description": (
+                                    "Error rate controlled at alpha: family-wise (fwer), false "
+                                    "discovery rate (fdr) or none. Sequential and fixed only."
+                                ),
+                            },
                             "n_comparisons": {"type": "integer", "minimum": 1},
-                            "alpha_per_comparison": {"type": "number", "exclusiveMinimum": 0},
+                            "alpha_per_comparison": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "description": (
+                                    "Per-comparison alpha of the confidence intervals: "
+                                    "alpha / n_comparisons, or alpha for correction 'none'."
+                                ),
+                            },
                         },
                         "required": ["correction", "n_comparisons"],
                     },

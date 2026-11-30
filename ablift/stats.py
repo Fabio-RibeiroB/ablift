@@ -495,3 +495,58 @@ def compute_cuped_adjustment(
         "covariate_imbalanced": bool(min_balance_p < 0.001),
     }
     return arm_stats, diagnostics
+
+
+CORRECTIONS = ("none", "bonferroni", "holm", "bh", "ebh")
+# Error rate each correction controls at ``alpha``.
+CORRECTION_ERROR_RATES = {
+    "none": "none",
+    "bonferroni": "fwer",
+    "holm": "fwer",
+    "bh": "fdr",
+    "ebh": "fdr",
+}
+
+
+def adjust_p_values(p_values: list[float], correction: str) -> list[float]:
+    """Multiplicity-adjusted p-values, in input order.
+
+    ``holm`` is the Holm (1979) step-down and ``bh`` the Benjamini-Hochberg (1995) step-up,
+    each made monotone in the raw p-value, so a hypothesis is rejected at level ``alpha``
+    exactly when its adjusted p-value is ``<= alpha``. Matches statsmodels ``multipletests``
+    (``holm``, ``fdr_bh``, ``bonferroni``).
+    """
+    m = len(p_values)
+    if correction == "none":
+        return list(p_values)
+    if correction == "bonferroni":
+        return [min(1.0, p * m) for p in p_values]
+    order = sorted(range(m), key=lambda i: p_values[i])
+    adjusted = [0.0] * m
+    if correction == "holm":
+        running = 0.0
+        for rank, i in enumerate(order):  # smallest first; multiplier m, m-1, ..., 1
+            running = max(running, min(1.0, (m - rank) * p_values[i]))
+            adjusted[i] = running
+        return adjusted
+    if correction == "bh":
+        running = 1.0
+        for rank in range(m - 1, -1, -1):  # largest first; multiplier m/k
+            i = order[rank]
+            # p / (k/m) rather than p * m / k: never rounds below the raw p-value.
+            running = min(running, p_values[i] / ((rank + 1) / m))
+            adjusted[i] = running
+        return adjusted
+    raise ValueError(
+        f"Unknown correction {correction!r}; expected one of {', '.join(CORRECTIONS)}."
+    )
+
+
+def e_bh_adjusted_p_values(e_values: list[float]) -> list[float]:
+    """e-BH (Wang & Ramdas 2022) adjusted p-values from e-values, in input order.
+
+    e-BH rejects the k* largest e-values, k* = max{k : e_(k) >= m / (alpha k)}. That is
+    Benjamini-Hochberg applied to ``min(1, 1/e)``, and it controls the FDR at ``alpha`` under
+    any dependence between the e-values.
+    """
+    return adjust_p_values([min(1.0, 1.0 / e) if e > 0 else 1.0 for e in e_values], "bh")

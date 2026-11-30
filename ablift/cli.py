@@ -23,6 +23,7 @@ Examples:
   ablift analyze experiment.csv
   ablift analyze --input experiment.csv
   ablift analyze experiment.csv --method fixed
+  ablift analyze experiment.csv --method fixed --correction holm
   ablift analyze experiment.csv --expected-split 0.9,0.1
   ablift analyze experiment.xlsx --sheet Results
   ablift analyze experiment.csv --recommend --prob-threshold 0.9 --max-expected-loss 0.005
@@ -367,6 +368,9 @@ def _drop_unused_method_settings(
             unused.add("random_seed")
     if method != "sequential":
         unused.add("sequential_tau")
+        # Only sequential mode has the e-values e-BH needs; Bayesian mode takes no correction.
+        if method == "bayesian" or settings.get("correction") == "ebh":
+            unused.add("correction")
     return {k: v for k, v in settings.items() if k not in unused}
 
 
@@ -621,10 +625,21 @@ def _validate_analyze_method_flags(
     samples: int | None,
     random_seed: int | None,
     bootstrap_samples: int | None = None,
+    correction: str | None = None,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
             f"--sequential-tau only applies to --method sequential, not --method {effective_method}."
+        )
+    if correction is not None and effective_method == "bayesian":
+        raise click.UsageError(
+            "--correction only applies to --method sequential or fixed, not --method bayesian "
+            "(which reports joint probability_best instead)."
+        )
+    if correction == "ebh" and effective_method != "sequential":
+        raise click.UsageError(
+            "--correction ebh needs mSPRT e-values, so it only applies to --method sequential; "
+            "use --correction bh for false discovery rate control with --method fixed."
         )
     if effective_method != "bayesian":
         bayesian_flags: list[str] = []
@@ -770,6 +785,18 @@ def cli() -> None:
     help="Family-wise alpha override (overrides input and config). [default: 0.05]",
 )
 @_option(
+    FIXED_SEQ,
+    "--correction",
+    type=click.Choice(["none", "bonferroni", "holm", "bh", "ebh"]),
+    default=None,
+    help=(
+        "Multiple-comparison correction across treatments: 'bonferroni' or 'holm' (family-wise "
+        "error rate; Holm is never less powerful), 'bh' (Benjamini-Hochberg false discovery "
+        "rate), 'ebh' (e-BH on mSPRT e-values; sequential only), or 'none'. Not used by "
+        "--method bayesian. [default: bonferroni]"
+    ),
+)
+@_option(
     SEQ,
     "--sequential-tau",
     type=float,
@@ -844,6 +871,7 @@ def analyze(
     prob_threshold: float | None,
     max_expected_loss: float | None,
     alpha: float | None,
+    correction: str | None,
     sequential_tau: float | None,
     samples: int | None,
     random_seed: int | None,
@@ -896,6 +924,7 @@ def analyze(
         "covariate_column": covariate_column,
         "decision_policy": decision_policy,
         "alpha": alpha,
+        "correction": correction,
         "sequential_tau": sequential_tau,
         "samples": samples,
         "random_seed": random_seed,
@@ -927,6 +956,7 @@ def analyze(
         samples=samples,
         random_seed=random_seed,
         bootstrap_samples=bootstrap_samples,
+        correction=correction,
     )
 
     try:
