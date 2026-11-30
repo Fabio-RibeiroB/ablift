@@ -160,3 +160,30 @@ def test_cli_plans_match_the_issue_93_dollar_numbers(mean, sd):
     assert duration["n_per_variant"] == dollars_n
     power = _cli_json(["power", *base, "--n-per-variant", str(dollars_n)])
     assert power["power"] == pytest.approx(0.8, abs=0.01)
+
+
+def test_mde_solve_evaluates_the_default_tau_at_each_candidate_mde():
+    """The default tau depends on the planned treatment mean, so the bisection must recompute it.
+
+    With 50 users per arm and a CV of 30 the solved lift is huge (about +4,500%), so a tau fixed
+    at the baseline would be far from the one `analyze` uses at the solved means.
+    """
+
+    def plan(power: float | None = None, relative_mde: float | None = None):
+        return power_analysis(
+            method="sequential",
+            metric="arpu",
+            n_per_variant=50,
+            power=power,
+            relative_mde=relative_mde,
+            baseline_mean=10.0,
+            baseline_cv=30.0,
+        )
+
+    solved = plan(power=0.8)
+    mde = solved.relative_mde
+    assert mde > 10
+    assert solved.assumptions["sequential_tau"] == default_sequential_tau(
+        "arpu", 10.0, 10.0 * (1 + mde)
+    )
+    assert plan(relative_mde=mde).power == pytest.approx(0.8, abs=1e-6)
