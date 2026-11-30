@@ -73,7 +73,6 @@ Each entry in `comparisons` has:
 
 `guardrails` is a list of evaluated guardrail results. Each entry has `name`, `direction`, `control`, `treatment`, `relative_change`, `max_relative_change`, `passed`, `reason`, plus:
 - `relative_change` is `null` when `control` is 0. A relative limit on a control of 0 allows no change: the guardrail fails on any (significant, for statistical guardrails) move in the bad direction, whatever `max_relative_change` is. When `max_relative_change` is not 0, its `reason` says so and the Markdown report shows the limit as `0 absolute`
-- Known gap: a sequential `conversion_rate` guardrail with a control rate of 0 currently can't detect a regression, because the default mSPRT tau floor there is `1e-6` and the always-valid interval is far too wide (tracked in [#95](https://github.com/Fabio-RibeiroB/ablift/issues/95))
 - `mode`: `"statistical"` for per-variant statistical guardrails, `"threshold"` for legacy scalar guardrails
 - `variant`: treatment variant name for statistical guardrails, or `null` for legacy global threshold guardrails
 - `comparison`: full `ComparisonResult` statistical estimate (lift, interval, p-value / posterior probability) for statistical guardrails, or `null` for threshold guardrails. Sequential and fixed guardrails always use Bonferroni (or no correction under `correction: none`), whatever the run's `correction`; see [Multiple comparisons](methods.md#multiple-comparisons)
