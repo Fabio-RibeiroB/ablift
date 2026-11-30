@@ -1147,10 +1147,11 @@ class PlanningEdgeCases(unittest.TestCase):
 
     def test_sequential_tau_override_changes_n(self):
         default = sequential_duration_conversion(0.04, 0.10, 20_000)
-        tight = sequential_duration_conversion(0.04, 0.10, 20_000, sequential_tau=0.0040)
+        # The default is 10% of the average planned rate: 0.05 * (0.04 + 0.044).
+        tight = sequential_duration_conversion(0.04, 0.10, 20_000, sequential_tau=0.0042)
         wide = sequential_duration_conversion(0.04, 0.10, 20_000, sequential_tau=0.5)
-        self.assertEqual(default.assumptions["sequential_tau"], 0.004)
-        self.assertEqual(tight.assumptions["sequential_tau"], 0.004)
+        self.assertAlmostEqual(default.assumptions["sequential_tau"], 0.0042, places=15)
+        self.assertEqual(tight.assumptions["sequential_tau"], 0.0042)
         self.assertEqual(tight.n_per_variant, default.n_per_variant)
         self.assertNotEqual(wide.n_per_variant, default.n_per_variant)
         assert wide.n_per_variant is not None and default.n_per_variant is not None

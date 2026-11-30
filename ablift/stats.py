@@ -686,16 +686,20 @@ def default_sequential_tau(
 ) -> float:
     """Default mSPRT mixing scale ``tau``, shared by ``analyze`` and the planners.
 
-    A conversion rate has no unit: 10% of the control rate, with an absolute floor of 1e-6.
+    10% of the average absolute mean of the two arms, for every metric. Averaging rather than
+    taking the larger mean keeps tau from growing with the difference under test: for same-sign
+    means ``max(|c|, |t|) = |average| + |t - c| / 2``, which inflated the type-I error. A control
+    of 0 and one of 1e-6 give nearly the same test (issues #95, #101), so a zero-control
+    error-rate guardrail can still detect a regression.
 
-    ARPU and ratios do have one (a currency, say), so the default carries it: 10% of the average
-    absolute mean of the two arms, with no absolute floor. Rescaling the data by ``k`` rescales
-    tau by ``k`` and leaves the verdict unchanged (issues #81, #93), and a control mean of 0 and
-    one of 1e-6 give nearly the same test (issue #95). Averaging rather than taking the larger
-    mean keeps tau from growing with the difference under test: for same-sign means
-    ``max(|c|, |t|) = |average| + |t - c| / 2``, which inflated the type-I error.
-    Only when both means are 0 does it fall back to 10% of the standard error ``se``.
+    ARPU and ratios have a unit (a currency, say), so tau carries it, with no absolute floor:
+    rescaling the data by ``k`` rescales tau by ``k`` and leaves the verdict unchanged (issues
+    #81, #93). Only when both means are 0 does it fall back to 10% of the standard error ``se``.
+
+    A conversion rate has no unit, so an absolute floor of 1e-6 is harmless. It only matters
+    when both rates are (nearly) 0, and taking the maximum keeps tau continuous there.
     """
+    average_scale = 0.05 * (abs(control_mean) + abs(treatment_mean))
     if metric == "conversion_rate":
-        return max(abs(control_mean) * 0.1, 1e-6)
-    return 0.05 * (abs(control_mean) + abs(treatment_mean)) or 0.1 * se
+        return max(average_scale, 1e-6)
+    return average_scale or 0.1 * se

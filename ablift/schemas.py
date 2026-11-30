@@ -399,8 +399,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "default": None,
                 "description": (
                     "mSPRT mixing parameter (prior std on absolute effect). Only applies when "
-                    "method='sequential'; defaults to 10% of the control rate, or of the average "
-                    "arm mean for ARPU and ratios."
+                    "method='sequential'; defaults to 10% of the average of the two arms' "
+                    "rates or means."
                 ),
             },
             "variants": {
@@ -871,7 +871,10 @@ def build_duration_input_schema() -> dict[str, Any]:
             "sequential_tau": {
                 "type": "number",
                 "exclusiveMinimum": 0,
-                "description": "mSPRT mixing parameter (sequential method only).",
+                "description": (
+                    "mSPRT mixing parameter (sequential method only). Defaults to 10% of the "
+                    "average planned rate or mean, the rule analyze uses."
+                ),
             },
             "prob_threshold": {
                 "type": "number",

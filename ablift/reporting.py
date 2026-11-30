@@ -197,7 +197,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 f"- Multiple comparisons: `{mc.get('correction')}` across "
                 f"{mc.get('n_comparisons')} comparison(s), "
                 f"alpha per comparison `{mc.get('alpha_per_comparison')}`",
-                f"- mSPRT tau: `{settings.sequential_tau or 'default (10% of control rate or average arm mean)'}`",
+                f"- mSPRT tau: `{settings.sequential_tau or 'default (10% of the average arm rate or mean)'}`",
             ]
         )
     lines += [
