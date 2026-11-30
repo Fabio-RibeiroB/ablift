@@ -143,3 +143,52 @@ def test_sequential_constant_arms_at_the_same_price_are_no_evidence(price: float
     assert c.p_value == 1.0
     assert c.ci_low is not None and c.ci_high is not None
     assert c.ci_low <= 0.0 <= c.ci_high
+
+
+# At large n the rounding bound on the difference in means, (n1 + n2) * eps * max|mean|, can
+# exceed the true standard error. It must stand in for the SE only when there is no variance,
+# or a real effect becomes no evidence at all.
+
+
+def _fixed_and_sequential(payload: dict) -> tuple:
+    fixed = analyze(parse_payload(dict(payload, method="fixed"))).comparisons[0]
+    sequential = analyze(parse_payload(dict(payload, method="sequential"))).comparisons[0]
+    return fixed, sequential
+
+
+def test_sequential_ratio_finds_a_real_effect_at_a_billion_users_per_arm() -> None:
+    # sd 0.002 around a ratio of 1.33 and a lift of 1e-6: z is about 22, while the rounding
+    # bound is about 14 times the SE. main gave p = 6e-103; using the bound gave p = 1.
+    arms = _arms(10**9, (2.0, 2.0 * (1 + 1e-6)), y_sd=0.002, x_sd=0.0, rho=0.0)
+    fixed, sequential = _fixed_and_sequential(_ratio("sequential", arms, 1.0, 1.0))
+    assert fixed.significant
+    assert sequential.significant
+    assert sequential.p_value is not None and sequential.p_value < 1e-50
+
+
+def test_sequential_cuped_finds_a_real_effect_at_a_billion_users_per_arm() -> None:
+    arms = _arms(10**9, (2.0, 2.0 * (1 + 1e-6)), y_sd=0.002, x_sd=0.5, rho=0.5)
+    fixed, sequential = _fixed_and_sequential(_cuped("sequential", arms, 1.0, 1.0))
+    assert fixed.significant
+    assert sequential.significant
+    assert sequential.p_value is not None and sequential.p_value < 1e-50
+
+
+def test_sequential_arpu_finds_a_real_effect_at_a_billion_users_per_arm() -> None:
+    # A billion users paying 9.99 in each arm, and 1000 vs 2000 paying 10.00: fixed gives
+    # p = 1.8e-74, while main's rounding floor made the sequential test p = 1.
+    def arm(name: str, at_ten: int) -> dict:
+        n = 10**9
+        return {
+            "name": name,
+            "is_control": name == "control",
+            "visitors": n + at_ten,
+            "revenue_sum": n * 9.99 + at_ten * 10.0,
+            "revenue_sum_squares": n * 9.99**2 + at_ten * 100.0,
+        }
+
+    payload = {"primary_metric": "arpu", "variants": [arm("control", 1000), arm("t", 2000)]}
+    fixed, sequential = _fixed_and_sequential(payload)
+    assert fixed.p_value is not None and fixed.p_value < 1e-60
+    assert sequential.significant
+    assert sequential.p_value is not None and sequential.p_value < 1e-50

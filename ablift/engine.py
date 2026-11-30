@@ -1296,12 +1296,13 @@ def _frequentist_comparisons(
                     else (c_var / c_n + t_var / t_n)
                 )
                 # No absolute floor, so the verdict does not depend on the unit (issue #81).
-                # With zero variance in both arms the rounding term makes any difference beyond
+                # Variance that survived the zero-variance rules is real, and at large n it can
+                # be far below the rounding bound on the means, so it is used as it is. With
+                # zero variance in both arms the rounding term makes any difference beyond
                 # rounding error decisive, and a rounding-sized difference no evidence at all.
                 # se is 0 only when both means are 0 too (or below the smallest double): no
                 # evidence, and an interval collapsed onto the difference and 0.
-                rounding = _mean_rounding_error(c_n, c_mean, t_n, t_mean)
-                se = max(math.sqrt(var), rounding)
+                se = math.sqrt(var) if var > 0.0 else _mean_rounding_error(c_n, c_mean, t_n, t_mean)
                 exact = se == 0.0
             tau = (
                 inp.sequential_tau
