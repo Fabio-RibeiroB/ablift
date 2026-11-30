@@ -192,6 +192,13 @@ class SectionedCommand(click.Command):
 
 _ATOMIC_MERGE_KEYS = {"expected_split"}
 
+# Mutually exclusive settings: one given at a higher-precedence layer (CLI over input over
+# config) replaces the other from lower layers. Both given in one layer stays an error.
+_EXCLUSIVE_PAIRS = {
+    "max_expected_loss": "max_relative_expected_loss",
+    "max_relative_expected_loss": "max_expected_loss",
+}
+
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
@@ -204,6 +211,9 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
             merged[key] = _deep_merge(merged[key], value)
         elif value is not None:
             merged[key] = value
+            other = _EXCLUSIVE_PAIRS.get(key)
+            if other is not None and override.get(other) is None:
+                merged.pop(other, None)
     return merged
 
 
@@ -289,6 +299,15 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
     config = data.get("tool", {}).get("ablift")
     if not isinstance(config, dict):
         return {}, None
+    for section in ("decision_policy", "decision_thresholds"):
+        block = config.get(section)
+        if isinstance(block, dict) and all(
+            block.get(k) is not None for k in ("max_expected_loss", "max_relative_expected_loss")
+        ):
+            raise click.ClickException(
+                f"[tool.ablift.{section}] in {pyproject_path} sets both max_expected_loss and "
+                "max_relative_expected_loss; specify one, not both. Fix it or pass --no-config."
+            )
     return config, str(pyproject_path.resolve())
 
 
@@ -660,6 +679,7 @@ def _validate_analyze_method_flags(
     samples: int | None,
     random_seed: int | None,
     bootstrap_samples: int | None = None,
+    max_relative_expected_loss: float | None = None,
     correction: str | None = None,
     state_path: str | None = None,
 ) -> None:
@@ -689,6 +709,8 @@ def _validate_analyze_method_flags(
             bayesian_flags.append("--prob-threshold")
         if max_expected_loss is not None:
             bayesian_flags.append("--max-expected-loss")
+        if max_relative_expected_loss is not None:
+            bayesian_flags.append("--max-relative-expected-loss")
         if samples is not None:
             bayesian_flags.append("--samples")
         if random_seed is not None and bootstrap_samples is None:
@@ -828,7 +850,20 @@ def cli() -> None:
     "--max-expected-loss",
     type=float,
     default=None,
-    help="Bayesian expected-loss threshold for recommendations (implies --recommend). [default: 0.001]",
+    help=(
+        "Bayesian expected-loss threshold for recommendations, in metric units (implies "
+        "--recommend). [default: 0.001]"
+    ),
+)
+@_option(
+    RECS,
+    "--max-relative-expected-loss",
+    type=float,
+    default=None,
+    help=(
+        "Bayesian expected-loss threshold as a fraction of |control value|, e.g. 0.01 for 1% "
+        "(implies --recommend; not with --max-expected-loss)."
+    ),
 )
 @_option(
     METHOD,
@@ -949,6 +984,7 @@ def analyze(
     recommend: bool | None,
     prob_threshold: float | None,
     max_expected_loss: float | None,
+    max_relative_expected_loss: float | None,
     alpha: float | None,
     correction: str | None,
     sequential_tau: float | None,
@@ -987,12 +1023,22 @@ def analyze(
     if bootstrap_samples is not None and bootstrap_samples < 100:
         raise click.UsageError("--bootstrap-samples must be an integer >= 100.")
 
+    if max_expected_loss is not None and max_relative_expected_loss is not None:
+        raise click.UsageError(
+            "Specify either --max-expected-loss or --max-relative-expected-loss, not both."
+        )
     decision_policy = None
-    if recommend is not None or prob_threshold is not None or max_expected_loss is not None:
+    if (
+        recommend is not None
+        or prob_threshold is not None
+        or max_expected_loss is not None
+        or max_relative_expected_loss is not None
+    ):
         decision_policy = {
             "enabled": True if recommend is None else recommend,
             "bayes_prob_beats_control": prob_threshold,
             "max_expected_loss": max_expected_loss,
+            "max_relative_expected_loss": max_relative_expected_loss,
         }
 
     parsed_expected_split = None
@@ -1041,6 +1087,7 @@ def analyze(
         sequential_tau=sequential_tau,
         prob_threshold=prob_threshold,
         max_expected_loss=max_expected_loss,
+        max_relative_expected_loss=max_relative_expected_loss,
         samples=samples,
         random_seed=random_seed,
         bootstrap_samples=bootstrap_samples,
@@ -1122,7 +1169,13 @@ Examples:
 """
 
 
-_BAYESIAN_ONLY = ("prob_threshold", "max_expected_loss", "assurance_target", "max_days")
+_BAYESIAN_ONLY = (
+    "prob_threshold",
+    "max_expected_loss",
+    "max_relative_expected_loss",
+    "assurance_target",
+    "max_days",
+)
 _METHOD_SCOPED = ("alpha", "power", "sequential_tau", *_BAYESIAN_ONLY)
 _CONVERSION_ONLY = ("baseline_rate",)
 _ARPU_ONLY = ("baseline_mean", "baseline_sd", "baseline_cv")
@@ -1229,7 +1282,17 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
     "--max-expected-loss",
     type=float,
     default=None,
-    help="Bayesian expected-loss threshold. [default: 0.001]",
+    help="Bayesian expected-loss threshold, in metric units. [default: 0.001]",
+)
+@_option(
+    BAYES,
+    "--max-relative-expected-loss",
+    type=float,
+    default=None,
+    help=(
+        "Bayesian expected-loss threshold as a fraction of the baseline rate or mean, e.g. "
+        "0.01 for 1% (not with --max-expected-loss)."
+    ),
 )
 @_option(
     BAYES,
@@ -1286,6 +1349,7 @@ def duration(
     sequential_tau: float | None,
     prob_threshold: float | None,
     max_expected_loss: float | None,
+    max_relative_expected_loss: float | None,
     assurance_target: float | None,
     max_days: int | None,
     output_path: str | None,
@@ -1327,16 +1391,20 @@ def duration(
         "sequential_tau": sequential_tau,
         "prob_threshold": prob_threshold,
         "max_expected_loss": max_expected_loss,
+        "max_relative_expected_loss": max_relative_expected_loss,
         "assurance_target": assurance_target,
         "max_days": max_days,
     }
+    if max_expected_loss is not None and max_relative_expected_loss is not None:
+        raise click.UsageError(
+            "Specify either --max-expected-loss or --max-relative-expected-loss, not both."
+        )
     req: dict[str, Any] = {
         "metric": "conversion_rate",
         "n_variants": 2,
         "alpha": 0.05,
         "power": 0.8,
         "prob_threshold": 0.95,
-        "max_expected_loss": 0.001,
         "assurance_target": 0.8,
         "max_days": 60,
     }
@@ -1368,11 +1436,24 @@ def duration(
                     and not (metric_overridden and k in _METRIC_SCOPED)
                 }
             )
+        file_has_both_losses = all(
+            k in file_keys for k in ("max_expected_loss", "max_relative_expected_loss")
+        )
         req.update({k: v for k, v in flags.items() if v is not None})
         if baseline_sd is not None and baseline_cv is None:
             req.pop("baseline_cv", None)
         elif baseline_cv is not None and baseline_sd is None:
             req.pop("baseline_sd", None)
+        if max_expected_loss is not None:
+            req.pop("max_relative_expected_loss", None)
+            file_has_both_losses = False
+        elif max_relative_expected_loss is not None:
+            req.pop("max_expected_loss", None)
+            file_has_both_losses = False
+        if file_has_both_losses:
+            raise click.UsageError(
+                "Specify either max_expected_loss or max_relative_expected_loss, not both."
+            )
 
         if req["metric"] not in {"conversion_rate", "arpu"}:
             raise click.UsageError(
@@ -1472,7 +1553,8 @@ def duration(
                 plan = bayesian_duration_conversion(
                     **common,
                     prob_threshold=req["prob_threshold"],
-                    max_expected_loss=req["max_expected_loss"],
+                    max_expected_loss=req.get("max_expected_loss"),
+                    max_relative_expected_loss=req.get("max_relative_expected_loss"),
                     assurance_target=req["assurance_target"],
                     max_days=req["max_days"],
                 )
@@ -1501,7 +1583,8 @@ def duration(
                 plan = bayesian_duration_arpu(
                     **arpu_common,
                     prob_threshold=req["prob_threshold"],
-                    max_expected_loss=req["max_expected_loss"],
+                    max_expected_loss=req.get("max_expected_loss"),
+                    max_relative_expected_loss=req.get("max_relative_expected_loss"),
                     assurance_target=req["assurance_target"],
                     max_days=req["max_days"],
                 )

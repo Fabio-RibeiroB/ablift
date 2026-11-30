@@ -56,7 +56,7 @@ Common errors and fixes:
 
 Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `power`, `srm` and `doctor`).
 
-`analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `error_rate` and `alpha_per_comparison`; see [Multiple comparisons](methods.md#multiple-comparisons)), `sequential_tau`, `samples`, `random_seed`, `priors`, `decision_policy`, `input_interpretation`, `sequential_state`, and `config_source`. `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian` or when a row-level `--bootstrap-samples` CI used it.
+`analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `error_rate` and `alpha_per_comparison`; see [Multiple comparisons](methods.md#multiple-comparisons)), `sequential_tau`, `samples`, `random_seed`, `priors`, `decision_policy`, `input_interpretation`, `sequential_state`, and `config_source`. With Bayesian thresholds, `decision_policy.thresholds` holds `bayes_prob_beats_control`, `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` (`null` when absolute) and `max_expected_loss`, the absolute cutoff applied (`null` when a relative threshold meets a control value of 0). `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian` or when a row-level `--bootstrap-samples` CI used it.
 
 `analysis_settings.sequential_state` is `null` unless `--state` was passed. With it, it holds `look_number`, `previous_looks` (every earlier look as recorded in the state file), `stopping_rule` (`running_max` or `current_look`), `sequential_tau` and `running_max_e_values` per treatment, and `forced` and `mismatches` for a look recorded with `--force`. Under `running_max`, `significant`, `p_value` and `raw_p_value` follow the running max e-value while `e_value` is this look's own, so a comparison can be significant with `e_value < e_threshold`.
 
@@ -64,7 +64,7 @@ Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `pow
 
 `srm` includes `passed`, `p_value`, `observed`, `expected`, `expected_proportions` (normalized to sum to `1.0`), and `reason`.
 
-`risk_flags` is a top-level list of strings that is **always present** (empty when nothing was flagged), even when `recommendation` is `null` (e.g. `srm_detected`, `guardrail_failure`, `some_variants_guardrail_failure`, `covariate_imbalance`, `heavy_tailed_revenue`, `sparse_conversions`, `state_mismatch`).
+`risk_flags` is a top-level list of strings that is **always present** (empty when nothing was flagged), even when `recommendation` is `null` (e.g. `srm_detected`, `guardrail_failure`, `some_variants_guardrail_failure`, `covariate_imbalance`, `heavy_tailed_revenue`, `sparse_conversions`, `state_mismatch`; `relative_expected_loss_undefined` appears only in an opted-in recommendation).
 
 Each entry in `comparisons` has:
 - `control_rate`, `treatment_rate`, `absolute_lift`, `relative_lift` (`absolute_lift / |control_rate|`, using the unadjusted control mean under CUPED). `relative_lift`, `relative_ci_low` and `relative_ci_high` are `null` when the control mean is 0 (or within summation rounding of 0), since a change relative to 0 is undefined; use `absolute_lift` and `ci_low`/`ci_high` then
@@ -92,9 +92,9 @@ Each entry in `comparisons` has:
 - `risk_flags` (mirrors top-level `risk_flags`)
 
 How the Bayesian recommendation is chosen (when opted in):
-- `ship_<variant>`: evaluates every eligible treatment against `absolute_lift > 0`, `probability_beats_control >= bayes_prob_beats_control`, and `expected_loss <= max_expected_loss`; among qualifying winners, picks the Bayes-optimal arm minimizing `multi_arm_expected_loss` (tie-breaking on higher `absolute_lift`), so a noisy arm with a slightly higher point estimate cannot overshadow a qualifying winner.
+- `ship_<variant>`: evaluates every eligible treatment against `absolute_lift > 0`, `probability_beats_control >= bayes_prob_beats_control`, and `expected_loss <=` the expected-loss cutoff (`max_expected_loss`, or `max_relative_expected_loss * |control value|`; see [Expected-loss thresholds](methods.md#expected-loss-thresholds)); among qualifying winners, picks the Bayes-optimal arm minimizing `multi_arm_expected_loss` (tie-breaking on higher `absolute_lift`), so a noisy arm with a slightly higher point estimate cannot overshadow a qualifying winner.
 - `do_not_ship`: only if every eligible treatment has `absolute_lift < 0` and `probability_beats_control <= 1 - bayes_prob_beats_control`.
-- `continue_collecting_data`: otherwise, with `decision_confidence` set to the leading eligible treatment's `probability_beats_control`.
+- `continue_collecting_data`: otherwise, with `decision_confidence` set to the leading eligible treatment's `probability_beats_control`. When a relative threshold meets a control value of 0, the cutoff is undefined and `relative_expected_loss_undefined` is added to `risk_flags`.
 
 How the sequential recommendation is chosen (when opted in):
 - `ship_<variant>`: the best significantly positive eligible variant, even if others are not significant. `decision_confidence = 1 - p_value` of the winner. If another eligible variant is significantly worse, `other_variant_significantly_worse` is added to `risk_flags`.

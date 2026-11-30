@@ -465,7 +465,9 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "type": "object",
                 "description": (
                     "Opt-in recommendation policy. Set enabled=true for any method to emit a "
-                    "recommendation; threshold fields apply in Bayesian mode."
+                    "recommendation; threshold fields apply in Bayesian mode. Set at most one "
+                    "of max_expected_loss and max_relative_expected_loss; with neither, "
+                    "max_expected_loss defaults to 0.001."
                 ),
                 "properties": {
                     "enabled": {"type": "boolean", "default": True},
@@ -479,6 +481,16 @@ def build_analyze_input_schema() -> dict[str, Any]:
                         "type": "number",
                         "minimum": 0,
                         "default": 0.001,
+                        "description": "Absolute expected-loss cap, in metric units.",
+                    },
+                    "max_relative_expected_loss": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": (
+                            "Expected-loss cap as a fraction of |control value| (e.g. 0.01 = "
+                            "1% of the observed control rate, mean or ratio). Never met when "
+                            "the control value is 0."
+                        ),
                     },
                 },
                 "additionalProperties": False,
@@ -593,6 +605,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                                 "exclusiveMaximum": 1,
                             },
                             "max_expected_loss": {"type": "number", "minimum": 0},
+                            "max_relative_expected_loss": {"type": "number", "minimum": 0},
                         },
                         "additionalProperties": False,
                     },
@@ -735,11 +748,36 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                         "type": "object",
                                         "properties": {
                                             "bayes_prob_beats_control": {"type": "number"},
-                                            "max_expected_loss": {"type": "number"},
+                                            "expected_loss_threshold": {
+                                                "type": "string",
+                                                "enum": ["absolute", "relative"],
+                                                "description": (
+                                                    "Which expected-loss threshold applied."
+                                                ),
+                                            },
+                                            "max_expected_loss": {
+                                                "type": ["number", "null"],
+                                                "description": (
+                                                    "Absolute expected-loss cutoff applied, in "
+                                                    "metric units: the given value, or "
+                                                    "max_relative_expected_loss times "
+                                                    "|control value|. Null when the relative "
+                                                    "cutoff is undefined (control value 0)."
+                                                ),
+                                            },
+                                            "max_relative_expected_loss": {
+                                                "type": ["number", "null"],
+                                                "description": (
+                                                    "Relative threshold as given, or null when "
+                                                    "the absolute threshold applied."
+                                                ),
+                                            },
                                         },
                                         "required": [
                                             "bayes_prob_beats_control",
+                                            "expected_loss_threshold",
                                             "max_expected_loss",
+                                            "max_relative_expected_loss",
                                         ],
                                     },
                                     {"type": "null"},
@@ -1024,7 +1062,18 @@ def build_duration_input_schema() -> dict[str, Any]:
                 "type": "number",
                 "minimum": 0,
                 "default": 0.001,
-                "description": "Bayesian expected-loss threshold (bayesian method only).",
+                "description": (
+                    "Bayesian absolute expected-loss threshold in metric units (bayesian "
+                    "method only; not with max_relative_expected_loss)."
+                ),
+            },
+            "max_relative_expected_loss": {
+                "type": "number",
+                "minimum": 0,
+                "description": (
+                    "Bayesian expected-loss threshold as a fraction of |baseline| (bayesian "
+                    "method only; not with max_expected_loss)."
+                ),
             },
             "assurance_target": {
                 "type": "number",

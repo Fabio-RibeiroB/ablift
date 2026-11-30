@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import sys
-from dataclasses import asdict, replace
+from dataclasses import replace
 from statistics import NormalDist
 from typing import TYPE_CHECKING, Any
 
@@ -322,10 +322,12 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         enabled = bool(decision_policy_payload.get("enabled", True))
         if method == "bayesian" and enabled:
             prob_raw = decision_policy_payload.get("bayes_prob_beats_control")
-            loss_raw = decision_policy_payload.get("max_expected_loss")
             thresholds = DecisionThresholds(
                 bayes_prob_beats_control=0.95 if prob_raw is None else prob_raw,
-                max_expected_loss=0.001 if loss_raw is None else loss_raw,
+                max_expected_loss=decision_policy_payload.get("max_expected_loss"),
+                max_relative_expected_loss=decision_policy_payload.get(
+                    "max_relative_expected_loss"
+                ),
             )
         else:
             thresholds = None
@@ -513,10 +515,20 @@ def validate_input(inp: AnalysisInput) -> None:
             raise ValueError(
                 "Bayesian decision policy is enabled but thresholds were not provided."
             )
-        if not (0 < inp.decision_policy.thresholds.bayes_prob_beats_control < 1):
+        thresholds = inp.decision_policy.thresholds
+        if not (0 < thresholds.bayes_prob_beats_control < 1):
             raise ValueError("bayes_prob_beats_control must be in (0, 1).")
-        if inp.decision_policy.thresholds.max_expected_loss < 0:
-            raise ValueError("max_expected_loss must be non-negative.")
+        if (
+            thresholds.max_expected_loss is not None
+            and thresholds.max_relative_expected_loss is not None
+        ):
+            raise ValueError(
+                "Specify either max_expected_loss or max_relative_expected_loss, not both."
+            )
+        for name in ("max_expected_loss", "max_relative_expected_loss"):
+            value = getattr(thresholds, name)
+            if value is not None and (not _is_finite_number(value) or value < 0):
+                raise ValueError(f"{name} must be non-negative and finite, got {value!r}.")
 
     if inp.primary_metric == "arpu":
         for variant in inp.variants:
@@ -946,6 +958,25 @@ def _relative_for_control(diff: float, control: VariantInput, metric: str) -> fl
     return _relative(diff, _unadjusted_control_mean(control, metric))
 
 
+def expected_loss_cutoff(inp: AnalysisInput, control: VariantInput) -> float | None:
+    """Absolute expected-loss cutoff for the Bayesian ship rule.
+
+    ``max_relative_expected_loss`` scales with ``|unadjusted control value|`` (the same
+    baseline ``relative_lift`` uses), so the cutoff is in metric units and the decision does
+    not depend on them. Returns ``None`` when that baseline is 0 up to rounding: a loss
+    relative to 0 is undefined, so no treatment can meet it.
+    """
+    thresholds = inp.decision_policy.thresholds
+    assert thresholds is not None
+    if thresholds.max_relative_expected_loss is None:
+        assert thresholds.max_expected_loss is not None
+        return float(thresholds.max_expected_loss)
+    if _control_mean_is_zero(control, inp.primary_metric):
+        return None
+    baseline = abs(_unadjusted_control_mean(control, inp.primary_metric))
+    return float(thresholds.max_relative_expected_loss) * baseline
+
+
 def _relative_change(control: float, treatment: float) -> float | None:
     return _relative(treatment - control, control)
 
@@ -1328,10 +1359,20 @@ def build_analysis_settings(
         priors = {"family": "not_applicable"}
 
     thresholds = inp.decision_policy.thresholds
+    thresholds_out: dict[str, Any] | None = None
+    if thresholds is not None:
+        control, _ = _split_arms(inp.variants)
+        relative = thresholds.max_relative_expected_loss
+        thresholds_out = {
+            "bayes_prob_beats_control": thresholds.bayes_prob_beats_control,
+            "expected_loss_threshold": "absolute" if relative is None else "relative",
+            "max_expected_loss": expected_loss_cutoff(inp, control),
+            "max_relative_expected_loss": relative,
+        }
     policy = {
         "enabled": inp.decision_policy.enabled,
         "source": inp.decision_policy.source,
-        "thresholds": None if thresholds is None else asdict(thresholds),
+        "thresholds": thresholds_out,
     }
 
     n_comparisons = sum(1 for v in inp.variants if not v.is_control)
@@ -2047,7 +2088,7 @@ def recommend(
     if inp.method == "bayesian":
         assert inp.decision_policy.thresholds is not None
         prob_threshold = inp.decision_policy.thresholds.bayes_prob_beats_control
-        loss_threshold = inp.decision_policy.thresholds.max_expected_loss
+        loss_threshold = expected_loss_cutoff(inp, _split_arms(inp.variants)[0])
 
         qualifying_winners = [
             c
@@ -2056,6 +2097,7 @@ def recommend(
             and c.expected_loss is not None
             and c.absolute_lift > 0
             and c.probability_beats_control >= prob_threshold
+            and loss_threshold is not None
             and c.expected_loss <= loss_threshold
         ]
         if qualifying_winners:
@@ -2129,6 +2171,21 @@ def recommend(
             ),
             default=0.5,
         )
+        risk_flags = ["some_variants_guardrail_failure"] if excluded else []
+        if loss_threshold is None:
+            return Recommendation(
+                action="continue_collecting_data",
+                rationale=(
+                    "max_relative_expected_loss is undefined because the control value is 0, "
+                    f"so no treatment can meet the expected-loss threshold.{excluded_note}"
+                ),
+                decision_confidence=float(leading_prob),
+                next_best_action=(
+                    "Collect data until the control value is non-zero, or set an absolute "
+                    "max_expected_loss in metric units."
+                ),
+                risk_flags=[*risk_flags, "relative_expected_loss_undefined"],
+            )
         return Recommendation(
             action="continue_collecting_data",
             rationale=(
@@ -2136,7 +2193,7 @@ def recommend(
             ),
             decision_confidence=float(leading_prob),
             next_best_action="Collect more samples until decision thresholds are reached.",
-            risk_flags=["some_variants_guardrail_failure"] if excluded else [],
+            risk_flags=risk_flags,
         )
 
     # Fixed-horizon and sequential share the decision logic; only the evidence and the advice

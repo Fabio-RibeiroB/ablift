@@ -75,6 +75,21 @@ done
 
 Re-running day 1's file after day 3 exits `1` (`visitors for control decreased from 36000 to 12000`), unless `--force`.
 
+## Expected-loss thresholds
+
+A Bayesian `ship_<variant>` needs `expected_loss <= cutoff`, where `expected_loss = E[max(theta_control - theta_treatment, 0)]` is in the metric's unit. The cutoff is set one of two ways:
+
+- **Absolute** `max_expected_loss` (default `0.001`): the cutoff in metric units. `0.001` suits conversion rates of a few percent, but it is a tenth of a cent for a $120 ARPU, and more than three times the rate of a 0.03% funnel, so it must be rescaled with the metric.
+- **Relative** `max_relative_expected_loss`: a fraction of `|control value|`, the observed control rate, ARPU mean or ratio before any CUPED adjustment (the baseline `relative_lift` uses). `0.01` allows an expected loss of up to 1% of the control value, so the same setting fits a 0.03% funnel and a $120 ARPU. Rescaling the data to a larger unit (dollars to cents) leaves the decision unchanged. Bayesian ARPU's Normal-Inverse-Gamma prior (`beta0 = 1`) is stated in the data's unit, so this holds only while each arm's sum of squared deviations, about `(n - 1) * sd^2`, is well above 1 in the units you use; in very small units (thousands of dollars for a dollar-scale metric) the prior dominates and the decision can change. When the control's interval includes 0, the observed control value is mostly noise, so prefer an absolute threshold.
+
+Set one or neither. Both at once is an error: exit `2` for both CLI flags or both in a `duration` input file, exit `1` for both in an `analyze` JSON input. Both in `[tool.ablift.decision_policy]` is always an error (exit `1`), even when a CLI flag would override it or the method is not Bayesian; fix the config or pass `--no-config`. Across layers, the higher one wins whichever kind it is: a CLI flag replaces either threshold from the input file or config, and an input file's `decision_policy` threshold replaces config's. The legacy `decision_thresholds` block in an input file does not override config.
+
+- **Why scale the cutoff, not each draw:** ablift compares the usual expected loss with `max_relative_expected_loss * |control value|`. The alternative, averaging `max(theta_c - theta_t, 0) / theta_c` over posterior draws, explodes when draws of `theta_c` come near 0 (a Normal-Inverse-Gamma ARPU posterior can cross 0) and would no longer be the `expected_loss` that `comparisons` reports. A fixed, observed baseline keeps the ship rule an exact rescaling of the absolute rule, so `expected_loss` and `multi_arm_expected_loss` stay comparable to the cutoff.
+- **Multiple variants:** every treatment is compared with the single control, so all arms share one cutoff.
+- **Control value of 0:** a loss relative to 0 is undefined. No treatment can then meet the relative cutoff: the recommendation is `continue_collecting_data` with risk flag `relative_expected_loss_undefined`, and the reported cutoff is `null`. The rest of the analysis still runs, and `do_not_ship` can still be reached, since it does not use expected loss. A rare-event test whose control has no conversions yet is the usual case; collect more data or set an absolute `max_expected_loss`. ARPU and ratio means within floating-point rounding of 0 count as 0, as for `relative_lift`.
+- **Reported settings:** `analysis_settings.decision_policy.thresholds` records `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` (`null` when absolute) and `max_expected_loss`, the absolute cutoff actually applied.
+- **Planning:** `ablift duration --method bayesian --max-relative-expected-loss` applies the fraction to the planned baseline (`|baseline_rate|` or `|baseline_mean|`), which is the cutoff `analyze` uses when the control comes in at that baseline. The plan's `assumptions` report the same three fields.
+
 ## Standalone SRM check
 
 `ablift srm` runs the same SRM check from visitor counts alone, so you don't need conversions or a full analysis input to ask "is a 50,000 vs 48,500 split a mismatch?":

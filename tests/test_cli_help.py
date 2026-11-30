@@ -55,7 +55,13 @@ class SectionedHelpTests(unittest.TestCase):
         self.assertEqual(sections["Variance reduction"], ["--covariate-column"])
         self.assertEqual(sections["Robustness"], ["--winsorize", "--bootstrap-samples"])
         self.assertEqual(
-            sections["Recommendations"], ["--recommend", "--prob-threshold", "--max-expected-loss"]
+            sections["Recommendations"],
+            [
+                "--recommend",
+                "--prob-threshold",
+                "--max-expected-loss",
+                "--max-relative-expected-loss",
+            ],
         )
         self.assertEqual(sections["Options"], ["--help"])
 
