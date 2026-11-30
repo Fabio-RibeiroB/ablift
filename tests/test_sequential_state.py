@@ -353,7 +353,8 @@ class TestStickyStopping:
                 "--force",
             )
         )
-        assert forced["comparisons"][0]["significant"] is True  # this look decides on its own
+        # Decided on the largest of its own e-value and the earlier unforced looks'.
+        assert forced["comparisons"][0]["significant"] is True
 
         out = ok(
             run_look(
@@ -370,6 +371,28 @@ class TestStickyStopping:
         assert read_state(tmp_path)["looks"][2]["comparisons"]["B"]["running_max_e_value"] == max(
             e_first, comp["e_value"]
         )
+
+    def test_a_forced_look_keeps_an_earlier_crossed_threshold(self, tmp_path):
+        first = ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        # One period's export: lower counts, a lift far too small to cross on its own.
+        forced = ok(
+            run_look(
+                tmp_path,
+                {"control": (5000, 200), "B": (5000, 205)},
+                "--sequential-tau",
+                TAU,
+                "--force",
+            )
+        )
+        comp = forced["comparisons"][0]
+        seq = forced["analysis_settings"]["sequential_state"]
+        assert comp["e_value"] < comp["e_threshold"]
+        assert seq["decision_e_values"] == {"B": first["comparisons"][0]["e_value"]}
+        assert comp["significant"] is True
+        assert seq["running_intervals"]["B"] == {
+            "ci_low": max(first["comparisons"][0]["ci_low"], comp["ci_low"]),
+            "ci_high": min(first["comparisons"][0]["ci_high"], comp["ci_high"]),
+        }
 
     def test_without_state_the_same_look_is_not_significant(self, tmp_path):
         data = write_input(tmp_path / "plain.json", LOOK_2)
