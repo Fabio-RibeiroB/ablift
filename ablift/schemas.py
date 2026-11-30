@@ -184,7 +184,7 @@ def _comparison_result_schema() -> dict[str, Any]:
                 "type": ["number", "null"],
                 "description": (
                     "Bayesian only; null for other methods and when the relative lift is "
-                    "undefined (control is 0, or its posterior reaches 0)."
+                    "undefined (control is 0, or its 95% posterior interval contains 0)."
                 ),
             },
             "relative_ci_high": {"type": ["number", "null"]},

@@ -134,6 +134,73 @@ class PrimaryRelativeLiftTests(unittest.TestCase):
         self.assertGreater(comp["relative_ci_high"], comp["relative_lift"])
 
 
+def _arpu_arm(name: str, visitors: int, aov: float, *, control: bool = False) -> dict:
+    """An ARPU arm with 2% conversion and order values of mean ``aov`` and sd $80."""
+    conversions = round(visitors * 0.02)
+    return {
+        "name": name,
+        "visitors": visitors,
+        "conversions": conversions,
+        "revenue_sum": conversions * aov,
+        "revenue_sum_squares": conversions * (aov**2 + 80.0**2),
+        "is_control": control,
+    }
+
+
+def _realistic_arpu(visitors: int, seed: int) -> dict:
+    # Control mean $1.00 (2% x $50), treatment +15%.
+    return {
+        "experiment_name": "arpu_realistic",
+        "method": "bayesian",
+        "primary_metric": "arpu",
+        "random_seed": seed,
+        "variants": [
+            _arpu_arm("control", visitors, 50.0, control=True),
+            _arpu_arm("treatment", visitors, 57.5),
+        ],
+    }
+
+
+class BayesianRelativeIntervalTests(unittest.TestCase):
+    """The relative interval is defined when the control's 95% interval excludes 0
+    (Fieller-style), not only when every single posterior draw is on one side of 0."""
+
+    def test_realistic_arpu_interval_is_defined_and_stable_across_seeds(self):
+        # P(control mean <= 0) is about 0.04% here: a handful of the draws cross 0, which
+        # must not null the interval or make it depend on the seed.
+        bounds = []
+        for seed in range(1, 6):
+            comp = _run_cli(_realistic_arpu(2000, seed))["comparisons"][0]
+            low, high = comp["relative_ci_low"], comp["relative_ci_high"]
+            self.assertIsNotNone(low, f"seed {seed}")
+            self.assertIsNotNone(high, f"seed {seed}")
+            self.assertTrue(math.isfinite(low) and math.isfinite(high), f"seed {seed}")
+            self.assertLess(low, comp["relative_lift"])
+            self.assertGreater(high, comp["relative_lift"])
+            bounds.append((low, high))
+        # Each bound moves by only a few percent of its size from seed to seed (Monte Carlo
+        # noise on a heavy-tailed ratio), never between a number and null.
+        for side in zip(*bounds, strict=True):
+            spread = (max(side) - min(side)) / abs(sum(side) / len(side))
+            self.assertLess(spread, 0.06, bounds)
+
+    def test_control_rarely_below_zero_is_defined(self):
+        # n=1000/arm: P(control mean <= 0) is about 1%, under the 2.5% cut-off.
+        comp = _run_cli(_realistic_arpu(1000, 1))["comparisons"][0]
+        self.assertIsNotNone(comp["relative_ci_low"])
+        self.assertIsNotNone(comp["relative_ci_high"])
+        self.assertTrue(math.isfinite(comp["relative_ci_low"]))
+        self.assertTrue(math.isfinite(comp["relative_ci_high"]))
+
+    def test_control_interval_straddling_zero_is_null(self):
+        # n=200/arm: P(control mean <= 0) is about 14%, so the control's 95% interval
+        # contains 0 and the ratio has no meaningful interval.
+        comp = _run_cli(_realistic_arpu(200, 1))["comparisons"][0]
+        self.assertAlmostEqual(comp["relative_lift"], 0.15)
+        self.assertIsNone(comp["relative_ci_low"])
+        self.assertIsNone(comp["relative_ci_high"])
+
+
 class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
     def _payload(self, method: str, direction: str = "decrease") -> dict:
         payload = _conversion_control_zero(method)

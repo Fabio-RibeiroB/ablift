@@ -1048,6 +1048,11 @@ def _comparison(
     )
 
 
+# Share of the control's posterior allowed on the wrong side of 0 before the relative
+# interval is reported as null: the control's 95% interval must exclude 0.
+_RELATIVE_CI_TAIL = 0.025
+
+
 def _finite_or_none(values: np.ndarray) -> list[float | None]:
     return [float(v) if math.isfinite(v) else None for v in values]
 
@@ -1093,9 +1098,18 @@ def _summarize_bayesian_draws(
 
     control_rate, c = rates[0], draws[0]
     diff, rel = best, buf  # free to reuse as scratch now
-    # diff / |control| has meaningful quantiles only when every control draw is away from 0
-    # on one side: a posterior that reaches or straddles 0 makes the ratio blow up.
-    relative_defined = control_rate != 0 and (c.min() > 0 or c.max() < 0)
+    # Fieller-style: diff / |control| has a meaningful 95% interval only when the control's
+    # own 95% interval excludes 0, i.e. under 2.5% of its draws are on the wrong side of 0.
+    # Requiring every draw to clear 0 nulled the interval whenever a single draw out of
+    # thousands crossed it, which made the result depend on the seed.
+    relative_defined = control_rate != 0 and (
+        np.count_nonzero(
+            np.less_equal(c, 0.0, out=mask)
+            if control_rate > 0
+            else np.greater_equal(c, 0.0, out=mask)
+        )
+        < _RELATIVE_CI_TAIL * n
+    )
     comparisons: list[ComparisonResult] = []
     for i, (treatment, t_rate, t) in enumerate(
         zip(treatments, rates[1:], draws[1:], strict=True), start=1
