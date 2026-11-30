@@ -875,12 +875,18 @@ class GuardrailTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "direction must be 'increase' or 'decrease' for g"):
             self.eval(control=1, treatment=1, direction="sideways")
 
-    def test_control_zero_uses_absolute_change(self):
-        worse = self.eval(control=0, treatment=0.02, direction="decrease", max_relative_change=0.01)
+    def test_control_zero_allows_no_change_in_the_bad_direction(self):
+        # A relative change from 0 is undefined (null), and any rise from 0 is unbounded in
+        # relative terms, so it fails however large the relative tolerance (issue #96).
+        worse = self.eval(control=0, treatment=0.005, direction="decrease", max_relative_change=0.5)
         self.assertFalse(worse.passed)
-        self.assertAlmostEqual(worse.relative_change, 0.02)
+        self.assertIsNone(worse.relative_change)
+        self.assertIn("control is 0", worse.reason)
         fine = self.eval(control=0, treatment=0, direction="decrease")
         self.assertTrue(fine.passed)
+        self.assertIsNone(fine.relative_change)
+        better = self.eval(control=0, treatment=-0.005, direction="decrease")
+        self.assertTrue(better.passed)
 
     def test_negative_control_uses_abs(self):
         g = self.eval(control=-100, treatment=-90, direction="increase", max_relative_change=0.0)

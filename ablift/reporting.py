@@ -3,7 +3,9 @@ from __future__ import annotations
 from .models import AnalysisResult, ComparisonResult, GuardrailResult
 
 
-def _fmt_pct(value: float) -> str:
+def _fmt_pct(value: float | None) -> str:
+    if value is None:
+        return "n/a"
     return f"{value * 100:.3f}%"
 
 

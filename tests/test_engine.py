@@ -363,6 +363,7 @@ class BayesianOutputTests(unittest.TestCase):
         comp = analyze(parse_payload(payload)).comparisons[0]
         assert comp.ci_low is not None and comp.ci_high is not None
         assert comp.relative_ci_low is not None and comp.relative_ci_high is not None
+        assert comp.relative_lift is not None
         self.assertLess(comp.ci_low, comp.absolute_lift)
         self.assertGreater(comp.ci_high, comp.absolute_lift)
         self.assertLess(comp.relative_ci_low, comp.relative_lift)
