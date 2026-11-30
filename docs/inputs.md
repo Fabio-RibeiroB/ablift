@@ -347,7 +347,7 @@ bayes_prob_beats_control = 0.95
 max_expected_loss = 0.001
 ```
 
-A table of column roles makes `--columns` the project default for CSV/XLSX input. It may also be a string in the `--columns` format (`columns = "variant=arm,outcome=revenue"`). JSON input ignores it, and `--columns` on the command line replaces it whole rather than merging roles.:
+A table of column roles makes `--columns` the project default for CSV/XLSX input. It may also be a string in the `--columns` format (`columns = "variant=arm,outcome=revenue"`). JSON input ignores it, and `--columns` on the command line replaces it whole rather than merging roles. To read a file positionally despite a configured mapping, pass `--no-config`, the only way to bypass it:
 
 ```toml
 [tool.ablift.columns]
