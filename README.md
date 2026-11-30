@@ -90,6 +90,7 @@ Run `ablift <command> --help` for every option.
 - [Duration and power](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md): sample size, runtime, power and minimum detectable effect
 - [Agents and automation](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md): schemas, a step-by-step playbook, exit codes and every output field
 - [Agent skill (`SKILL.md`)](https://github.com/Fabio-RibeiroB/ablift/blob/main/skills/ablift/SKILL.md): thin operational skill for AI agents covering method choice, SRM checks, `--columns`, and common sharp edges
+- [End-to-end pipeline example](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/pipeline-example.md): dbt model to S3 CSV, LangGraph workflow with SRM checks, sequential analysis, audit reports and human approval
 - [Changelog](https://github.com/Fabio-RibeiroB/ablift/blob/main/CHANGELOG.md)
 
 ## Limitations
