@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import stat
 import sys
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -30,13 +34,85 @@ Examples:
 
 def _write_text(path: str, content: str) -> None:
     """Write ``content`` to ``path``, or to stdout when ``path`` is ``'-'``."""
-    if path == "-":
-        click.echo(content, nl=False)
-        return
-    out = Path(path)
+    _write_outputs([(path, content)])
+
+
+def _write_outputs(writes: list[tuple[str, str]]) -> None:
+    """Write each ``(path, content)`` pair, where ``'-'`` means stdout.
+
+    Regular files are replaced atomically: each is written in full to a temporary file beside
+    its target, and only when all of them are ready are they moved into place. A failed write
+    (a full disk, a bad path) therefore leaves every existing file unchanged. Targets that are
+    not regular files, such as ``/dev/null``, are written in place: renaming over them would
+    replace the device instead of writing to it. Stdout is written last.
+    """
+    staged: list[tuple[str, Path, Path]] = []  # (path as given, temp file, target)
+    in_place: list[tuple[str, Path, str]] = []
+    to_stdout: list[str] = []
     try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(content, encoding="utf-8")
+        for path, content in writes:
+            if path == "-":
+                to_stdout.append(content)
+                continue
+            out = Path(path)
+            target = Path(os.path.realpath(out)) if out.is_symlink() else out
+            tmp = (
+                None if target.exists() and not target.is_file() else _stage(path, target, content)
+            )
+            if tmp is None:
+                in_place.append((path, target, content))
+            else:
+                staged.append((path, tmp, target))
+        for path, target, content in in_place:
+            with _write_errors(path):
+                target.write_text(content, encoding="utf-8")
+        for path, tmp, target in staged:
+            with _write_errors(path):
+                os.replace(tmp, target)
+    finally:
+        for _, tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+    for content in to_stdout:
+        click.echo(content, nl=False)
+
+
+def _stage(path: str, target: Path, content: str) -> Path | None:
+    """Write ``content`` to a new temp file beside ``target`` and return it.
+
+    Returns None when the directory refuses a temp file but ``target`` is an existing file,
+    which is then written in place as before. The temp file takes ``target``'s permissions, or
+    the umask default of a plain ``open()`` for a new file.
+    """
+    with _write_errors(path):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except FileNotFoundError:
+            mode = None
+        tmp = target.with_name(f".{target.name[:100]}.{os.urandom(4).hex()}.tmp")
+        try:
+            with open(tmp, "x", encoding="utf-8") as fh:
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if mode is not None:
+                os.chmod(tmp, mode)
+        except PermissionError:
+            tmp.unlink(missing_ok=True)
+            if mode is not None and os.access(target, os.W_OK):
+                return None
+            raise
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    return tmp
+
+
+@contextmanager
+def _write_errors(path: str) -> Iterator[None]:
+    """Turn an OSError while writing ``path`` into the CLI's clean ``Could not write`` error."""
+    try:
+        yield
     except FileExistsError as exc:
         # mkdir(exist_ok=True) raises this only when a parent on the path is a file.
         reason = f"{exc.filename} is not a directory"
@@ -49,12 +125,10 @@ def _emit_analysis(result, output_path: str | None, report_path: str | None) -> 
     from .reporting import build_markdown_report
 
     result_json = json.dumps(result.to_dict(), indent=2)
-    if output_path:
-        _write_text(output_path, result_json + "\n")
-    else:
-        click.echo(result_json)
+    writes = [(output_path or "-", result_json + "\n")]
     if report_path:
-        _write_text(report_path, build_markdown_report(result))
+        writes.append((report_path, build_markdown_report(result)))
+    _write_outputs(writes)
 
 
 # `--help` sections for commands with many options. Order here is the order in --help.
