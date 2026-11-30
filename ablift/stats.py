@@ -728,10 +728,13 @@ def default_guardrail_sequential_tau(
     ``0.01 * sqrt(p (1 - p))``. That floor only binds below a ~1% average rate, so guardrails
     at common rates keep ``default_sequential_tau`` exactly.
 
-    Like the 10% default it depends on the data only through the average of the two rates,
-    which carries no information on their difference under the null. It is checked against a
-    tau fixed in advance at the true rate in ``tests/test_sequential_tau.py``. ARPU and ratio
-    guardrails use ``default_sequential_tau`` unchanged.
+    Like the 10% default it depends on the data only through the average of the two rates.
+    With equal arm sizes that average carries no information on their difference under the
+    null; with uneven arms it does, a little. It is checked against a tau fixed in advance at
+    the true rate in ``tests/test_sequential_tau.py``. At rare rates with uneven traffic
+    splits (e.g. 90/10) even that fixed-tau test can exceed alpha early on, because the small
+    arm's variance estimate at 0-1 events is too small (issue #119). ARPU and ratio guardrails
+    use ``default_sequential_tau`` unchanged.
     """
     tau = default_sequential_tau(metric, control_mean, treatment_mean, se)
     if metric != "conversion_rate":
