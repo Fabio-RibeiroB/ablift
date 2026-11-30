@@ -55,7 +55,7 @@ For analysis inputs:
 - `alpha` must be in `(0, 1)`; `sequential_tau` must be positive (and is only valid for `sequential`)
 - for `arpu`, each variant must also include `revenue_sum` and `revenue_sum_squares`
 - for `ratio`, each variant must include `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, and `numerator_denominator_sum`
-- every sum and sum of squares (ARPU, ratio and CUPED fields) must be a finite number no larger than `1e150` in magnitude, so that squaring it cannot overflow; rescale larger values (for example to thousands of the unit), which leaves sequential and fixed-horizon results unchanged. An analysis whose inputs are still too extreme to compute exits `1` with an `Error:` naming the problem rather than emitting `NaN` or `Infinity`
+- every sum and sum of squares (ARPU, ratio and CUPED fields) must be a finite number no larger than `1e150` in magnitude, so that squaring it cannot overflow; rescale larger values (for example to thousands of the unit), which leaves sequential and fixed-horizon results unchanged. Counts (`visitors`, `conversions`) above `1e150` are rejected too, in `ablift analyze` and `ablift srm`. An analysis whose inputs are still too extreme to compute exits `1` with an `Error:` naming the problem rather than emitting `NaN` or `Infinity`
 
 Bayesian defaults:
 - posterior sample count defaults to `50000`, and `samples × variants` may not exceed 20,000,000 (about 160 MB per array); larger values are rejected with the maximum for your variant count

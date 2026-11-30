@@ -32,6 +32,7 @@ from .stats import (
     adjust_p_values,
     aggregated_arpu_tail_diagnostics,
     check_aggregate_magnitude,
+    check_count_magnitude,
     compute_cuped_adjustment,
     delta_ratio_z_test,
     e_bh_adjusted_p_values,
@@ -71,6 +72,14 @@ def _check_revenue_sums(variant: VariantInput, label: str) -> None:
         if not _is_finite_number(value):
             raise ValueError(f"{label}{field_name} must be a finite number for {variant.name}.")
         check_aggregate_magnitude(value, f"{label}{field_name} for {variant.name}")
+
+
+def _check_counts(variant: VariantInput, label: str) -> None:
+    """Visitors and conversions must be small enough to square without overflow."""
+    for field_name in ("visitors", "conversions"):
+        check_count_magnitude(
+            getattr(variant, field_name), f"{label}{field_name} for {variant.name}"
+        )
 
 
 def _split_arms(variants: list[VariantInput]) -> tuple[VariantInput, list[VariantInput]]:
@@ -357,6 +366,7 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
     for variant in variants:
         if isinstance(variant.visitors, bool) or variant.visitors <= 0:
             raise ValueError(f"{label}: visitors must be positive for {variant.name}.")
+        _check_counts(variant, f"{label}: ")
         if metric == "conversion_rate":
             if isinstance(variant.conversions, bool) or variant.conversions < 0:
                 raise ValueError(f"{label}: conversions must be non-negative for {variant.name}.")
@@ -458,6 +468,7 @@ def validate_input(inp: AnalysisInput) -> None:
     for variant in inp.variants:
         if variant.visitors <= 0:
             raise ValueError(f"visitors must be positive for {variant.name}.")
+        _check_counts(variant, "")
         if variant.conversions < 0:
             raise ValueError(f"conversions must be non-negative for {variant.name}.")
         if variant.conversions > variant.visitors:
@@ -781,6 +792,8 @@ def evaluate_srm(
     variants: list[VariantInput],
     expected_split: list[float] | dict[str, float] | None = None,
 ) -> SrmResult:
+    for variant in variants:
+        check_count_magnitude(variant.visitors, f"visitors for {variant.name}")
     proportions = resolve_expected_proportions(variants, expected_split)
     observed = [v.visitors for v in variants]
     total = float(sum(observed))

@@ -12,13 +12,30 @@ import numpy as np
 MAX_AGGREGATE_MAGNITUDE = 1e150
 
 
+def _describe_number(value: float) -> str:
+    """``value`` exactly enough to tell it apart from any other, even past the float range."""
+    if isinstance(value, int) and abs(value) > 10**21:
+        return f"a {len(str(abs(value)))}-digit integer"
+    return repr(value) if isinstance(value, float) else str(value)
+
+
 def check_aggregate_magnitude(value: float, what: str) -> None:
     """Reject a finite aggregate too large to square, naming it as ``what``."""
     if abs(value) > MAX_AGGREGATE_MAGNITUDE:
         raise ValueError(
-            f"{what} is {value:.6g}, beyond the supported magnitude of "
+            f"{what} is {_describe_number(value)}, beyond the supported magnitude of "
             f"{MAX_AGGREGATE_MAGNITUDE:.0e}. Rescale the values (for example to thousands of "
             "the unit); sequential and fixed-horizon results do not depend on the unit."
+        )
+
+
+def check_count_magnitude(value: int, what: str) -> None:
+    """Reject a count (visitors, conversions) too large to square, naming it as ``what``."""
+    if abs(value) > MAX_AGGREGATE_MAGNITUDE:
+        raise ValueError(
+            f"{what} is {_describe_number(value)}, beyond the largest supported count of "
+            f"{MAX_AGGREGATE_MAGNITUDE:.0e}. Check that the column holds a count of users or "
+            "events."
         )
 
 
