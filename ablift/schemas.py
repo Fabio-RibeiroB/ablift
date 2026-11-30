@@ -407,6 +407,15 @@ def _comparison_result_schema() -> dict[str, Any]:
                     "undefined (control is 0, or its 95% posterior interval contains 0)."
                 ),
             },
+            "sequential_tau": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "description": (
+                    "Sequential only: the mSPRT mixing scale this comparison used, given or "
+                    "default, in the metric's unit; null for other methods. 0 only for an ARPU "
+                    "or ratio comparison whose means and standard error are all 0."
+                ),
+            },
         },
         "required": [
             "treatment",
@@ -431,6 +440,7 @@ def _comparison_result_schema() -> dict[str, Any]:
             "ci_high",
             "relative_ci_low",
             "relative_ci_high",
+            "sequential_tau",
         ],
         "additionalProperties": False,
     }
@@ -512,6 +522,20 @@ def build_analyze_input_schema() -> dict[str, Any]:
                         "minimum": 0,
                         "default": 0.0,
                     },
+                    "sequential_tau": {
+                        "type": ["number", "null"],
+                        "exclusiveMinimum": 0,
+                        "default": None,
+                        "description": (
+                            "mSPRT mixing parameter for this guardrail (prior std on the "
+                            "absolute effect, in its metric's unit). Only applies when "
+                            "method='sequential'; defaults to 10% of the average of its two "
+                            "arms' rates or means, and for conversion_rate to at least "
+                            "0.01 * sqrt(p * (1 - p)) at their average rate p, so it does not "
+                            "collapse at rare rates. Never inherited from the primary metric's "
+                            "sequential_tau."
+                        ),
+                    },
                     "variants": {
                         "type": "array",
                         "minItems": 2,
@@ -530,6 +554,18 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "properties": {
                     "name": {"type": "string", "minLength": 1},
                     "metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+                    "sequential_tau": {
+                        "type": ["number", "null"],
+                        "exclusiveMinimum": 0,
+                        "default": None,
+                        "description": (
+                            "mSPRT mixing parameter for this secondary metric (prior std on the "
+                            "absolute effect, in its metric's unit). Only applies when "
+                            "method='sequential'; defaults to 10% of the average of its two "
+                            "arms' rates or means. Never inherited from the primary metric's "
+                            "sequential_tau."
+                        ),
+                    },
                     "variants": {
                         "type": "array",
                         "minItems": 2,
@@ -623,9 +659,10 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "exclusiveMinimum": 0,
                 "default": None,
                 "description": (
-                    "mSPRT mixing parameter (prior std on absolute effect). Only applies when "
-                    "method='sequential'; defaults to 10% of the average of the two arms' "
-                    "rates or means."
+                    "mSPRT mixing parameter (prior std on absolute effect) for the primary "
+                    "metric only. Only applies when method='sequential'; defaults to 10% of "
+                    "the average of the two arms' rates or means. Secondary metrics and "
+                    "statistical guardrails set their own."
                 ),
             },
             "variants": {

@@ -141,11 +141,13 @@ class SequentialReportTests(unittest.TestCase):
 
     def test_tau_default_text_when_none(self):
         report = _report(method="sequential")
-        self.assertIn("mSPRT tau: `default (10% of the average arm rate or mean)`", report)
+        self.assertIn(
+            "mSPRT tau (primary metric): `default (10% of the average arm rate or mean)`", report
+        )
 
     def test_tau_value_when_set(self):
         report = _report(method="sequential", sequential_tau=0.02)
-        self.assertIn("mSPRT tau: `0.02`", report)
+        self.assertIn("mSPRT tau (primary metric): `0.02`", report)
 
     def test_bonferroni_with_multiple_variants(self):
         report = _report(

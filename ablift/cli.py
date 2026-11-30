@@ -404,7 +404,20 @@ def _drop_unused_method_settings(
         # Only sequential mode has the e-values e-BH needs; Bayesian mode takes no correction.
         if method == "bayesian" or settings.get("correction") == "ebh":
             unused.add("correction")
-    return {k: v for k, v in settings.items() if k not in unused}
+    kept = {k: v for k, v in settings.items() if k not in unused}
+    if method != "sequential":
+        # Statistical guardrails and secondary metrics carry their own sequential_tau. A
+        # threshold guardrail keeps it, so the engine still rejects it as malformed.
+        for key in ("guardrails", "secondary_metrics"):
+            if isinstance(kept.get(key), list):
+                kept[key] = [_drop_submetric_tau(entry) for entry in kept[key]]
+    return kept
+
+
+def _drop_submetric_tau(entry: Any) -> Any:
+    if isinstance(entry, dict) and entry.get("variants") is not None:
+        return {k: v for k, v in entry.items() if k != "sequential_tau"}
+    return entry
 
 
 def _resolve_analyze_input(input_arg: str | None, input_opt: str | None) -> str:
