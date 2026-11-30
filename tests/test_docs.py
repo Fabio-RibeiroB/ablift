@@ -72,6 +72,7 @@ def _run(command: str, workdir: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.slow
 def test_every_documented_ablift_command_runs(tmp_path: Path) -> None:
     """Every `ablift ...` example in README.md and docs/ must succeed as written."""
     (tmp_path / "examples").symlink_to(ROOT / "examples")

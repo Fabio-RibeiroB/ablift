@@ -25,8 +25,8 @@ repos:
         pass_filenames: false
         files: ^(README\.md|docs/|ablift/cli\.py|ablift/reporting\.py|pyproject\.toml|scripts/render_demo\.py|examples/)
       - id: pytest
-        name: pytest
-        entry: uv run pytest
+        name: pytest (fast; CI also runs the slow tests)
+        entry: uv run pytest -m "not slow" -n auto
         language: system
         pass_filenames: false
         stages: [pre-push]
