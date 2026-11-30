@@ -258,7 +258,7 @@ def _zero_control_secondary_and_guardrails(method: str, direction: str = "decrea
             "max_relative_change": 0.5,
             "variants": [
                 {"name": "control", "conversions": 0},
-                {"name": "treatment", "conversions": 10},
+                {"name": "treatment", "conversions": 60},
             ],
         },
         {
@@ -287,23 +287,17 @@ class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
                 self.assertIsNone(threshold["relative_change"])
 
     def test_relative_margin_on_zero_control_is_zero(self):
-        # 0 -> 10 errors per 1000 is an unbounded relative increase: it must fail a
+        # 0 -> 60 errors per 1000 is an unbounded relative increase: it must fail a
         # lower-is-better guardrail whatever the relative tolerance. Before, a control of 0
-        # silently turned the 50% relative margin into an absolute margin of 0.5.
+        # silently turned the 50% relative margin into an absolute margin of 0.5, and the
+        # sequential default tau collapsed to 1e-6 at a zero control (issue #101).
         for method in METHODS:
             with self.subTest(method=method):
                 stat, threshold = _run_cli(_zero_control_secondary_and_guardrails(method))[
                     "guardrails"
                 ]
                 self.assertIn("control is 0", stat["reason"])
-                if method == "sequential":
-                    # The margin is 0, but the default mSPRT tau at a zero conversion
-                    # baseline is 1e-6, so the always-valid interval is too wide to detect
-                    # the regression (issue #95). Check only that the margin-0 significance
-                    # test decided, as it does for max_relative_change 0.
-                    self.assertIn("(p=", stat["reason"])
-                else:
-                    self.assertFalse(stat["passed"], stat["reason"])
+                self.assertFalse(stat["passed"], stat["reason"])
                 self.assertFalse(threshold["passed"], threshold["reason"])
                 self.assertIn("control is 0", threshold["reason"])
 
