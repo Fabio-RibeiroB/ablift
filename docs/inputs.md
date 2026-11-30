@@ -70,7 +70,7 @@ Opt-in recommendations (all methods):
 Sequential defaults:
 - `alpha` defaults to `0.05`
 - `sequential_tau` (CLI `--sequential-tau`) is the mSPRT mixing parameter: the prior standard deviation of the effect on the absolute scale. It defaults to 10% of the control baseline (conversion rate, ARPU, or ratio). Pass it explicitly if you expect much larger or smaller effects.
-- You may look at results as often as you like: the false-positive rate stays at `alpha`.
+- You may look at results as often as you like: the false-positive rate stays at `alpha` for the decisions you take at the run where you stop. To act on rejections collected across several runs, keep the default `bonferroni` or use `holm`; see [what peeking covers](methods.md#multiple-comparisons).
 
 Fixed-horizon defaults (`--method fixed`):
 - `alpha` defaults to `0.05` (Bonferroni-adjusted across `n_variants - 1` comparisons, matching `ablift duration --method fixed`; pick another [correction](methods.md#multiple-comparisons) with `--correction`).
