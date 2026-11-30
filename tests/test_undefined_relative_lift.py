@@ -236,46 +236,47 @@ class BayesianRelativeIntervalTests(unittest.TestCase):
         self.assertIsNone(comp["relative_ci_high"])
 
 
-class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
-    def _payload(self, method: str, direction: str = "decrease") -> dict:
-        payload = _conversion_control_zero(method)
-        payload["variants"][0]["conversions"] = 50
-        payload["variants"][1]["conversions"] = 55
-        payload["secondary_metrics"] = [
-            {
-                "name": "refunds",
-                "metric": "conversion_rate",
-                "variants": [
-                    {"name": "control", "conversions": 0},
-                    {"name": "treatment", "conversions": 10},
-                ],
-            }
-        ]
-        payload["guardrails"] = [
-            {
-                "name": "errors",
-                "metric": "conversion_rate",
-                "direction": direction,
-                "max_relative_change": 0.5,
-                "variants": [
-                    {"name": "control", "conversions": 0},
-                    {"name": "treatment", "conversions": 10},
-                ],
-            },
-            {
-                "name": "crashes_threshold",
-                "direction": direction,
-                "max_relative_change": 0.5,
-                "control": 0.0,
-                "treatment": 0.01,
-            },
-        ]
-        return payload
+def _zero_control_secondary_and_guardrails(method: str, direction: str = "decrease") -> dict:
+    payload = _conversion_control_zero(method)
+    payload["variants"][0]["conversions"] = 50
+    payload["variants"][1]["conversions"] = 55
+    payload["secondary_metrics"] = [
+        {
+            "name": "refunds",
+            "metric": "conversion_rate",
+            "variants": [
+                {"name": "control", "conversions": 0},
+                {"name": "treatment", "conversions": 10},
+            ],
+        }
+    ]
+    payload["guardrails"] = [
+        {
+            "name": "errors",
+            "metric": "conversion_rate",
+            "direction": direction,
+            "max_relative_change": 0.5,
+            "variants": [
+                {"name": "control", "conversions": 0},
+                {"name": "treatment", "conversions": 10},
+            ],
+        },
+        {
+            "name": "crashes_threshold",
+            "direction": direction,
+            "max_relative_change": 0.5,
+            "control": 0.0,
+            "treatment": 0.01,
+        },
+    ]
+    return payload
 
+
+class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
     def test_secondary_and_guardrail_comparisons_are_null(self):
         for method in METHODS:
             with self.subTest(method=method):
-                out = _run_cli(self._payload(method))
+                out = _run_cli(_zero_control_secondary_and_guardrails(method))
                 sec = out["secondary_metrics"][0]["comparisons"][0]
                 for field in REL_FIELDS:
                     self.assertIsNone(sec[field], f"secondary {field}")
@@ -291,7 +292,9 @@ class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
         # silently turned the 50% relative margin into an absolute margin of 0.5.
         for method in METHODS:
             with self.subTest(method=method):
-                stat, threshold = _run_cli(self._payload(method))["guardrails"]
+                stat, threshold = _run_cli(_zero_control_secondary_and_guardrails(method))[
+                    "guardrails"
+                ]
                 self.assertIn("control is 0", stat["reason"])
                 if method == "sequential":
                     # The margin is 0, but the default mSPRT tau at a zero conversion
@@ -307,16 +310,16 @@ class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
     def test_zero_control_improvement_passes(self):
         for method in METHODS:
             with self.subTest(method=method):
-                stat, threshold = _run_cli(self._payload(method, direction="increase"))[
-                    "guardrails"
-                ]
+                stat, threshold = _run_cli(
+                    _zero_control_secondary_and_guardrails(method, direction="increase")
+                )["guardrails"]
                 self.assertTrue(stat["passed"], stat["reason"])
                 self.assertTrue(threshold["passed"], threshold["reason"])
 
     def test_both_arms_zero_guardrail_passes(self):
         for method in METHODS:
             with self.subTest(method=method):
-                payload = self._payload(method)
+                payload = _zero_control_secondary_and_guardrails(method)
                 payload["guardrails"][0]["variants"][1]["conversions"] = 0
                 payload["guardrails"][1]["treatment"] = 0.0
                 stat, threshold = _run_cli(payload)["guardrails"]
@@ -391,7 +394,7 @@ class ReportRenderingTests(unittest.TestCase):
     def test_report_shows_na_for_undefined_relative_lift(self):
         for method in METHODS:
             with self.subTest(method=method):
-                payload = SecondaryAndGuardrailRelativeLiftTests()._payload(method)
+                payload = _zero_control_secondary_and_guardrails(method)
                 payload["variants"][0]["conversions"] = 0
                 report = build_markdown_report(analyze(parse_payload(payload)))
                 self.assertIn("Relative lift: n/a", report)
