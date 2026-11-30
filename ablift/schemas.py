@@ -163,7 +163,10 @@ def _comparison_result_schema() -> dict[str, Any]:
             "control_rate": {"type": "number"},
             "treatment_rate": {"type": "number"},
             "absolute_lift": {"type": "number"},
-            "relative_lift": {"type": "number"},
+            "relative_lift": {
+                "type": ["number", "null"],
+                "description": "absolute_lift / |control_rate|; null when control_rate is 0.",
+            },
             "p_value": {"type": ["number", "null"]},
             "raw_p_value": {"type": ["number", "null"]},
             "test_statistic": {"type": ["number", "null"]},
@@ -177,8 +180,20 @@ def _comparison_result_schema() -> dict[str, Any]:
             "multi_arm_expected_loss": {"type": ["number", "null"]},
             "ci_low": {"type": ["number", "null"]},
             "ci_high": {"type": ["number", "null"]},
-            "relative_ci_low": {"type": ["number", "null"]},
-            "relative_ci_high": {"type": ["number", "null"]},
+            "relative_ci_low": {
+                "type": ["number", "null"],
+                "description": (
+                    "Bayesian only; null for other methods and when the relative lift is "
+                    "undefined (control is 0, or its 95% posterior interval contains 0)."
+                ),
+            },
+            "relative_ci_high": {
+                "type": ["number", "null"],
+                "description": (
+                    "Bayesian only; null for other methods and when the relative lift is "
+                    "undefined (control is 0, or its 95% posterior interval contains 0)."
+                ),
+            },
         },
         "required": [
             "treatment",
@@ -629,7 +644,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "direction": {"type": "string", "enum": ["decrease", "increase"]},
                     "control": {"type": "number"},
                     "treatment": {"type": "number"},
-                    "relative_change": {"type": "number"},
+                    "relative_change": {
+                        "type": ["number", "null"],
+                        "description": "Relative change vs control; null when control is 0.",
+                    },
                     "max_relative_change": {"type": "number", "minimum": 0},
                     "passed": {"type": "boolean"},
                     "reason": {"type": "string"},

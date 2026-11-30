@@ -3,7 +3,9 @@ from __future__ import annotations
 from .models import AnalysisResult, ComparisonResult, GuardrailResult
 
 
-def _fmt_pct(value: float) -> str:
+def _fmt_pct(value: float | None) -> str:
+    if value is None:
+        return "n/a"
     return f"{value * 100:.3f}%"
 
 
@@ -98,6 +100,14 @@ def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
     return lines
 
 
+def _fmt_allowed(g: GuardrailResult) -> str:
+    allowed = _fmt_pct(g.max_relative_change)
+    if g.control == 0 and g.max_relative_change != 0:
+        # A relative limit on a control of 0 is an absolute margin of 0.
+        allowed += " (0 absolute: control is 0)"
+    return allowed
+
+
 def _guardrail_lines(guardrails: list[GuardrailResult], method: str) -> list[str]:
     if not guardrails:
         return ["No guardrails provided."]
@@ -118,7 +128,7 @@ def _guardrail_lines(guardrails: list[GuardrailResult], method: str) -> list[str
                 f"  - control: {g.control}",
                 f"  - treatment: {g.treatment}",
                 f"  - relative change: {_fmt_pct(g.relative_change)}",
-                f"  - allowed: {_fmt_pct(g.max_relative_change)}",
+                f"  - allowed: {_fmt_allowed(g)}",
             ]
         )
         if g.comparison is not None:

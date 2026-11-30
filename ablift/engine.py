@@ -852,12 +852,30 @@ def _submetric_analysis_input(
     )
 
 
-def _relative_change(control: float, treatment: float) -> float:
-    return (treatment - control) / abs(control) if control != 0 else treatment - control
+def _relative(diff: float, control: float) -> float | None:
+    """``diff`` relative to ``|control|``, or ``None`` when that is undefined (control is 0)."""
+    if control == 0:
+        return None
+    rel = diff / abs(control)
+    return rel if math.isfinite(rel) else None
+
+
+def _relative_change(control: float, treatment: float) -> float | None:
+    return _relative(treatment - control, control)
 
 
 def _regression_margin(max_relative_change: float, control: float) -> float:
-    return max_relative_change * abs(control) if control != 0 else max_relative_change
+    """Absolute regression margin for a relative limit. A relative limit on a control of 0
+    allows no change at all, so the margin is 0 then (any regression counts)."""
+    return max_relative_change * abs(control)
+
+
+def _zero_control_note(control: float, max_relative_change: float) -> str:
+    """Note for a guardrail reason when a control of 0 turns a non-zero relative limit into
+    a margin of 0. A limit of 0 already allows no regression, so it gets no note."""
+    if control == 0 and max_relative_change != 0:
+        return "control is 0, so a relative limit allows no regression"
+    return ""
 
 
 def _evaluate_statistical_guardrail(
@@ -894,9 +912,11 @@ def _evaluate_statistical_guardrail(
             diff = t_draws - draws[0]
             prob = float(np.mean(diff > margin if direction == "decrease" else diff < -margin))
             passed = prob < prob_threshold
+            note = _zero_control_note(rates[0], item.max_relative_change)
+            note = f"; {note}" if note else ""
             detail = (
                 f"(P(regressed > {limit})={prob:.3f} "
-                f"{'<' if passed else '>='} {prob_threshold:.3f})"
+                f"{'<' if passed else '>='} {prob_threshold:.3f}{note})"
             )
             reason = (
                 f"No statistically significant regression {detail}"
@@ -908,7 +928,10 @@ def _evaluate_statistical_guardrail(
         comparisons, _ = _run_metric_comparisons(sub_inp, control, treatments)
         for comp in comparisons:
             margin = _regression_margin(item.max_relative_change, comp.control_rate)
-            if item.max_relative_change == 0.0:
+            # Branch on the effective margin, not the configured limit: a control of 0 makes
+            # every relative limit a margin of 0, and the significance test and the interval
+            # bound can disagree at 0 (Fisher's exact p vs the Newcombe interval).
+            if margin == 0.0:
                 lift = comp.absolute_lift
                 regressed = bool(comp.significant) and (
                     lift > 0 if direction == "decrease" else lift < 0
@@ -929,6 +952,8 @@ def _evaluate_statistical_guardrail(
                 else:
                     op = beyond if regressed else {">": "<=", "<": ">="}[beyond]
                     detail = f"interval {name} bound {bound:.6g} {op} {cut:.6g}"
+            if note := _zero_control_note(comp.control_rate, item.max_relative_change):
+                detail += f"; {note}"
             verdict = "Statistically" if regressed else "No statistically"
             reason = f"{verdict} significant regression beyond {limit} ({detail})"
             verdicts.append((comp, not regressed, reason))
@@ -939,7 +964,7 @@ def _evaluate_statistical_guardrail(
             direction=direction,
             control=comp.control_rate,
             treatment=comp.treatment_rate,
-            relative_change=float(_relative_change(comp.control_rate, comp.treatment_rate)),
+            relative_change=_relative_change(comp.control_rate, comp.treatment_rate),
             max_relative_change=item.max_relative_change,
             passed=passed,
             reason=reason,
@@ -965,23 +990,31 @@ def evaluate_guardrails(inp: AnalysisInput) -> list[GuardrailResult]:
 
         assert item.control is not None and item.treatment is not None
         relative_change = _relative_change(item.control, item.treatment)
-        if direction == "decrease":
+        if relative_change is None:
+            # Control is 0: any move in the bad direction is unbounded in relative terms.
+            change = item.treatment - item.control
+            passed = change <= 0 if direction == "decrease" else change >= 0
+        elif direction == "decrease":
             passed = relative_change <= item.max_relative_change
+        else:
+            passed = relative_change >= -item.max_relative_change
+        if direction == "decrease":
             reason = (
                 "Within allowed increase" if passed else "Guardrail worsened above allowed increase"
             )
         else:
-            passed = relative_change >= -item.max_relative_change
             reason = (
                 "Within allowed decrease" if passed else "Guardrail dropped below allowed decrease"
             )
+        if note := _zero_control_note(item.control, item.max_relative_change):
+            reason += f" ({note})"
         results.append(
             GuardrailResult(
                 name=item.name,
                 direction=direction,
                 control=item.control,
                 treatment=item.treatment,
-                relative_change=float(relative_change),
+                relative_change=relative_change,
                 max_relative_change=item.max_relative_change,
                 passed=passed,
                 reason=reason,
@@ -1011,7 +1044,7 @@ def _comparison(
     **stats: Any,
 ) -> ComparisonResult:
     diff = treatment_rate - control_rate
-    stats.setdefault("relative_lift", diff / max(abs(control_rate), 1e-12))
+    stats.setdefault("relative_lift", _relative(diff, control_rate))
     return ComparisonResult(
         treatment=treatment.name,
         control=control.name,
@@ -1021,6 +1054,15 @@ def _comparison(
         absolute_lift=diff,
         **stats,
     )
+
+
+# Share of the control's posterior allowed on the wrong side of 0 before the relative
+# interval is reported as null: the control's 95% interval must exclude 0.
+_RELATIVE_CI_TAIL = 0.025
+
+
+def _finite_or_none(values: np.ndarray) -> list[float | None]:
+    return [float(v) if math.isfinite(v) else None for v in values]
 
 
 def _summarize_bayesian_draws(
@@ -1064,6 +1106,18 @@ def _summarize_bayesian_draws(
 
     control_rate, c = rates[0], draws[0]
     diff, rel = best, buf  # free to reuse as scratch now
+    # Fieller-style: diff / |control| has a meaningful 95% interval only when the control's
+    # own 95% interval excludes 0, i.e. under 2.5% of its draws are on the wrong side of 0.
+    # Requiring every draw to clear 0 nulled the interval whenever a single draw out of
+    # thousands crossed it, which made the result depend on the seed.
+    relative_defined = control_rate != 0 and (
+        np.count_nonzero(
+            np.less_equal(c, 0.0, out=mask)
+            if control_rate > 0
+            else np.greater_equal(c, 0.0, out=mask)
+        )
+        < _RELATIVE_CI_TAIL * n
+    )
     comparisons: list[ComparisonResult] = []
     for i, (treatment, t_rate, t) in enumerate(
         zip(treatments, rates[1:], draws[1:], strict=True), start=1
@@ -1071,9 +1125,13 @@ def _summarize_bayesian_draws(
         p_win = float(np.count_nonzero(np.greater(t, c, out=mask)) / n)
         expected_loss = float(np.mean(np.maximum(np.subtract(c, t, out=diff), 0.0, out=diff)))
         np.subtract(t, c, out=diff)
-        np.divide(diff, np.clip(c, 1e-12, None, out=rel), out=rel)
+        rel_ci_low = rel_ci_high = None
+        if relative_defined:
+            np.divide(diff, np.abs(c, out=rel), out=rel)
+            rel_ci_low, rel_ci_high = _finite_or_none(
+                np.quantile(rel, [0.025, 0.975], overwrite_input=True)
+            )
         ci_low, ci_high = np.quantile(diff, [0.025, 0.975], overwrite_input=True)
-        rel_ci_low, rel_ci_high = np.quantile(rel, [0.025, 0.975], overwrite_input=True)
         comparisons.append(
             _comparison(
                 control,
@@ -1081,15 +1139,14 @@ def _summarize_bayesian_draws(
                 metric,
                 control_rate,
                 t_rate,
-                relative_lift=(t_rate - control_rate) / max(control_rate, 1e-12),
                 probability_beats_control=p_win,
                 expected_loss=expected_loss,
                 probability_best=float(prob_best[i]),
                 multi_arm_expected_loss=losses[i],
                 ci_low=float(ci_low),
                 ci_high=float(ci_high),
-                relative_ci_low=float(rel_ci_low),
-                relative_ci_high=float(rel_ci_high),
+                relative_ci_low=rel_ci_low,
+                relative_ci_high=rel_ci_high,
             )
         )
     return comparisons, bayesian_arms

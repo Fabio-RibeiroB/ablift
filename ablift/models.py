@@ -97,7 +97,8 @@ class ComparisonResult:
     control_rate: float
     treatment_rate: float
     absolute_lift: float
-    relative_lift: float
+    # None when the control is 0: a change relative to 0 is undefined.
+    relative_lift: float | None
     p_value: float | None = None
     raw_p_value: float | None = None
     test_statistic: float | None = None
@@ -129,7 +130,7 @@ class GuardrailResult:
     direction: str
     control: float
     treatment: float
-    relative_change: float
+    relative_change: float | None  # None when the control is 0
     max_relative_change: float
     passed: bool
     reason: str
