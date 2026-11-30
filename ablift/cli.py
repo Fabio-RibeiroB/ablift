@@ -455,7 +455,7 @@ def _load_analysis_payload(
         if _stdin_format(raw, input_format) == "json":
             return load_json(raw)
         mapping = column_mapping()
-        rows = read_csv_text(raw, mapping)
+        rows = read_csv_text(raw, mapping, variants=True)
         payload = build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
         if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
             payload["experiment_name"] = "stdin"
@@ -468,9 +468,9 @@ def _load_analysis_payload(
     mapping = column_mapping()
     if input_format == "csv":
         text = Path(input_path).read_text(encoding="utf-8-sig")
-        rows = read_csv_text(text, mapping)
+        rows = read_csv_text(text, mapping, variants=True)
     elif suffix in {".csv", ".xlsx", ".xlsm"}:
-        rows = read_table(input_path, sheet=sheet, mapping=mapping)
+        rows = read_table(input_path, sheet=sheet, mapping=mapping, variants=True)
     else:
         raise click.ClickException("Unsupported analysis input. Use .json, .csv, .xlsx, or .xlsm.")
 
