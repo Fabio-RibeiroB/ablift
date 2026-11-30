@@ -67,6 +67,29 @@ class StateError(ValueError):
     """A state file that cannot be used, or a look that breaks it (exit code 1)."""
 
 
+class TauPins:
+    """Each treatment's mSPRT tau: pinned at earlier looks, and the one this look used.
+
+    A treatment's tau is pinned at its first look, unless that look's default came from data
+    with no signal (both means 0, or a conversion tau at its floor; see
+    ``stats.default_sequential_tau_is_degenerate``). That default is recomputed at each look
+    until the data is non-degenerate, and pinned then. An explicit ``--sequential-tau`` is
+    always pinned.
+    """
+
+    def __init__(self, pinned: dict[str, float | None]) -> None:
+        self._pinned = dict(pinned)
+        self.used: dict[str, float] = {}
+        self.pin: dict[str, bool] = {}
+
+    def pinned(self, treatment: str) -> float | None:
+        return self._pinned.get(treatment)
+
+    def use(self, treatment: str, tau: float, *, pin: bool) -> None:
+        self.used[treatment] = tau
+        self.pin[treatment] = pin
+
+
 class LookHistory:
     """The recorded looks of one sequential experiment, read from (and written to) ``path``.
 
@@ -161,7 +184,7 @@ class LookHistory:
             )
         if inp.sequential_tau is not None:
             for name, pinned in self._data["sequential_tau"].items():
-                if name in treatments and pinned != inp.sequential_tau:
+                if name in treatments and pinned is not None and pinned != inp.sequential_tau:
                     out.append(
                         f"sequential_tau: {pinned!r} for {name} at earlier looks, "
                         f"{inp.sequential_tau!r} now"
@@ -184,12 +207,12 @@ class LookHistory:
                     )
         return out
 
-    def sequential_taus(self) -> dict[str, float]:
+    def sequential_taus(self) -> TauPins:
         """Each treatment's tau from earlier looks, so a data-dependent default stays fixed.
 
-        The engine fills in the tau it uses for any treatment not yet in the returned dict.
+        The engine records in the returned ``TauPins`` the tau it uses for each treatment.
         """
-        return {} if self._data is None else dict(self._data["sequential_tau"])
+        return TauPins({} if self._data is None else self._data["sequential_tau"])
 
     def stopping_rule(self, correction: str) -> str:
         return "running_max" if correction in STICKY_CORRECTIONS else "current_look"
@@ -237,14 +260,17 @@ class LookHistory:
         comparisons: list[ComparisonResult],
         *,
         correction: str,
-        sequential_taus: dict[str, float],
+        sequential_taus: TauPins,
     ) -> dict[str, Any]:
         """The ``analysis_settings.sequential_state`` object for this look."""
         return {
             "look_number": self.look_number,
             "previous_looks": [dict(look) for look in self.looks],
             "stopping_rule": self.stopping_rule(correction),
-            "sequential_tau": {c.treatment: sequential_taus[c.treatment] for c in comparisons},
+            "sequential_tau": {c.treatment: sequential_taus.used[c.treatment] for c in comparisons},
+            "sequential_tau_pinned": {
+                c.treatment: sequential_taus.pin[c.treatment] for c in comparisons
+            },
             "running_max_e_values": self.running_max_e_values(comparisons),
             "forced": self.forced,
             "mismatches": list(self.mismatches),
@@ -279,8 +305,13 @@ class LookHistory:
             }
         else:
             data = {**self._data, "looks": list(self.looks)}
-        # The config keeps the first look's taus; a treatment added by a forced look gets its own.
-        data["sequential_tau"] = {**seq["sequential_tau"], **data["sequential_tau"]}
+        # A pinned tau is kept; one still unpinned (null) takes this look's when it is pinnable.
+        # A treatment added by a forced look gets its own.
+        taus = dict(data["sequential_tau"])
+        for name, tau in seq["sequential_tau"].items():
+            if taus.get(name) is None:
+                taus[name] = tau if seq["sequential_tau_pinned"][name] else None
+        data["sequential_tau"] = taus
         fields = COUNT_FIELDS.get(inp.primary_metric, ("visitors",))
         running = seq["running_max_e_values"]
         data["looks"].append(
@@ -305,6 +336,8 @@ class LookHistory:
                 ),
             }
         )
+        # Never write a file the loader (and the schema) would reject at the next look.
+        _validate(data, self.path)
         return json.dumps(data, indent=2) + "\n"
 
 
@@ -348,8 +381,12 @@ def _validate(data: Any, path: str) -> None:
     if not _is_str_list(data["treatments"]) or not data["treatments"]:
         raise fail("treatments must be a non-empty list of variant names.")
     taus: Any = data["sequential_tau"]
-    if not isinstance(taus, dict) or not all(_is_number(t) and t > 0 for t in taus.values()):
-        raise fail("sequential_tau must map treatments to positive numbers.")
+    if not isinstance(taus, dict) or not all(
+        t is None or (_is_number(t) and t > 0) for t in taus.values()
+    ):
+        raise fail(
+            "sequential_tau must map treatments to positive numbers (or null while unpinned)."
+        )
     looks: Any = data["looks"]
     if not isinstance(looks, list) or not looks:
         raise fail("looks must be a non-empty list.")

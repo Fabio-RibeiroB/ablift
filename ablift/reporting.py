@@ -671,12 +671,16 @@ def _sequential_state_lines(seq: dict | None) -> list[str]:
         if seq["stopping_rule"] == "running_max"
         else "decided on this look's e-values"
     )
-    taus = ", ".join(f"`{name}` {tau:.6g}" for name, tau in seq["sequential_tau"].items())
+    pinned = seq["sequential_tau_pinned"]
+    taus = ", ".join(
+        f"`{name}` {tau:.6g}" + ("" if pinned[name] else " (not fixed yet: no signal in the data)")
+        for name, tau in seq["sequential_tau"].items()
+    )
     maxima = ", ".join(f"`{name}` {e:.4g}" for name, e in seq["running_max_e_values"].items())
     lines = [
         f"- Look: {seq['look_number']} ({len(seq['previous_looks'])} earlier look(s) in the "
         f"state file); {rule}",
-        f"- mSPRT tau per treatment (fixed at the first look): {taus}",
+        f"- mSPRT tau per treatment (fixed at its first look with signal): {taus}",
         f"- Running max e-value: {maxima}",
     ]
     if seq["forced"]:

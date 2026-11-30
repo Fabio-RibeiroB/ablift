@@ -470,3 +470,104 @@ class TestSchemas:
         result = CliRunner().invoke(cli, ["schema", "sequential-state"])
         schema = ok(result)
         assert schema["properties"]["state_schema_version"]["const"] == "1"
+
+
+def arpu_input(path: Path, revenue: dict[str, tuple[int, float, float]]) -> str:
+    """Write an ARPU look: (visitors, revenue_sum, revenue_sum_squares) per arm."""
+    variants = [
+        {"name": name, "visitors": n, "revenue_sum": s, "revenue_sum_squares": ss,
+         "is_control": i == 0}
+        for i, (name, (n, s, ss)) in enumerate(revenue.items())
+    ]  # fmt: skip
+    payload = {
+        "experiment_name": "rev",
+        "method": "sequential",
+        "primary_metric": "arpu",
+        "variants": variants,
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return str(path)
+
+
+def plain_e_value(data: str, *extra: str) -> float:
+    """This look's e-value without --state (the default tau from this look's data)."""
+    out = ok(CliRunner().invoke(cli, ["analyze", data, "--no-config", *extra]))
+    return out["comparisons"][0]["e_value"]
+
+
+class TestDegenerateFirstLook:
+    """A default tau from data with no signal (both means 0) is not pinned (review of #116)."""
+
+    def test_zero_conversion_first_look_does_not_pin_the_floor_tau(self, tmp_path):
+        ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
+        assert read_state(tmp_path)["sequential_tau"] == {"B": None}
+
+        later = {"control": (50000, 2000), "B": (50000, 3000)}  # 4% vs 6%
+        out = ok(run_look(tmp_path, later))
+
+        expected = plain_e_value(write_input(tmp_path / "plain.json", later))
+        assert expected > 1e40
+        assert out["comparisons"][0]["e_value"] == expected
+        assert out["comparisons"][0]["significant"] is True
+        tau = out["analysis_settings"]["sequential_state"]["sequential_tau"]["B"]
+        assert tau == pytest.approx(0.05 * (0.04 + 0.06))
+        assert read_state(tmp_path)["sequential_tau"] == {"B": tau}
+
+    def test_a_pinned_tau_is_reused_once_the_data_is_non_degenerate(self, tmp_path):
+        ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
+        ok(run_look(tmp_path, LOOK_1))
+        pinned = read_state(tmp_path)["sequential_tau"]["B"]
+        out = ok(run_look(tmp_path, LOOK_2))
+        assert out["analysis_settings"]["sequential_state"]["sequential_tau"]["B"] == pinned
+
+    def test_the_output_says_whether_tau_is_pinned(self, tmp_path):
+        first = ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
+        seq = first["analysis_settings"]["sequential_state"]
+        assert seq["sequential_tau"] == {"B": 1e-6}
+        assert seq["sequential_tau_pinned"] == {"B": False}
+        second = ok(run_look(tmp_path, LOOK_1))
+        assert second["analysis_settings"]["sequential_state"]["sequential_tau_pinned"] == {
+            "B": True
+        }
+
+    def test_an_explicit_tau_is_pinned_even_on_degenerate_data(self, tmp_path):
+        ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}, "--sequential-tau", TAU))
+        assert read_state(tmp_path)["sequential_tau"] == {"B": 0.004}
+
+    def test_an_explicit_tau_after_a_degenerate_look_is_not_a_mismatch(self, tmp_path):
+        ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        assert read_state(tmp_path)["sequential_tau"] == {"B": 0.004}
+
+    def test_zero_revenue_first_look_writes_a_valid_state_and_later_looks_run(self, tmp_path):
+        state = str(tmp_path / "rev.state.json")
+        zero = arpu_input(tmp_path / "d1.json", {"control": (500, 0.0, 0.0), "B": (500, 0.0, 0.0)})
+        ok(CliRunner().invoke(cli, ["analyze", zero, "--no-config", "--state", state]))
+        written = json.loads(Path(state).read_text(encoding="utf-8"))
+        assert validate_json_schema(written, get_schema("sequential-state")) == []
+        assert written["sequential_tau"] == {"B": None}
+
+        later = arpu_input(
+            tmp_path / "d2.json",
+            {"control": (2000, 10000.0, 200000.0), "B": (2000, 12000.0, 260000.0)},
+        )
+        out = ok(CliRunner().invoke(cli, ["analyze", later, "--no-config", "--state", state]))
+        assert out["comparisons"][0]["e_value"] == plain_e_value(later)
+        written = json.loads(Path(state).read_text(encoding="utf-8"))
+        assert written["sequential_tau"]["B"] > 0
+        assert validate_json_schema(written, get_schema("sequential-state")) == []
+
+    @pytest.mark.parametrize("bad", [0.0, -1.0, float("inf"), float("nan")])
+    def test_a_tau_the_loader_would_reject_is_never_written(self, tmp_path, bad):
+        from ablift.engine import analyze, parse_payload
+        from ablift.state import LookHistory, StateError
+
+        data = write_input(tmp_path / "look.json", LOOK_1)
+        inp = parse_payload(json.loads(Path(data).read_text(encoding="utf-8")))
+        history = LookHistory.load(str(tmp_path / "exp.state.json"))
+        result = analyze(inp, history=history)
+        seq = result.analysis_settings.sequential_state
+        assert seq is not None
+        seq["sequential_tau"]["B"] = bad
+        with pytest.raises(StateError, match="sequential_tau"):
+            history.record(inp, result, correction="bonferroni")

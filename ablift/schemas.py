@@ -150,7 +150,19 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
             "sequential_tau": {
                 "type": "object",
                 "additionalProperties": {"type": "number", "exclusiveMinimum": 0},
-                "description": "The mSPRT tau each treatment used, fixed at the first look.",
+                "description": (
+                    "The mSPRT tau each treatment used at this look: the pinned one, or this "
+                    "look's default while it is not pinned yet (see sequential_tau_pinned)."
+                ),
+            },
+            "sequential_tau_pinned": {
+                "type": "object",
+                "additionalProperties": {"type": "boolean"},
+                "description": (
+                    "Per treatment, whether its tau is fixed for later looks. A default tau "
+                    "from data with no signal (both means 0, or a conversion tau at its 1e-6 "
+                    "floor) is not: later looks recompute it until the data is non-degenerate."
+                ),
             },
             "running_max_e_values": {
                 **_E_VALUE_MAP,
@@ -164,6 +176,7 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
             "previous_looks",
             "stopping_rule",
             "sequential_tau",
+            "sequential_tau_pinned",
             "running_max_e_values",
             "forced",
             "mismatches",
@@ -1297,10 +1310,15 @@ def build_sequential_state_schema() -> dict[str, Any]:
             "treatments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
             "sequential_tau": {
                 "type": "object",
-                "additionalProperties": {"type": "number", "exclusiveMinimum": 0},
+                "additionalProperties": {
+                    "anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]
+                },
                 "description": (
                     "The mSPRT tau per treatment, fixed at the treatment's first look; later "
-                    "looks reuse it, and an explicit --sequential-tau must match it."
+                    "looks reuse it, and an explicit --sequential-tau must match it. null "
+                    "while the treatment's looks have had no signal to set the default from "
+                    "(both means 0, or a conversion tau at its 1e-6 floor): each look then "
+                    "recomputes the default until one can be pinned."
                 ),
             },
             "created_at": {"type": "string", "description": "UTC time of the first look."},

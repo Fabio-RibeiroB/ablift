@@ -26,7 +26,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from .state import LookHistory
+    from .state import LookHistory, TauPins
 
 from .stats import (
     CORRECTION_ERROR_RATES,
@@ -39,6 +39,7 @@ from .stats import (
     check_count_magnitude,
     compute_cuped_adjustment,
     default_sequential_tau,
+    default_sequential_tau_is_degenerate,
     delta_ratio_z_test,
     e_bh_adjusted_p_values,
     e_value_threshold,
@@ -860,7 +861,7 @@ def _run_metric_comparisons(
     treatments: list[VariantInput],
     *,
     cuped_arms: dict[str, CupedArm] | None = None,
-    sequential_taus: dict[str, float] | None = None,
+    sequential_taus: TauPins | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
         rates, draws, control_denom_draws = _draw_bayesian_samples(
@@ -875,7 +876,12 @@ def _run_metric_comparisons(
             draws,
             control_denom_draws=control_denom_draws,
         )
-    return _frequentist_comparisons(inp, control, treatments, cuped_arms, sequential_taus), None
+    return (
+        _frequentist_comparisons(
+            inp, control, treatments, cuped_arms=cuped_arms, sequential_taus=sequential_taus
+        ),
+        None,
+    )
 
 
 def _submetric_analysis_input(
@@ -1474,12 +1480,12 @@ def _frequentist_comparisons(
     control: VariantInput,
     treatments: list[VariantInput],
     cuped_arms: dict[str, CupedArm] | None = None,
-    sequential_taus: dict[str, float] | None = None,
+    sequential_taus: TauPins | None = None,
 ) -> list[ComparisonResult]:
     """Multiplicity-adjusted comparisons of each treatment with the control.
 
-    ``sequential_taus`` pins each treatment's mSPRT tau (unless ``sequential_tau`` is set);
-    the tau used for a treatment it lacks is added to it.
+    ``sequential_taus`` holds each treatment's mSPRT tau pinned at earlier looks (used unless
+    ``sequential_tau`` is set) and records the tau this look used, and whether to pin it.
 
     ``sequential`` runs the always-valid mSPRT (Johari et al. 2017). ``fixed`` runs a
     two-proportion z-test (Fisher's exact test for sparse tables) with Newcombe intervals
@@ -1537,14 +1543,22 @@ def _frequentist_comparisons(
                 # evidence, and an interval collapsed onto the difference and 0.
                 se = math.sqrt(var) if var > 0.0 else _mean_rounding_error(c_n, c_mean, t_n, t_mean)
                 exact = se == 0.0
+            pinned = sequential_taus.pinned(treatment.name) if sequential_taus is not None else None
             if inp.sequential_tau is not None:
                 tau = inp.sequential_tau
-            elif sequential_taus is not None and treatment.name in sequential_taus:
-                tau = sequential_taus[treatment.name]
+            elif pinned is not None:
+                tau = pinned
             else:
                 tau = default_sequential_tau(metric, c_mean, t_mean, se)
             if sequential_taus is not None:
-                sequential_taus[treatment.name] = tau
+                # A default from data with no signal yet is recomputed at the next look.
+                sequential_taus.use(
+                    treatment.name,
+                    tau,
+                    pin=inp.sequential_tau is not None
+                    or pinned is not None
+                    or not default_sequential_tau_is_degenerate(metric, c_mean, t_mean),
+                )
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)
             diff_lo = diff_hi = diff
