@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from statistics import NormalDist
 from typing import Any, NamedTuple
 
@@ -405,6 +406,11 @@ def validate_cuped_aggregates(
     return s_yy, s_xx, s_xy
 
 
+_EPS = sys.float_info.epsilon
+# Same bound as engine._ZERO_VARIANCE_ULPS for a single arm's revenue.
+_ZERO_SS_ULPS = 64
+
+
 def compute_cuped_adjustment(
     variants: list[CupedSums],
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
@@ -421,6 +427,10 @@ def compute_cuped_adjustment(
     pooled_s_yy = 0.0
     pooled_s_xx = 0.0
     pooled_s_xy = 0.0
+    # Raw sums of squares: a pooled centred sum this many ulps below them is rounding error,
+    # not variance. A relative bound, so the adjustment does not depend on the unit.
+    y_scale = 0.0
+    x_scale = 0.0
 
     for name, is_ctrl, n, y_sum, y_sum_sq, x_sum, x_sum_sq, xy_sum in variants:
         s_yy, s_xx, s_xy = validate_cuped_aggregates(
@@ -434,14 +444,15 @@ def compute_cuped_adjustment(
         pooled_s_yy += s_yy
         pooled_s_xx += s_xx
         pooled_s_xy += s_xy
+        y_scale += abs(y_sum_sq)
+        x_scale += abs(x_sum_sq)
 
+    x_has_var = pooled_s_xx > _ZERO_SS_ULPS * _EPS * x_scale
+    y_has_var = pooled_s_yy > _ZERO_SS_ULPS * _EPS * y_scale
     x_pool = total_x / max(total_n, 1)
-    if pooled_s_xx > 1e-15:
-        theta = pooled_s_xy / pooled_s_xx
-    else:
-        theta = 0.0
+    theta = pooled_s_xy / pooled_s_xx if x_has_var else 0.0
 
-    if pooled_s_xx > 1e-15 and pooled_s_yy > 1e-15:
+    if x_has_var and y_has_var:
         r_squared = min(max((pooled_s_xy * pooled_s_xy) / (pooled_s_xx * pooled_s_yy), 0.0), 1.0)
     else:
         r_squared = 0.0
@@ -464,7 +475,7 @@ def compute_cuped_adjustment(
         else:
             treatment_xs.append((x_bar, x_var, n))
 
-    if pooled_s_yy > 1e-15:
+    if y_has_var:
         var_red_pct = min(max((1.0 - total_adj_ss / pooled_s_yy) * 100.0, 0.0), 100.0)
     else:
         var_red_pct = 0.0

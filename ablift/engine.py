@@ -1083,9 +1083,17 @@ def build_analysis_settings(
     )
 
 
-def _default_tau(baseline: float) -> float:
-    """Default mSPRT mixing parameter: 10% relative to baseline."""
-    return max(abs(baseline) * 0.1, 1e-6)
+def _default_tau(metric: str, c_mean: float, t_mean: float, se: float) -> float:
+    """Default mSPRT mixing parameter: 10% of the control baseline.
+
+    A conversion rate has no unit, so a zero baseline falls back to an absolute 1e-6. ARPU and
+    ratios do have one (a currency, say), so their fallback scales with the data and the
+    verdict does not depend on the unit: 10% of the treatment mean, or of the standard error
+    when both means are zero.
+    """
+    if metric == "conversion_rate":
+        return max(abs(c_mean) * 0.1, 1e-6)
+    return 0.1 * (abs(c_mean) or abs(t_mean) or se)
 
 
 def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
@@ -1096,23 +1104,31 @@ def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
     """
     if se <= 0 or tau <= 0:
         return 1.0
-    v = se * se
-    t2 = tau * tau
-    exponent = (delta_hat * delta_hat * t2) / (2.0 * v * (v + t2))
-    return math.sqrt(v / (v + t2)) * math.exp(min(exponent, 700.0))
+    # sqrt(v / (v + t2)) * exp(d^2 t2 / (2 v (v + t2))) with v = se^2 and t2 = tau^2, in logs
+    # and with h = sqrt(v + t2): squaring se or tau would overflow or underflow at extreme scales.
+    h = math.hypot(se, tau)
+    exponent = 0.0
+    if delta_hat != 0.0:
+        log_a = math.log(abs(delta_hat)) + math.log(tau) - math.log(se) - math.log(h)
+        exponent = 700.0 if log_a > _LOG_SQRT_1400 else 0.5 * math.exp(2.0 * log_a)
+    return math.exp(math.log(se) - math.log(h) + exponent)
+
+
+# exp(700) is close to the largest double; the mSPRT exponent is capped there.
+_LOG_SQRT_1400 = 0.5 * math.log(1400.0)
 
 
 def always_valid_ci_margin(se: float, tau: float, alpha: float) -> float:
     """Half-width of always-valid confidence interval (Johari et al. 2017)."""
     if se <= 0 or tau <= 0:
         return float("inf")
-    v = se * se
-    t2 = tau * tau
-    rho2 = t2 / v
-    inner = (1.0 / alpha) * math.sqrt(1.0 + rho2)
-    if inner <= 1.0:
+    # se * sqrt((1 + rho2) / rho2 * 2 log(sqrt(1 + rho2) / alpha)) with rho2 = tau^2 / se^2,
+    # written with h = sqrt(se^2 + tau^2) so that no square overflows or underflows.
+    h = math.hypot(se, tau)
+    log_inner = math.log(h) - math.log(se) - math.log(alpha)
+    if log_inner <= 0.0:
         return float("inf")
-    return se * math.sqrt((1.0 + rho2) / rho2 * 2.0 * math.log(inner))
+    return se * (h / tau) * math.sqrt(2.0 * log_inner)
 
 
 def per_comparison_alpha(alpha: float, n_comparisons: int) -> float:
@@ -1161,26 +1177,40 @@ def _frequentist_comparisons(
         diff = t_mean - c_mean
 
         if inp.method == "sequential":
-            if cuped_arms is not None:
-                se = math.sqrt(max(c_var / c_n + t_var / t_n, 1e-18))
-            elif metric == "conversion_rate":
+            exact = False
+            if cuped_arms is None and metric == "conversion_rate":
                 se = adjusted_difference_se(control.conversions, c_n, treatment.conversions, t_n)
-            elif metric == "ratio":
-                se = math.sqrt(max(c_var + t_var, 1e-18))
-            elif c_n < 2 or t_n < 2:
+            elif cuped_arms is None and metric == "arpu" and (c_n < 2 or t_n < 2):
                 # The variance cannot be estimated; se=0 makes the mSPRT report "no evidence"
                 # rather than certainty.
                 se = 0.0
             else:
-                # With zero variance in both arms the floor makes any difference beyond rounding
-                # error decisive, and a rounding-sized difference no evidence at all.
+                # The variance of the difference (a ratio's variance is already per estimator).
+                var = (
+                    c_var + t_var
+                    if cuped_arms is None and metric == "ratio"
+                    else (c_var / c_n + t_var / t_n)
+                )
+                # No absolute floor, so the verdict does not depend on the unit (issue #81).
+                # With zero variance in both arms the rounding term makes any difference beyond
+                # rounding error decisive, and a rounding-sized difference no evidence at all.
+                # se is 0 only when both means are 0 too (or below the smallest double): no
+                # evidence, and an interval collapsed onto the difference and 0.
                 rounding = _mean_rounding_error(c_n, c_mean, t_n, t_mean)
-                se = math.sqrt(max(c_var / c_n + t_var / t_n, 1e-18, rounding * rounding))
-            tau = inp.sequential_tau if inp.sequential_tau is not None else _default_tau(c_mean)
+                se = max(math.sqrt(var), rounding)
+                exact = se == 0.0
+            tau = (
+                inp.sequential_tau
+                if inp.sequential_tau is not None
+                else _default_tau(metric, c_mean, t_mean, se)
+            )
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)
             # Bonferroni-adjusted always-valid p-value: p <= alpha exactly when significant.
             p_value = min(1.0, (inp.alpha / alpha_adj) / e_val) if e_val > 0 else 1.0
+            diff_lo = diff_hi = diff
+            if exact:
+                margin, diff_lo, diff_hi = 0.0, min(diff, 0.0), max(diff, 0.0)
             # An infinite margin means the variance could not be estimated; report no interval
             # rather than +/-inf, which is not valid JSON.
             finite = math.isfinite(margin)
@@ -1195,8 +1225,8 @@ def _frequentist_comparisons(
                     e_value=float(e_val),
                     e_threshold=float(1.0 / alpha_adj),
                     significant=bool(e_val >= 1.0 / alpha_adj),
-                    ci_low=float(diff - margin) if finite else None,
-                    ci_high=float(diff + margin) if finite else None,
+                    ci_low=float(diff_lo - margin) if finite else None,
+                    ci_high=float(diff_hi + margin) if finite else None,
                 )
             )
             continue
