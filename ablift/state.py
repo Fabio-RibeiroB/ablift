@@ -52,6 +52,7 @@ _REQUIRED = (
     *_CONFIG_FIELDS,
     "treatments",
     "sequential_tau",
+    "sequential_tau_explicit",
     "created_at",
     "looks",
 )
@@ -78,6 +79,10 @@ _COMPARISON_NUMBERS = {
 _COMPARISON_INTERVAL = {"ci_low", "ci_high", "running_ci_low", "running_ci_high"}  # or null
 _COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "significant"}
 
+# A pinned default tau more than this factor away from the current look's default, either way,
+# is flagged stale_sequential_tau.
+STALE_TAU_RATIO = 10.0
+
 
 class StateError(ValueError):
     """A state file that cannot be used, or a look that breaks it (exit code 1)."""
@@ -90,20 +95,60 @@ class TauPins:
     with no signal (both means 0, a conversion tau at its floor, or sparse conversions with an
     expected 2x2 cell below 5; see ``engine._default_tau_is_pinnable``). That default is
     recomputed at each look until it can be pinned. An explicit ``--sequential-tau`` is always
-    pinned.
+    pinned, and remembered as explicit.
+
+    A default pinned early can drift far from the default the data gives later, when the rates
+    turn out much higher or lower than at the first look. ``stale`` names the treatments whose
+    pinned default is more than ``STALE_TAU_RATIO`` times off this look's, either way.
     """
 
-    def __init__(self, pinned: dict[str, float | None]) -> None:
+    def __init__(self, pinned: dict[str, float | None], explicit: list[str]) -> None:
         self._pinned = dict(pinned)
+        self._explicit = set(explicit)
         self.used: dict[str, float] = {}
         self.pin: dict[str, bool] = {}
+        self.explicit_now: dict[str, bool] = {}
+        self.defaults: dict[str, float | None] = {}
 
     def pinned(self, treatment: str) -> float | None:
         return self._pinned.get(treatment)
 
-    def use(self, treatment: str, tau: float, *, pin: bool) -> None:
+    def use(
+        self, treatment: str, tau: float, *, pin: bool, explicit: bool, default: float | None
+    ) -> None:
+        """Record the tau this look used for ``treatment``.
+
+        ``pin``: whether it is fixed for later looks. ``explicit``: whether this look passed
+        ``--sequential-tau``. ``default``: this look's own default tau, or None when the data is
+        too sparse to set one from.
+        """
         self.used[treatment] = tau
         self.pin[treatment] = pin
+        self.explicit_now[treatment] = explicit
+        self.defaults[treatment] = default
+
+    def pinned_explicitly(self, treatment: str) -> bool:
+        """Whether the tau pinned after this look came from an explicit ``--sequential-tau``."""
+        if treatment in self._explicit:
+            return True
+        return self._pinned.get(treatment) is None and self.explicit_now.get(treatment, False)
+
+    def stale(self) -> list[str]:
+        """Treatments whose pinned *default* tau is far from this look's default."""
+        out = []
+        for treatment in self.used:
+            pinned, default = self._pinned.get(treatment), self.defaults.get(treatment)
+            if (
+                pinned is None
+                or default is None
+                or default <= 0
+                or treatment in self._explicit
+                or self.explicit_now[treatment]
+            ):
+                continue
+            if max(pinned / default, default / pinned) > STALE_TAU_RATIO:
+                out.append(treatment)
+        return out
 
 
 class LookHistory:
@@ -119,7 +164,11 @@ class LookHistory:
         self._data = data
         self.mismatches: list[str] = []
         self.forced = False
-        self._taus = TauPins({} if data is None else data["sequential_tau"])
+        self._taus = (
+            TauPins({}, [])
+            if data is None
+            else TauPins(data["sequential_tau"], data["sequential_tau_explicit"])
+        )
 
     @classmethod
     def load(cls, path: str) -> LookHistory:
@@ -343,6 +392,10 @@ class LookHistory:
             "sequential_tau_pinned": {
                 c.treatment: sequential_taus.pin[c.treatment] for c in comparisons
             },
+            "default_sequential_tau": {
+                c.treatment: sequential_taus.defaults[c.treatment] for c in comparisons
+            },
+            "stale_sequential_tau": sequential_taus.stale(),
             "running_max_e_values": self.running_max_e_values(comparisons),
             "running_max_look_numbers": {c.treatment: self._running_max(c)[1] for c in comparisons},
             "decision_e_values": {c.treatment: decided[c.treatment] for c in comparisons},
@@ -376,6 +429,7 @@ class LookHistory:
                 "cuped": _uses_cuped(inp),
                 "treatments": [c.treatment for c in result.comparisons],
                 "sequential_tau": {},
+                "sequential_tau_explicit": [],
                 "created_at": stamp,
                 "looks": [],
             }
@@ -388,6 +442,9 @@ class LookHistory:
             if taus.get(name) is None:
                 taus[name] = tau if seq["sequential_tau_pinned"][name] else None
         data["sequential_tau"] = taus
+        data["sequential_tau_explicit"] = sorted(
+            name for name in taus if taus[name] is not None and self._taus.pinned_explicitly(name)
+        )
         fields = COUNT_FIELDS.get(inp.primary_metric, ("visitors",))
         running = seq["running_max_e_values"]
         intervals = seq["running_intervals"]
@@ -480,6 +537,12 @@ def _validate(data: Any, path: str) -> None:
     ):
         raise fail(
             "sequential_tau must map treatments to positive numbers (or null while unpinned)."
+        )
+    explicit: Any = data["sequential_tau_explicit"]
+    if not _is_str_list(explicit) or any(taus.get(name) is None for name in explicit):
+        raise fail(
+            "sequential_tau_explicit must list treatments whose sequential_tau is pinned "
+            "(a number)."
         )
     looks: Any = data["looks"]
     if not isinstance(looks, list) or not looks:

@@ -193,6 +193,24 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
                     "later looks recompute it until it can be pinned."
                 ),
             },
+            "default_sequential_tau": {
+                "type": "object",
+                "additionalProperties": {"type": ["number", "null"], "minimum": 0},
+                "description": (
+                    "Per treatment, the default tau this look's own data gives (whatever tau "
+                    "was used); null when the data is too sparse to set one from."
+                ),
+            },
+            "stale_sequential_tau": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Treatments whose tau is a default pinned at an earlier look (not an "
+                    "explicit --sequential-tau, at that look or this one) and more than 10x "
+                    "off default_sequential_tau either way; risk_flags then holds "
+                    "stale_sequential_tau."
+                ),
+            },
             "running_max_e_values": {
                 **_E_VALUE_MAP,
                 "description": (
@@ -240,6 +258,8 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
             "stopping_rule",
             "sequential_tau",
             "sequential_tau_pinned",
+            "default_sequential_tau",
+            "stale_sequential_tau",
             "running_max_e_values",
             "running_max_look_numbers",
             "decision_e_values",
@@ -1433,6 +1453,15 @@ def build_sequential_state_schema() -> dict[str, Any]:
                     "recomputes the default until one can be pinned."
                 ),
             },
+            "sequential_tau_explicit": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Treatments whose sequential_tau was pinned from an explicit "
+                    "--sequential-tau rather than the data-dependent default; they are never "
+                    "flagged stale_sequential_tau."
+                ),
+            },
             "created_at": {"type": "string", "description": "UTC time of the first look."},
             "looks": {"type": "array", "minItems": 1, "items": _sequential_look_schema()},
         },
@@ -1446,6 +1475,7 @@ def build_sequential_state_schema() -> dict[str, Any]:
             "cuped",
             "treatments",
             "sequential_tau",
+            "sequential_tau_explicit",
             "created_at",
             "looks",
         ],

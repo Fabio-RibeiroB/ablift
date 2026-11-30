@@ -715,6 +715,8 @@ def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> Analysis
 
     if history is not None and history.compromised:
         data_risk_flags.append("state_mismatch")
+    if sequential_state is not None and sequential_state["stale_sequential_tau"]:
+        data_risk_flags.append("stale_sequential_tau")
 
     if recommendation is not None:
         for flag in data_risk_flags:
@@ -1588,20 +1590,22 @@ def _frequentist_comparisons(
                 se = math.sqrt(var) if var > 0.0 else _mean_rounding_error(c_n, c_mean, t_n, t_mean)
                 exact = se == 0.0
             pinned = sequential_taus.pinned(treatment.name) if sequential_taus is not None else None
+            own_default = default_tau(metric, c_mean, t_mean, se)
             if inp.sequential_tau is not None:
                 tau = inp.sequential_tau
             elif pinned is not None:
                 tau = pinned
             else:
-                tau = default_tau(metric, c_mean, t_mean, se)
+                tau = own_default
             if sequential_taus is not None:
                 # A default from data with no signal yet is recomputed at the next look.
+                pinnable = _default_tau_is_pinnable(metric, control, treatment, c_mean, t_mean)
                 sequential_taus.use(
                     treatment.name,
                     tau,
-                    pin=inp.sequential_tau is not None
-                    or pinned is not None
-                    or _default_tau_is_pinnable(metric, control, treatment, c_mean, t_mean),
+                    pin=inp.sequential_tau is not None or pinned is not None or pinnable,
+                    explicit=inp.sequential_tau is not None,
+                    default=own_default if pinnable else None,
                 )
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)

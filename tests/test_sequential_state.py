@@ -646,6 +646,86 @@ class TestDegenerateFirstLook:
             history.record(inp, result, correction="bonferroni")
 
 
+# A first look whose default tau is pinned at 0.0005 (0.5% in both arms, expected cells 10).
+SMALL_FIRST_LOOK = {"control": (2000, 10), "B": (2000, 10)}
+
+
+class TestStaleTau:
+    """A pinned default tau far from the current look's default is flagged (review of #116)."""
+
+    @pytest.mark.parametrize(
+        ("first", "later", "default"),
+        [
+            # 5% vs 7% later: the default is 0.006, 12x the pinned 0.0005.
+            (SMALL_FIRST_LOOK, {"control": (50000, 2500), "B": (50000, 3500)}, 0.006),
+            # 50% first (pinned 0.05), 2.5% later: the default is 0.0025, 1/20 of the pin.
+            (
+                {"control": (1000, 500), "B": (1000, 500)},
+                {"control": (100000, 2500), "B": (100000, 2500)},
+                0.0025,
+            ),
+        ],
+    )
+    def test_a_pinned_default_more_than_10x_off_is_flagged(self, tmp_path, first, later, default):
+        ok(run_look(tmp_path, first))
+        out = ok(run_look(tmp_path, later, "--recommend"))
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["default_sequential_tau"] == {"B": pytest.approx(default)}
+        assert seq["stale_sequential_tau"] == ["B"]
+        assert "stale_sequential_tau" in out["risk_flags"]
+        assert "stale_sequential_tau" in out["recommendation"]["risk_flags"]
+        assert validate_json_schema(out, get_schema("analyze-output")) == []
+
+    def test_a_pinned_default_within_10x_is_not_flagged(self, tmp_path):
+        ok(run_look(tmp_path, SMALL_FIRST_LOOK))
+        out = ok(run_look(tmp_path, {"control": (50000, 2000), "B": (50000, 2400)}))  # 4%, 4.8%
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["default_sequential_tau"] == {"B": pytest.approx(0.0044)}
+        assert seq["stale_sequential_tau"] == []
+        assert "stale_sequential_tau" not in out["risk_flags"]
+
+    def test_a_tau_pinned_from_an_explicit_sequential_tau_is_not_flagged(self, tmp_path):
+        ok(run_look(tmp_path, SMALL_FIRST_LOOK, "--sequential-tau", "0.0005"))
+        assert read_state(tmp_path)["sequential_tau_explicit"] == ["B"]
+        out = ok(run_look(tmp_path, {"control": (50000, 2500), "B": (50000, 3500)}))
+        assert out["analysis_settings"]["sequential_state"]["stale_sequential_tau"] == []
+        assert "stale_sequential_tau" not in out["risk_flags"]
+
+    def test_a_look_that_passes_sequential_tau_is_not_flagged(self, tmp_path):
+        ok(run_look(tmp_path, SMALL_FIRST_LOOK))
+        assert read_state(tmp_path)["sequential_tau_explicit"] == []
+        out = ok(
+            run_look(
+                tmp_path, {"control": (50000, 2500), "B": (50000, 3500)}, "--sequential-tau", "5e-4"
+            )
+        )
+        assert "stale_sequential_tau" not in out["risk_flags"]
+
+    def test_the_report_says_how_to_fix_a_stale_tau(self, tmp_path):
+        ok(run_look(tmp_path, SMALL_FIRST_LOOK))
+        report = tmp_path / "look2.md"
+        ok(
+            run_look(
+                tmp_path,
+                {"control": (50000, 2500), "B": (50000, 3500)},
+                "--report",
+                str(report),
+            )
+        )
+        text = report.read_text(encoding="utf-8")
+        line = next(ln for ln in text.splitlines() if ln.startswith("- Stale mSPRT tau"))
+        assert "`B` pinned 0.0005, this look's default 0.006 (12x)" in line
+        assert "new state file" in line
+        assert "--sequential-tau" in line
+
+    def test_the_loader_rejects_an_explicit_entry_without_a_pinned_tau(self, tmp_path):
+        ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
+        state = read_state(tmp_path)
+        state["sequential_tau_explicit"] = ["B"]
+        (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
+        assert_clean_failure(run_look(tmp_path, LOOK_1), 1, "sequential_tau_explicit")
+
+
 def run_demo_look(tmp_path: Path, day: int, *extra: str) -> dict:
     """One look of examples/sequential_looks (checkout, cumulative daily exports)."""
     root = Path(__file__).resolve().parents[1]

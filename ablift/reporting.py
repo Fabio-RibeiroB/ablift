@@ -753,9 +753,25 @@ def _sequential_state_lines(seq: dict | None) -> list[str]:
         f"- mSPRT tau per treatment (fixed at its first look with signal): {taus}",
         f"- Running max e-value: {maxima}",
     ]
+    stale = seq["stale_sequential_tau"]
+    if stale:
+        drift = ", ".join(_stale_tau_text(name, seq) for name in stale)
+        lines.append(
+            f"- Stale mSPRT tau (`stale_sequential_tau`): {drift}. The default tau pinned at an "
+            "earlier look is more than 10x off the effect sizes this look's rates suggest, so "
+            "the test is tuned to the wrong scale of lift. To fix it, start a new state file, "
+            "ideally with an explicit `--sequential-tau` set to the smallest lift worth "
+            "detecting (a different `--sequential-tau` with this state file is a mismatch)."
+        )
     if seq["forced"]:
         lines.append(f"- Forced past state mismatches: {'; '.join(seq['mismatches'])}")
     return lines
+
+
+def _stale_tau_text(name: str, seq: dict) -> str:
+    pinned, default = seq["sequential_tau"][name], seq["default_sequential_tau"][name]
+    ratio = max(pinned / default, default / pinned)
+    return f"`{name}` pinned {pinned:.6g}, this look's default {default:.6g} ({ratio:.3g}x)"
 
 
 def _expected_loss_threshold_line(thresholds: dict[str, Any] | None) -> str | None:
