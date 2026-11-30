@@ -1,6 +1,6 @@
 """The default mSPRT mixing scale ``sequential_tau`` (issues #93 and #95).
 
-For a continuous metric the default is 10% of the larger of the two means. It is unit-free
+For a continuous metric the default is 10% of the average absolute mean of the two arms. It is unit-free
 (rescaling the data rescales it), continuous in the data, and shared by ``analyze`` and the
 planners, so a plan and the analysis it is for use the same test.
 """
@@ -62,14 +62,17 @@ def test_zero_and_tiny_control_mean_give_the_same_sequential_test():
 def test_default_tau_is_continuous_at_a_zero_control_mean(metric):
     at_zero = default_sequential_tau(metric, 0.0, 0.1, 0.05)
     for c_mean in (1e-300, 1e-12, 1e-9, -1e-9):
-        assert math.isclose(default_sequential_tau(metric, c_mean, 0.1, 0.05), at_zero)
-    assert at_zero == pytest.approx(0.01)
+        assert math.isclose(
+            default_sequential_tau(metric, c_mean, 0.1, 0.05), at_zero, rel_tol=1e-6
+        )
+    assert at_zero == pytest.approx(0.005)
 
 
 @pytest.mark.parametrize("metric", ["arpu", "ratio"])
-def test_default_tau_is_ten_percent_of_the_larger_mean(metric):
-    assert default_sequential_tau(metric, 10.0, 12.0, 0.5) == pytest.approx(1.2)
-    assert default_sequential_tau(metric, -10.0, 4.0, 0.5) == pytest.approx(1.0)
+def test_default_tau_is_ten_percent_of_the_average_absolute_mean(metric):
+    assert default_sequential_tau(metric, 10.0, 12.0, 0.5) == pytest.approx(1.1)
+    assert default_sequential_tau(metric, 12.0, 10.0, 0.5) == pytest.approx(1.1)
+    assert default_sequential_tau(metric, -10.0, 4.0, 0.5) == pytest.approx(0.7)
     # Both means zero: the difference is zero too, so only the interval width depends on it.
     assert default_sequential_tau(metric, 0.0, 0.0, 0.5) == pytest.approx(0.05)
 
@@ -125,7 +128,7 @@ def test_arpu_plan_uses_the_analysis_default_tau(relative_mde):
     mu1, mu2 = 12.5, 12.5 * (1 + relative_mde)
     expected = default_sequential_tau("arpu", mu1, mu2, 0.0)
     assert plan.assumptions["sequential_tau"] == expected
-    assert expected == pytest.approx(0.1 * max(mu1, mu2))
+    assert expected == pytest.approx(0.1 * (mu1 + mu2) / 2)
     power = power_analysis(
         method="sequential",
         metric="arpu",

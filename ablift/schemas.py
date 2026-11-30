@@ -384,7 +384,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "default": None,
                 "description": (
                     "mSPRT mixing parameter (prior std on absolute effect). Only applies when "
-                    "method='sequential'; defaults to 10% of the control rate, or of the larger "
+                    "method='sequential'; defaults to 10% of the control rate, or of the average "
                     "arm mean for ARPU and ratios."
                 ),
             },

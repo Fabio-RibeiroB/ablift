@@ -116,8 +116,10 @@ class ArpuPlanningTests(unittest.TestCase):
         )
         n = plan.n_per_variant
         assert n is not None
-        # The analysis default at the planned means: 10% of the larger, the treatment mean.
-        self.assertAlmostEqual(plan.assumptions["sequential_tau"], baseline_mean * (1 + mde) * 0.1)
+        # The analysis default at the planned means: 10% of their average.
+        self.assertAlmostEqual(
+            plan.assumptions["sequential_tau"], baseline_mean * (1 + mde / 2) * 0.1
+        )
 
         rng = np.random.default_rng(1)
         sims = 2000
@@ -141,14 +143,14 @@ class ArpuPlanningTests(unittest.TestCase):
         self.assertEqual(plan.assumptions["metric"], "arpu")
 
     def test_sequential_tau_default_and_override(self):
-        # No absolute floor (issue #93): 10% of the larger planned mean, whatever the unit.
+        # No absolute floor (issue #93): 10% of the average planned mean, whatever the unit.
         tiny = sequential_duration_arpu(1e-8, 0.5, 10_000, baseline_sd=1e-8)
-        self.assertAlmostEqual(tiny.assumptions["sequential_tau"], 1.5e-9, delta=1e-24)
+        self.assertAlmostEqual(tiny.assumptions["sequential_tau"], 1.25e-9, delta=1e-24)
 
         default = sequential_duration_arpu(10.0, 0.10, 20_000, baseline_sd=20.0)
-        same = sequential_duration_arpu(10.0, 0.10, 20_000, baseline_sd=20.0, sequential_tau=1.1)
+        same = sequential_duration_arpu(10.0, 0.10, 20_000, baseline_sd=20.0, sequential_tau=1.05)
         wide = sequential_duration_arpu(10.0, 0.10, 20_000, baseline_sd=20.0, sequential_tau=100.0)
-        self.assertAlmostEqual(default.assumptions["sequential_tau"], 1.1)
+        self.assertAlmostEqual(default.assumptions["sequential_tau"], 1.05)
         self.assertEqual(default.n_per_variant, same.n_per_variant)
         assert wide.n_per_variant is not None and default.n_per_variant is not None
         self.assertGreater(wide.n_per_variant, default.n_per_variant)

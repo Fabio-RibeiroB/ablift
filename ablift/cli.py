@@ -841,7 +841,7 @@ def cli() -> None:
     default=None,
     help=(
         "mSPRT mixing parameter (prior std on effect size; sequential only). Defaults to 10% of "
-        "the control rate, or of the larger arm mean for ARPU and ratios."
+        "the control rate, or of the average arm mean for ARPU and ratios."
     ),
 )
 @_option(
@@ -1155,7 +1155,7 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
     type=float,
     default=None,
     help=(
-        "mSPRT mixing parameter. Defaults to 10% of the baseline rate, or of the larger "
+        "mSPRT mixing parameter. Defaults to 10% of the baseline rate, or of the average "
         "planned mean for ARPU."
     ),
 )
@@ -1573,7 +1573,7 @@ Examples:
     default=None,
     help=(
         "mSPRT mixing parameter (sequential only). Defaults to 10% of the baseline rate, or "
-        "of the larger planned mean for ARPU."
+        "of the average planned mean for ARPU."
     ),
 )
 @click.option(
