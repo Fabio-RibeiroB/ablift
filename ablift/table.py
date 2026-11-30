@@ -243,9 +243,13 @@ Column = Factor | Numbers
 class Table(Sequence[dict[str, Any]]):
     """An input table stored column by column."""
 
-    def __init__(self, columns: Mapping[str, Column], n_rows: int) -> None:
+    def __init__(
+        self, columns: Mapping[str, Column], n_rows: int, roles: dict[str, str] | None = None
+    ) -> None:
         self.columns = dict(columns)
         self.n_rows = n_rows
+        # Column roles fixed by ``--columns`` (role -> column key); None for a positional table.
+        self.roles = roles
         self._variant_codes: tuple[list[str], np.ndarray] | None = None
 
     @classmethod
@@ -318,7 +322,23 @@ class Table(Sequence[dict[str, Any]]):
         return self._variant_codes
 
     def subset(self, rows: np.ndarray) -> Table:
-        return Table({key: col.subset(rows) for key, col in self.columns.items()}, int(rows.size))
+        columns = {key: col.subset(rows) for key, col in self.columns.items()}
+        return Table(columns, int(rows.size), self.roles)
+
+
+def select_headers(headers: Sequence[str], wanted: Sequence[str] | None) -> list[str] | None:
+    """The headers matching ``wanted`` after stripping whitespace, in ``wanted`` order.
+
+    None when ``wanted`` is None or any wanted name matches no header or several, so the
+    caller reads every column and the column mapping can report what is available.
+    """
+    if wanted is None:
+        return None
+    matches: dict[str, list[str]] = {}
+    for header in headers:
+        matches.setdefault(header.strip(), []).append(header)
+    found = [matches.get(name, []) for name in wanted]
+    return [m[0] for m in found] if all(len(m) == 1 for m in found) else None
 
 
 def drop_blank_rows(table: Table) -> Sequence[dict[str, Any]]:
@@ -343,8 +363,14 @@ _POW10 = np.array([float(10**i) for i in range(_MAX_DIGITS + 3)])
 _POW10_INT = np.array([10**i for i in range(9)], dtype=np.int64)
 
 
-def read_plain_csv(data: bytes) -> Sequence[dict[str, Any]] | None:
+def read_plain_csv(
+    data: bytes, columns: Sequence[str] | None = None
+) -> Sequence[dict[str, Any]] | None:
     """Read valid UTF-8 CSV bytes that need no quote handling, with numpy, not ``csv.reader``.
+
+    ``columns`` names the only columns to read (matched after stripping whitespace), variant
+    column first, so a wide export does not pay to parse columns nobody uses. When one of them
+    is missing or ambiguous, every column is read instead.
 
     Without quote characters, ``csv.reader`` splits records at newlines and cells at commas,
     so finding those bytes gives the same cells. Return None, for ``csv.reader`` to handle,
@@ -389,14 +415,18 @@ def read_plain_csv(data: bytes) -> Sequence[dict[str, Any]] | None:
     if int((ends - starts).max()) > limit:
         return None
 
-    columns: dict[str, Column] = {}
+    selected = select_headers(header, columns)
+    variant = header[0] if selected is None else selected[0]
+    table: dict[str, Column] = {}
     for j, key in enumerate(header):
+        if selected is not None and key not in selected:
+            continue
         col_starts = np.ascontiguousarray(starts[j::width])
         lengths = np.ascontiguousarray(ends[j::width]) - col_starts
         # The variant column is grouped by its text ("1" and "1.0" are different variants).
-        numbers = None if j == 0 else _parse_decimals(data, buf, col_starts, lengths)
-        columns[key] = numbers or _factor_cells(data, buf, col_starts, lengths)
-    return drop_blank_rows(Table(columns, n_rows))
+        numbers = None if key == variant else _parse_decimals(data, buf, col_starts, lengths)
+        table[key] = numbers or _factor_cells(data, buf, col_starts, lengths)
+    return drop_blank_rows(Table(table, n_rows))
 
 
 _LOW_BYTES = np.array([(1 << (8 * k)) - 1 for k in range(8)] + [2**64 - 1], dtype=np.uint64)
