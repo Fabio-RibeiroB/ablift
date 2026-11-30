@@ -13,6 +13,7 @@ import sys
 import warnings
 from typing import Any
 
+import numpy as np
 import pytest
 from click.testing import CliRunner, Result
 from hypothesis import example, given
@@ -21,6 +22,7 @@ from test_schema import validate_json_schema
 
 from ablift.cli import cli
 from ablift.schemas import get_schema
+from ablift.stats import CupedSums, compute_cuped_adjustment, ratio_mean_and_var
 
 MAX = sys.float_info.max
 
@@ -151,3 +153,41 @@ def test_extreme_magnitudes_never_crash_or_emit_non_finite_json(payload: dict) -
 @given(payloads(max_exponent=150.0))
 def test_supported_magnitudes_never_crash_or_emit_non_finite_json(payload: dict) -> None:
     check_clean(payload)
+
+
+# Tiny but valid aggregates whose products of two moments underflow to 0. Dividing by such a
+# product raised ZeroDivisionError; dividing by one factor at a time does not.
+
+
+def test_ratio_variance_with_a_denominator_mean_whose_square_underflows() -> None:
+    # Ten users, numerators 1e-200 or 2e-200 and denominators 1e-200: x_bar^2 is 1e-400,
+    # which is 0 in doubles, and so was the old divisor n * x_bar^2.
+    n, num_sum, den_sum = 10, 1.5e-199, 1e-199
+    ratio, var = ratio_mean_and_var(n, num_sum, 0.0, den_sum, 0.0, 0.0)
+    assert ratio == pytest.approx(1.5)
+    assert var == 0.0
+
+
+def test_cuped_r_squared_when_the_product_of_sums_of_squares_underflows() -> None:
+    # Outcome and covariate around 1e-85 with real spread: each centred sum of squares is
+    # about 1e-170, so s_xx * s_yy (about 1e-340) is 0, as is s_xy^2 (the old r^2).
+    scale = 1e-85
+    y = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    x = np.array([1.0, 3.0, 2.0, 5.0, 4.0, 6.0])
+
+    def sums(name: str, is_control: bool) -> CupedSums:
+        ys, xs = y * scale, x * scale
+        return CupedSums(
+            name,
+            is_control,
+            len(y),
+            float(ys.sum()),
+            float((ys * ys).sum()),
+            float(xs.sum()),
+            float((xs * xs).sum()),
+            float((xs * ys).sum()),
+        )
+
+    _, diagnostics = compute_cuped_adjustment([sums("control", True), sums("treatment", False)])
+    expected = float(np.corrcoef(x, y)[0, 1] ** 2)
+    assert diagnostics["r_squared"] == pytest.approx(expected, rel=1e-9)
