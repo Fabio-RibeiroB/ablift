@@ -142,13 +142,15 @@ class SameResultsAsPerRowReading(unittest.TestCase):
 class LargeInputErrorPath(unittest.TestCase):
     def test_repeated_names_with_too_many_columns_fail_fast(self):
         # Listing the repeated names used names.count() per name: O(n^2), about a minute at
-        # 40k rows. 200k rows must fail in well under a second; allow 5 s for slow CI.
+        # 40k rows, so roughly 25 minutes at 200k. The fixed path takes about 1 s; 60 s keeps a
+        # 25x margin against the quadratic bug without flaking on a loaded machine (9.6 s seen
+        # under `pytest -n auto`).
         n = 200_000
         rows = [{"name": f"v{i % (n // 2)}", "a": "1", "b": "2", "c": "3"} for i in range(n)]
         start = time.perf_counter()
         with self.assertRaisesRegex(ValueError, "appear in more than one row"):
             detect_input_shape(rows)
-        self.assertLess(time.perf_counter() - start, 5.0)
+        self.assertLess(time.perf_counter() - start, 60.0)
 
 
 if __name__ == "__main__":
