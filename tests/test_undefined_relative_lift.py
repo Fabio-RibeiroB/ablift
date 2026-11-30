@@ -334,6 +334,23 @@ class ZeroControlGuardrailLimitTests(unittest.TestCase):
                         strict["passed"], loose["passed"], (strict["reason"], loose["reason"])
                     )
 
+    def test_zero_limit_has_no_zero_control_note(self):
+        # A limit of 0 already allows no regression; the note would only repeat it.
+        for method in METHODS:
+            with self.subTest(method=method):
+                payload = _zero_control_guardrail(method, 10, 0.0)
+                payload["guardrails"].append(
+                    {
+                        "name": "crashes_threshold",
+                        "direction": "decrease",
+                        "max_relative_change": 0.0,
+                        "control": 0.0,
+                        "treatment": 0.01,
+                    }
+                )
+                for guardrail in _run_cli(payload)["guardrails"]:
+                    self.assertNotIn("control is 0", guardrail["reason"])
+
 
 class ReportRenderingTests(unittest.TestCase):
     def test_report_shows_na_for_undefined_relative_lift(self):
@@ -346,6 +363,20 @@ class ReportRenderingTests(unittest.TestCase):
                 self.assertIn("relative change: n/a", report)
                 self.assertNotIn("credible interval (relative lift)", report)
                 self.assertNotIn("1000000000", report)
+
+    def test_report_shows_zero_absolute_allowance_when_control_is_zero(self):
+        for method in METHODS:
+            with self.subTest(method=method):
+                report = build_markdown_report(
+                    analyze(parse_payload(_zero_control_guardrail(method, 10, 0.5)))
+                )
+                self.assertIn("allowed: 50.000% (0 absolute: control is 0)", report)
+
+    def test_report_allowance_is_plain_when_control_is_not_zero(self):
+        payload = _zero_control_guardrail("fixed", 10, 0.5)
+        payload["guardrails"][0]["variants"][0]["conversions"] = 10
+        report = build_markdown_report(analyze(parse_payload(payload)))
+        self.assertIn("allowed: 50.000%\n", report)
 
 
 if __name__ == "__main__":

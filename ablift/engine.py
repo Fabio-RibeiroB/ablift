@@ -870,8 +870,12 @@ def _regression_margin(max_relative_change: float, control: float) -> float:
     return max_relative_change * abs(control)
 
 
-# Added to a guardrail reason when the control is 0 and the relative limit becomes 0.
-_ZERO_CONTROL_NOTE = "control is 0, so a relative limit allows no regression"
+def _zero_control_note(control: float, max_relative_change: float) -> str:
+    """Note for a guardrail reason when a control of 0 turns a non-zero relative limit into
+    a margin of 0. A limit of 0 already allows no regression, so it gets no note."""
+    if control == 0 and max_relative_change != 0:
+        return "control is 0, so a relative limit allows no regression"
+    return ""
 
 
 def _evaluate_statistical_guardrail(
@@ -908,7 +912,8 @@ def _evaluate_statistical_guardrail(
             diff = t_draws - draws[0]
             prob = float(np.mean(diff > margin if direction == "decrease" else diff < -margin))
             passed = prob < prob_threshold
-            note = f"; {_ZERO_CONTROL_NOTE}" if rates[0] == 0 else ""
+            note = _zero_control_note(rates[0], item.max_relative_change)
+            note = f"; {note}" if note else ""
             detail = (
                 f"(P(regressed > {limit})={prob:.3f} "
                 f"{'<' if passed else '>='} {prob_threshold:.3f}{note})"
@@ -947,8 +952,8 @@ def _evaluate_statistical_guardrail(
                 else:
                     op = beyond if regressed else {">": "<=", "<": ">="}[beyond]
                     detail = f"interval {name} bound {bound:.6g} {op} {cut:.6g}"
-            if comp.control_rate == 0:
-                detail += f"; {_ZERO_CONTROL_NOTE}"
+            if note := _zero_control_note(comp.control_rate, item.max_relative_change):
+                detail += f"; {note}"
             verdict = "Statistically" if regressed else "No statistically"
             reason = f"{verdict} significant regression beyond {limit} ({detail})"
             verdicts.append((comp, not regressed, reason))
@@ -1001,8 +1006,8 @@ def evaluate_guardrails(inp: AnalysisInput) -> list[GuardrailResult]:
             reason = (
                 "Within allowed decrease" if passed else "Guardrail dropped below allowed decrease"
             )
-        if relative_change is None:
-            reason += f" ({_ZERO_CONTROL_NOTE})"
+        if note := _zero_control_note(item.control, item.max_relative_change):
+            reason += f" ({note})"
         results.append(
             GuardrailResult(
                 name=item.name,
