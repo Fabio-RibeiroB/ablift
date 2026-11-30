@@ -869,7 +869,9 @@ def _run_metric_comparisons(
             draws,
             control_denom_draws=control_denom_draws,
         )
-    return _frequentist_comparisons(inp, control, treatments, cuped_arms, default_tau), None
+    return _frequentist_comparisons(
+        inp, control, treatments, cuped_arms, default_tau=default_tau
+    ), None
 
 
 def _submetric_analysis_input(
@@ -1483,6 +1485,7 @@ def _frequentist_comparisons(
     control: VariantInput,
     treatments: list[VariantInput],
     cuped_arms: dict[str, CupedArm] | None = None,
+    *,
     default_tau: DefaultTau = default_sequential_tau,
 ) -> list[ComparisonResult]:
     """Multiplicity-adjusted comparisons of each treatment with the control.
