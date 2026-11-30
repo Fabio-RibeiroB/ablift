@@ -31,6 +31,8 @@ from .stats import (
     CupedSums,
     adjust_p_values,
     aggregated_arpu_tail_diagnostics,
+    check_aggregate_magnitude,
+    check_count_magnitude,
     compute_cuped_adjustment,
     delta_ratio_z_test,
     e_bh_adjusted_p_values,
@@ -61,6 +63,23 @@ _RATIO_FIELDS = (
 
 def _is_finite_number(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _check_revenue_sums(variant: VariantInput, label: str) -> None:
+    """ARPU sums must be finite numbers small enough to square without overflow."""
+    for field_name in ("revenue_sum", "revenue_sum_squares"):
+        value = getattr(variant, field_name)
+        if not _is_finite_number(value):
+            raise ValueError(f"{label}{field_name} must be a finite number for {variant.name}.")
+        check_aggregate_magnitude(value, f"{label}{field_name} for {variant.name}")
+
+
+def _check_counts(variant: VariantInput, label: str) -> None:
+    """Visitors and conversions must be small enough to square without overflow."""
+    for field_name in ("visitors", "conversions"):
+        check_count_magnitude(
+            getattr(variant, field_name), f"{label}{field_name} for {variant.name}"
+        )
 
 
 def _split_arms(variants: list[VariantInput]) -> tuple[VariantInput, list[VariantInput]]:
@@ -347,6 +366,7 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
     for variant in variants:
         if isinstance(variant.visitors, bool) or variant.visitors <= 0:
             raise ValueError(f"{label}: visitors must be positive for {variant.name}.")
+        _check_counts(variant, f"{label}: ")
         if metric == "conversion_rate":
             if isinstance(variant.conversions, bool) or variant.conversions < 0:
                 raise ValueError(f"{label}: conversions must be non-negative for {variant.name}.")
@@ -360,11 +380,7 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
                 raise ValueError(
                     f"{label}: ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
                 )
-            for field_name in ("revenue_sum", "revenue_sum_squares"):
-                if not _is_finite_number(getattr(variant, field_name)):
-                    raise ValueError(
-                        f"{label}: {field_name} must be a finite number for {variant.name}."
-                    )
+            _check_revenue_sums(variant, f"{label}: ")
         else:
             values = [getattr(variant, f) for f in _RATIO_FIELDS]
             missing = [f for f, val in zip(_RATIO_FIELDS, values, strict=True) if val is None]
@@ -452,6 +468,7 @@ def validate_input(inp: AnalysisInput) -> None:
     for variant in inp.variants:
         if variant.visitors <= 0:
             raise ValueError(f"visitors must be positive for {variant.name}.")
+        _check_counts(variant, "")
         if variant.conversions < 0:
             raise ValueError(f"conversions must be non-negative for {variant.name}.")
         if variant.conversions > variant.visitors:
@@ -502,6 +519,7 @@ def validate_input(inp: AnalysisInput) -> None:
                 raise ValueError(
                     f"ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
                 )
+            _check_revenue_sums(variant, "")
     elif inp.primary_metric == "ratio":
         _validate_variant_metrics(inp.variants, "ratio", "Primary metric")
 
@@ -541,6 +559,39 @@ def effective_correction(inp: AnalysisInput) -> str:
 
 
 def analyze(inp: AnalysisInput) -> AnalysisResult:
+    """Analyze an experiment; inputs too extreme to compute with raise ``ValueError``.
+
+    numpy's overflow and invalid-value warnings are silenced: any NaN or infinity they would
+    warn about that reaches the result is rejected below with a clear message instead.
+    """
+    try:
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            result = _analyze(inp)
+    except OverflowError as exc:
+        raise ValueError(
+            "The input values are too large to analyze without numerical overflow. Rescale "
+            "them (for example to thousands of the unit)."
+        ) from exc
+    _reject_non_finite(result.to_dict())
+    return result
+
+
+def _reject_non_finite(value: Any, path: str = "result") -> None:
+    """Raise when the result holds NaN or infinity, which JSON (and the schema) cannot express."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(
+            f"{path} came out as {value}: the input values are too extreme to analyze. Rescale "
+            "them (for example to thousands of the unit)."
+        )
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _reject_non_finite(item, f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for i, item in enumerate(value):
+            _reject_non_finite(item, f"{path}[{i}]")
+
+
+def _analyze(inp: AnalysisInput) -> AnalysisResult:
     validate_input(inp)
     control, treatments = _split_arms(inp.variants)
 
@@ -741,6 +792,8 @@ def evaluate_srm(
     variants: list[VariantInput],
     expected_split: list[float] | dict[str, float] | None = None,
 ) -> SrmResult:
+    for variant in variants:
+        check_count_magnitude(variant.visitors, f"visitors for {variant.name}")
     proportions = resolve_expected_proportions(variants, expected_split)
     observed = [v.visitors for v in variants]
     total = float(sum(observed))
@@ -1137,9 +1190,17 @@ def build_analysis_settings(
     )
 
 
-def _default_tau(baseline: float) -> float:
-    """Default mSPRT mixing parameter: 10% relative to baseline."""
-    return max(abs(baseline) * 0.1, 1e-6)
+def _default_tau(metric: str, c_mean: float, t_mean: float, se: float) -> float:
+    """Default mSPRT mixing parameter: 10% of the control baseline.
+
+    A conversion rate has no unit, so a zero baseline falls back to an absolute 1e-6. ARPU and
+    ratios do have one (a currency, say), so their fallback scales with the data and the
+    verdict does not depend on the unit: 10% of the treatment mean, or of the standard error
+    when both means are zero.
+    """
+    if metric == "conversion_rate":
+        return max(abs(c_mean) * 0.1, 1e-6)
+    return 0.1 * (abs(c_mean) or abs(t_mean) or se)
 
 
 def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
@@ -1150,23 +1211,44 @@ def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
     """
     if se <= 0 or tau <= 0:
         return 1.0
-    v = se * se
-    t2 = tau * tau
-    exponent = (delta_hat * delta_hat * t2) / (2.0 * v * (v + t2))
-    return math.sqrt(v / (v + t2)) * math.exp(min(exponent, 700.0))
+    # sqrt(v / (v + t2)) * exp(d^2 t2 / (2 v (v + t2))) with v = se^2 and t2 = tau^2 is
+    # (se / h) * exp(a^2 / 2) with h = sqrt(v + t2) and a = (|d| / se) (tau / h). Ratios rather
+    # than squares, so nothing overflows or underflows at extreme scales, and no logs, whose
+    # rounding exp would amplify.
+    h = math.hypot(se, tau)
+    a = (abs(delta_hat) / se) * (tau / h)
+    if not math.isfinite(a):
+        # |d| / se overflowed: in logs, a is either beyond the cap or a product of extremes.
+        log_a = math.log(abs(delta_hat)) + math.log(tau) - math.log(se) - math.log(h)
+        a = math.inf if log_a > _LOG_SQRT_1400 else math.exp(log_a)
+    exponent = 0.5 * a * a if a < _SQRT_1400 else _MAX_EXPONENT
+    shrink = se / h
+    if shrink >= sys.float_info.min:
+        return shrink * math.exp(exponent)
+    # se is negligible next to tau: shrink has underflowed, but exp(exponent) may restore it.
+    return math.exp(math.log(se) - math.log(h) + exponent)
+
+
+# exp(700) is close to the largest double; the mSPRT exponent is capped there.
+_MAX_EXPONENT = 700.0
+_SQRT_1400 = math.sqrt(2.0 * _MAX_EXPONENT)
+_LOG_SQRT_1400 = math.log(_SQRT_1400)
 
 
 def always_valid_ci_margin(se: float, tau: float, alpha: float) -> float:
     """Half-width of always-valid confidence interval (Johari et al. 2017)."""
     if se <= 0 or tau <= 0:
         return float("inf")
-    v = se * se
-    t2 = tau * tau
-    rho2 = t2 / v
-    inner = (1.0 / alpha) * math.sqrt(1.0 + rho2)
-    if inner <= 1.0:
+    # se * sqrt((1 + rho2) / rho2 * 2 log(sqrt(1 + rho2) / alpha)) with rho2 = tau^2 / se^2,
+    # written with h = sqrt(se^2 + tau^2) so that no square overflows or underflows.
+    h = math.hypot(se, tau)
+    inner = h / se / alpha
+    log_inner = (
+        math.log(inner) if math.isfinite(inner) else math.log(h) - math.log(se) - math.log(alpha)
+    )
+    if log_inner <= 0.0:
         return float("inf")
-    return se * math.sqrt((1.0 + rho2) / rho2 * 2.0 * math.log(inner))
+    return se * (h / tau) * math.sqrt(2.0 * log_inner)
 
 
 def per_comparison_alpha(alpha: float, n_comparisons: int) -> float:
@@ -1225,24 +1307,39 @@ def _frequentist_comparisons(
         diff = t_mean - c_mean
 
         if inp.method == "sequential":
-            if cuped_arms is not None:
-                se = math.sqrt(max(c_var / c_n + t_var / t_n, 1e-18))
-            elif metric == "conversion_rate":
+            exact = False
+            if cuped_arms is None and metric == "conversion_rate":
                 se = adjusted_difference_se(control.conversions, c_n, treatment.conversions, t_n)
-            elif metric == "ratio":
-                se = math.sqrt(max(c_var + t_var, 1e-18))
-            elif c_n < 2 or t_n < 2:
+            elif cuped_arms is None and metric == "arpu" and (c_n < 2 or t_n < 2):
                 # The variance cannot be estimated; se=0 makes the mSPRT report "no evidence"
                 # rather than certainty.
                 se = 0.0
             else:
-                # With zero variance in both arms the floor makes any difference beyond rounding
-                # error decisive, and a rounding-sized difference no evidence at all.
-                rounding = _mean_rounding_error(c_n, c_mean, t_n, t_mean)
-                se = math.sqrt(max(c_var / c_n + t_var / t_n, 1e-18, rounding * rounding))
-            tau = inp.sequential_tau if inp.sequential_tau is not None else _default_tau(c_mean)
+                # The variance of the difference (a ratio's variance is already per estimator).
+                var = (
+                    c_var + t_var
+                    if cuped_arms is None and metric == "ratio"
+                    else (c_var / c_n + t_var / t_n)
+                )
+                # No absolute floor, so the verdict does not depend on the unit (issue #81).
+                # Variance that survived the zero-variance rules is real, and at large n it can
+                # be far below the rounding bound on the means, so it is used as it is. With
+                # zero variance in both arms the rounding term makes any difference beyond
+                # rounding error decisive, and a rounding-sized difference no evidence at all.
+                # se is 0 only when both means are 0 too (or below the smallest double): no
+                # evidence, and an interval collapsed onto the difference and 0.
+                se = math.sqrt(var) if var > 0.0 else _mean_rounding_error(c_n, c_mean, t_n, t_mean)
+                exact = se == 0.0
+            tau = (
+                inp.sequential_tau
+                if inp.sequential_tau is not None
+                else _default_tau(metric, c_mean, t_mean, se)
+            )
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)
+            diff_lo = diff_hi = diff
+            if exact:
+                margin, diff_lo, diff_hi = 0.0, min(diff, 0.0), max(diff, 0.0)
             # An infinite margin means the variance could not be estimated; report no interval
             # rather than +/-inf, which is not valid JSON.
             finite = math.isfinite(margin)
@@ -1256,8 +1353,8 @@ def _frequentist_comparisons(
                     # Always-valid p-value; _apply_correction adjusts it and sets the verdict.
                     raw_p_value=min(1.0, 1.0 / e_val) if e_val > 0 else 1.0,
                     e_value=float(e_val),
-                    ci_low=float(diff - margin) if finite else None,
-                    ci_high=float(diff + margin) if finite else None,
+                    ci_low=float(diff_lo - margin) if finite else None,
+                    ci_high=float(diff_hi + margin) if finite else None,
                 )
             )
             continue

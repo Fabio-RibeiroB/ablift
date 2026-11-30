@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import itertools
 import math
+import sys
+from decimal import Decimal, localcontext
 
 import numpy as np
 import pytest
@@ -172,6 +174,34 @@ def _mixture_likelihood_ratio(delta_hat: float, se: float, tau: float) -> float:
 def test_msprt_statistic_matches_mixture_integral(delta_hat: float, se: float, tau: float) -> None:
     expected = _mixture_likelihood_ratio(delta_hat, se, tau)
     assert msprt_statistic(delta_hat, se, tau) == pytest.approx(expected, rel=1e-8)
+
+
+def _msprt_closed_form(delta_hat: float, se: float, tau: float) -> tuple[Decimal, Decimal]:
+    """sqrt(v / (v + t2)) * exp(d^2 t2 / (2 v (v + t2))) and its exponent, to 60 digits."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        d, v, t2 = Decimal(delta_hat), Decimal(se) ** 2, Decimal(tau) ** 2
+        exponent = d * d * t2 / (2 * v * (v + t2))
+        return (v / (v + t2)).sqrt() * exponent.exp(), exponent
+
+
+def test_msprt_statistic_is_accurate_to_the_conditioning_of_exp() -> None:
+    """exp(E) turns a relative error r in E into E * r, so a few ulps of E is the best possible.
+
+    Scales from 1e-200 to 1e200 check that no square of se or tau over- or underflows; the
+    exponent runs up to about 690, just below the cap at 700.
+    """
+    rng = np.random.default_rng(81)
+    eps = sys.float_info.epsilon
+    for _ in range(3000):
+        se = 10.0 ** rng.uniform(-200.0, 200.0)
+        tau = se * 10.0 ** rng.uniform(-2.0, 3.0)
+        a = rng.uniform(0.0, 37.0)
+        delta_hat = float(a * se * math.hypot(se, tau) / tau)
+        expected, exponent = _msprt_closed_form(delta_hat, se, tau)
+        got = Decimal(msprt_statistic(delta_hat, se, tau))
+        bound = Decimal(8 * eps) * (2 + exponent)
+        assert abs(got - expected) <= bound * expected, (delta_hat, se, tau)
 
 
 @pytest.mark.parametrize(("se", "tau", "alpha"), [(0.002, 0.004, 0.05), (0.5, 1.0, 0.01)])

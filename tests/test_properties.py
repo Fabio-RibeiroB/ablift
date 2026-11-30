@@ -7,10 +7,11 @@ reproduces exactly; run with HYPOTHESIS_PROFILE=thorough to search more widely.
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import asdict
 from typing import Any
 
-from hypothesis import example, given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from ablift.engine import analyze, parse_payload
@@ -218,3 +219,102 @@ def test_fixed_arpu_sample_size_is_monotone(
     base = n()
     assert n(mde_scale=bump) <= base
     assert n(sd_scale=bump) >= base
+
+
+def _rescale_revenue(payload: dict, c: float) -> dict:
+    """The same experiment in another currency unit: every revenue value multiplied by ``c``."""
+    variants = [
+        dict(
+            v,
+            revenue_sum=v["revenue_sum"] * c,
+            revenue_sum_squares=v["revenue_sum_squares"] * c * c,
+        )
+        for v in payload["variants"]
+    ]
+    return dict(payload, variants=variants)
+
+
+def _arpu_experiment(method: str) -> st.SearchStrategy[dict]:
+    return experiment(methods=(method,)).filter(lambda p: p["primary_metric"] == "arpu")
+
+
+# Many users at a mean of ~2.5 units with a tiny real spread: at the original scale the 1e-18
+# variance floor is negligible, but rescaled to micro-units it swamps the variance (issue #81).
+_TINY_SPREAD_ARMS = {
+    "method": "sequential",
+    "primary_metric": "arpu",
+    "alpha": ALPHA,
+    "variants": [
+        {
+            "name": "arm0",
+            "is_control": True,
+            "visitors": 100_000,
+            "revenue_sum": 250_000.0,
+            "revenue_sum_squares": 100_000 * 2.5**2 + 99_999 * 1e-4,
+        },
+        {
+            "name": "arm1",
+            "is_control": False,
+            "visitors": 100_000,
+            "revenue_sum": 250_100.0,
+            "revenue_sum_squares": 100_000 * 2.501**2 + 99_999 * 1e-4,
+        },
+    ],
+}
+
+
+_EPS = sys.float_info.epsilon
+
+
+def _scaling_is_exact_enough(payload: dict) -> bool:
+    """True when rescaling cannot change the answer through rounding alone.
+
+    Rescaling rounds ``c * sum`` and ``c^2 * sum_sq`` to the nearest double. That is harmless
+    except where the answer hinges on a quantity at the level of rounding error, which no
+    implementation can make scale-invariant:
+
+    - a variance ``sum_sq - sum^2 / n`` around 1e-12 of ``sum_sq`` (catastrophic cancellation);
+      zero to within a few ulps and at least 1e-6 of ``sum_sq`` are both stable;
+    - two zero-variance arms whose means differ by a few rounding units, right at the bound
+      of the "equal means" rule; exactly equal means and differences of 1000 units are stable;
+    - subnormal means, which have lost precision already.
+    """
+    moments = []
+    for arm in payload["variants"]:
+        n, total, ss = arm["visitors"], arm["revenue_sum"], arm["revenue_sum_squares"]
+        mean, centered = total / n, ss - total * total / n
+        zero_var = abs(centered) <= 8 * _EPS * ss
+        if not (zero_var or centered >= 1e-6 * ss) or 0.0 < abs(mean) < 1e-280:
+            return False
+        moments.append((n, mean, zero_var))
+    c_n, c_mean, c_zero = moments[0]
+    for t_n, t_mean, t_zero in moments[1:]:
+        rounding = (c_n + t_n) * _EPS * max(abs(c_mean), abs(t_mean))
+        diff = abs(t_mean - c_mean)
+        if c_zero and t_zero and 0.0 < diff < 1e3 * rounding:
+            return False
+    return True
+
+
+def check_scale_invariance(payload: dict, c: float) -> None:
+    assume(_scaling_is_exact_enough(payload))
+    original, scaled = run(payload), run(_rescale_revenue(payload, c))
+    for a, b in zip(original.comparisons, scaled.comparisons, strict=True):
+        assert a.p_value is not None and b.p_value is not None
+        assert math.isclose(a.p_value, b.p_value, rel_tol=1e-6, abs_tol=0.0), (a, b)
+        assert a.significant == b.significant, (a, b)
+
+
+SCALES = st.floats(min_value=1e-6, max_value=1e6)
+
+
+@example(_TINY_SPREAD_ARMS, 1e-6)
+@example(dict(_TINY_SPREAD_ARMS, method="fixed"), 1e-6)
+@given(_arpu_experiment("sequential"), SCALES)
+def test_sequential_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c: float) -> None:
+    check_scale_invariance(payload, c)
+
+
+@given(_arpu_experiment("fixed"), SCALES)
+def test_fixed_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c: float) -> None:
+    check_scale_invariance(payload, c)
