@@ -66,7 +66,7 @@ Bayesian defaults:
 
 Opt-in recommendations (all methods):
 - `--recommend` / `--no-recommend` enables or disables automated recommendation output (works with `bayesian`, `sequential`, and `fixed`).
-- In Bayesian mode, passing `--prob-threshold` (default `0.95`) or `--max-expected-loss` (default `0.001`) also implies `--recommend`.
+- In Bayesian mode, passing `--prob-threshold` (default `0.95`), `--max-expected-loss` (default `0.001`, in metric units) or `--max-relative-expected-loss` (a fraction of `|control value|`, e.g. `0.01`) also implies `--recommend`. Pass at most one of the two expected-loss flags (both exit `2`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds).
 
 Sequential defaults:
 - `alpha` defaults to `0.05`
@@ -80,7 +80,7 @@ Fixed-horizon defaults (`--method fixed`):
 Method-scoped CLI flag validation:
 - `--sequential-tau` is rejected with exit code 2 unless `--method sequential` is active.
 - `--correction` other than `none` is rejected with exit code 2 under `--method bayesian`, and `--correction ebh` unless `--method sequential` is active.
-- `--samples`, `--prob-threshold`, and `--max-expected-loss` (and `--random-seed` unless `--bootstrap-samples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active.
+- `--samples`, `--prob-threshold`, `--max-expected-loss`, and `--max-relative-expected-loss` (and `--random-seed` unless `--bootstrap-samples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active.
 
 Internal field meanings:
 - `name`: variant label
@@ -104,7 +104,8 @@ Top-level fields:
 - `decision_policy` (optional, opt-in across all methods):
   - `enabled` (bool, default `false` when omitted)
   - `bayes_prob_beats_control` (Bayesian mode only, default `0.95`)
-  - `max_expected_loss` (Bayesian mode only, default `0.001`)
+  - `max_expected_loss` (Bayesian mode only, default `0.001`, in metric units)
+  - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1%. Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
 - `samples` (default `50000`, Bayesian mode only; rejected for `sequential` and `fixed`)
 - `random_seed` (default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI for any method.
 
@@ -351,6 +352,8 @@ enabled = true
 bayes_prob_beats_control = 0.95
 max_expected_loss = 0.001
 ```
+
+For metrics on very different scales (a 0.03% funnel next to a $120 ARPU), set `max_relative_expected_loss = 0.01` instead of `max_expected_loss` so one policy fits both. Setting both in this table is always an error, even when a CLI flag overrides it; an input file's `decision_policy` threshold or a CLI flag replaces config's, whichever kind it is.
 
 A table of column roles makes `--columns` the project default for CSV/XLSX input. It may also be a string in the `--columns` format (`columns = "variant=arm,outcome=revenue"`). JSON input ignores it, and `--columns` on the command line replaces it whole rather than merging roles. To read a file positionally despite a configured mapping, pass `--no-config`, the only way to bypass it:
 
