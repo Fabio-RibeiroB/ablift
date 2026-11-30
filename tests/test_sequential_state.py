@@ -713,3 +713,58 @@ class TestRunningInterval:
 
 def read_demo_state(tmp_path: Path) -> dict:
     return json.loads((tmp_path / "checkout.state.json").read_text(encoding="utf-8"))
+
+
+def _drop_comparison(state: dict) -> None:
+    del state["looks"][0]["comparisons"]["B"]
+
+
+class TestLoaderHardening:
+    @pytest.mark.parametrize(
+        ("tamper", "needle"),
+        [
+            (lambda s: s.update(sequential_tau={}), "sequential_tau"),
+            (lambda s: s["sequential_tau"].update(Z=0.01), "sequential_tau"),
+            (
+                lambda s: s["looks"][0]["comparisons"]["B"].update(running_max_e_value=0.5),
+                "running_max_e_value",
+            ),
+            (_drop_comparison, "comparisons"),
+            (lambda s: s.update(cuped="yes"), "cuped"),
+        ],
+    )
+    def test_an_inconsistent_state_file_is_a_clean_exit_1(self, tmp_path, tamper, needle):
+        ok(run_look(tmp_path, LOOK_1))
+        state = read_state(tmp_path)
+        tamper(state)
+        (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
+        before = (tmp_path / "exp.state.json").read_bytes()
+        assert_clean_failure(run_look(tmp_path, LOOK_2), 1, "exp.state.json", needle)
+        assert (tmp_path / "exp.state.json").read_bytes() == before
+
+
+def with_covariate(arms: dict[str, tuple[int, int]]) -> list[dict]:
+    """Variants with CUPED pre-period covariate sums (about 1 per visitor)."""
+    return [
+        {"name": name, "visitors": n, "conversions": x, "is_control": i == 0,
+         "covariate_sum": float(n), "covariate_sum_squares": 2.0 * n,
+         "outcome_covariate_sum": 1.5 * x}
+        for i, (name, (n, x)) in enumerate(arms.items())
+    ]  # fmt: skip
+
+
+class TestCupedIsPinned:
+    def test_the_first_look_records_whether_cuped_was_used(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1))
+        assert read_state(tmp_path)["cuped"] is False
+
+    @pytest.mark.parametrize("cuped_first", [False, True])
+    def test_switching_cuped_mid_test_is_a_mismatch(self, tmp_path, cuped_first):
+        def look(arms: dict[str, tuple[int, int]], cuped: bool, *extra: str) -> Result:
+            fields = {"variants": with_covariate(arms)} if cuped else {}
+            return run_look(tmp_path, arms, *extra, **fields)
+
+        ok(look(LOOK_1, cuped_first))
+        assert read_state(tmp_path)["cuped"] is cuped_first
+        assert_clean_failure(look(LOOK_2, not cuped_first), 1, "cuped", "--force")
+        ok(look(LOOK_2, cuped_first))

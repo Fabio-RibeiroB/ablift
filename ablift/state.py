@@ -39,7 +39,14 @@ COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "ratio": ("visitors", "numerator_sum", "denominator_sum"),
 }
 
-_CONFIG_FIELDS = ("experiment_name", "primary_metric", "alpha", "correction", "control_variant")
+_CONFIG_FIELDS = (
+    "experiment_name",
+    "primary_metric",
+    "alpha",
+    "correction",
+    "control_variant",
+    "cuped",
+)
 _REQUIRED = (
     "state_schema_version",
     *_CONFIG_FIELDS,
@@ -175,6 +182,7 @@ class LookHistory:
             "alpha": inp.alpha,
             "correction": correction,
             "control_variant": control,
+            "cuped": _uses_cuped(inp),
         }
         out = []
         for field in _CONFIG_FIELDS:
@@ -365,6 +373,7 @@ class LookHistory:
                 "alpha": inp.alpha,
                 "correction": correction,
                 "control_variant": result.control_variant,
+                "cuped": _uses_cuped(inp),
                 "treatments": [c.treatment for c in result.comparisons],
                 "sequential_tau": {},
                 "created_at": stamp,
@@ -421,6 +430,16 @@ def _count(variant: Any, field: str) -> int | float:
     return float(value or 0.0)
 
 
+def _uses_cuped(inp: AnalysisInput) -> bool:
+    """Whether the look carries CUPED covariates (``engine._has_cuped``, kept light)."""
+    return any(
+        v.covariate_sum is not None
+        or v.covariate_sum_squares is not None
+        or v.outcome_covariate_sum is not None
+        for v in inp.variants
+    )
+
+
 def _sign(value: float) -> int:
     return (value > 0) - (value < 0)
 
@@ -451,6 +470,8 @@ def _validate(data: Any, path: str) -> None:
         raise fail(f"correction must be one of {', '.join(_CORRECTIONS)}.")
     if not _is_number(data["alpha"]) or not 0 < data["alpha"] < 1:
         raise fail("alpha must be a number between 0 and 1.")
+    if not isinstance(data["cuped"], bool):
+        raise fail("cuped must be true or false.")
     if not _is_str_list(data["treatments"]) or not data["treatments"]:
         raise fail("treatments must be a non-empty list of variant names.")
     taus: Any = data["sequential_tau"]
@@ -467,6 +488,14 @@ def _validate(data: Any, path: str) -> None:
         problem = _look_problem(look, i + 1)
         if problem:
             raise fail(f"looks[{i}]{problem}")
+    # Every treatment has a tau entry (null while unpinned), and no other variant does: the
+    # treatments of the first look, plus any a forced look added.
+    compared = set(data["treatments"]).union(*(look["comparisons"] for look in looks))
+    if set(taus) != compared:
+        raise fail(
+            f"sequential_tau must have an entry for exactly the treatments compared at any "
+            f"look ({', '.join(sorted(compared))}), not {', '.join(sorted(taus)) or 'none'}."
+        )
 
 
 def _look_problem(look: Any, number: int) -> str | None:
@@ -507,6 +536,8 @@ def _look_problem(look: Any, number: int) -> str | None:
     comparisons: Any = look["comparisons"]
     if not isinstance(comparisons, dict):
         return ".comparisons must be an object."
+    if not set(comparisons) <= set(arms) or len(comparisons) != len(arms) - 1:
+        return ".comparisons must have an entry for every arm in .arms but the control."
     for name, comp in comparisons.items():
         if (
             not isinstance(comp, dict)
@@ -525,6 +556,8 @@ def _look_problem(look: Any, number: int) -> str | None:
                 f"{', '.join(sorted(_COMPARISON_INTERVAL))} as numbers or null, and significant "
                 "true or false."
             )
+        if comp["running_max_e_value"] < comp["e_value"]:
+            return f".comparisons.{name}.running_max_e_value must be at least its e_value."
     return None
 
 

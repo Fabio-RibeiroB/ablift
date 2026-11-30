@@ -1372,9 +1372,17 @@ def build_sequential_state_schema() -> dict[str, Any]:
                 "enum": ["none", "bonferroni", "holm", "bh", "ebh"],
             },
             "control_variant": {"type": "string"},
+            "cuped": {
+                "type": "boolean",
+                "description": (
+                    "Whether the first look used CUPED covariates; switching CUPED on or off "
+                    "at a later look is a mismatch."
+                ),
+            },
             "treatments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
             "sequential_tau": {
                 "type": "object",
+                "minProperties": 1,
                 "additionalProperties": {
                     "anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]
                 },
@@ -1396,6 +1404,7 @@ def build_sequential_state_schema() -> dict[str, Any]:
             "alpha",
             "correction",
             "control_variant",
+            "cuped",
             "treatments",
             "sequential_tau",
             "created_at",
