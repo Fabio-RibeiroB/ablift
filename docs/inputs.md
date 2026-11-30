@@ -265,12 +265,13 @@ For example, row-level data takes `--columns variant=arm,outcome=revenue,covaria
 
 Rules:
 - The mapped roles fix the table's shape: `visitors` means aggregated (one row per variant), `outcome` or `numerator`/`denominator` mean row-level (one row per unit). `numerator` and `denominator` imply `--primary-metric ratio`.
-- Headers match **exactly** after stripping surrounding whitespace from both the header and the mapping. Matching is case-sensitive.
+- Headers match **exactly** after stripping surrounding whitespace from both the header and the mapping. Matching is case-sensitive. A mapped header that matches more than one column (`conv` twice, or `conv` and ` conv`) is an error; repeated headers that are not mapped are ignored.
+- Every row must have one cell per header, so an unquoted comma in any column, mapped or not, cannot shift the mapped cells. A row with too many or too few cells exits with code 1 and names its line. Blank lines are skipped. Positional reads without `--columns` are unchanged.
 - A mapped `is_control` column may hold `true`/`false`, `yes`/`no` or `1`/`0` under any header. Without an `is_control` role the first variant is the control; unmapped columns are never guessed to be the control flag.
 - Once narrowed, the table goes through the positional reader, so every positional rule and error message applies (for example, conversions may not exceed visitors).
 - `--covariate-column NAME` is an alias for `covariate=NAME` and must then name a header (not a column index). Passing both with different headers is an error.
 - `--columns` only applies to CSV/XLSX and piped CSV. With JSON input, whose fields are already named, it is a usage error (exit code 2).
-- Mapping problems exit with code 2: an unknown role (the message lists the valid ones), a role or header mapped twice, roles from both aggregated and row-level layouts, a missing required role, or a header that is not in the file (the message lists the available headers). Data that does not fit the mapping, such as repeated variant names under an aggregated mapping, exits with code 1.
+- Mapping problems exit with code 2: an unknown role (the message lists the valid ones), a role or header mapped twice, roles from both aggregated and row-level layouts, a missing required role, a header that is not in the file (the message lists the available headers), or a header that matches more than one column. Data that does not fit the mapping, such as repeated variant names under an aggregated mapping, exits with code 1.
 - A header that contains a comma cannot be named on the command line; map it in [project config](#reusable-project-config) instead.
 
 `ablift duration` does not take `--columns`: its input is a one-row table whose columns are already named (see [Duration planning](duration.md)).

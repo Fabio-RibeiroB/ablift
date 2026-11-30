@@ -21,6 +21,7 @@ from .table import (
     Column,
     Factor,
     Table,
+    UsageOptionError,
     drop_blank_rows,
     is_blank,
     read_plain_csv,
@@ -28,10 +29,6 @@ from .table import (
     to_bool,
     to_finite_float,
 )
-
-
-class UsageOptionError(ValueError):
-    """Raised when a CLI/analysis option is incompatible with the input shape or metric."""
 
 
 def _group_rows(
@@ -74,28 +71,32 @@ def _raise_first_invalid(
     raise AssertionError("column-wide float conversion rejected cells the per-row check accepts")
 
 
-def read_csv_text(text: str, columns: Sequence[str] | None = None) -> Sequence[dict[str, Any]]:
-    """Read CSV text; ``columns`` optionally names the only columns needed, variant first."""
+def read_csv_text(text: str, mapping: ColumnMapping | None = None) -> Sequence[dict[str, Any]]:
+    """Read CSV text; with a ``mapping``, only its columns (see ``read_table``)."""
     # Strip a leading UTF-8 BOM if present (e.g. Excel "CSV UTF-8" piped via stdin).
     cleaned = text.lstrip("\ufeff")
     try:
         data = cleaned.encode("utf-8")
     except UnicodeEncodeError:  # lone surrogates
         data = None
-    rows = None if data is None else read_plain_csv(data, columns)
-    return rows if rows is not None else _read_csv_lines(io.StringIO(cleaned, newline=""))
+    roles = None if mapping is None else mapping.roles
+    rows = None if data is None else read_plain_csv(data, roles)
+    return rows if rows is not None else _read_csv_lines(io.StringIO(cleaned, newline=""), roles)
 
 
 def read_table(
-    path: str, sheet: str | None = None, columns: Sequence[str] | None = None
+    path: str, sheet: str | None = None, mapping: ColumnMapping | None = None
 ) -> Sequence[dict[str, Any]]:
-    """Read a CSV or XLSX table; ``columns`` optionally names the only columns needed.
+    """Read a CSV or XLSX table.
 
-    Other columns are skipped, which keeps wide exports fast. A table that lacks one of
-    ``columns`` is read whole, so the error can list its headers.
+    With a ``mapping``, the table holds only the mapped columns, in role order, keyed by
+    header and tagged with their roles. The headers are found on the raw header row, so a
+    repeated one is an error rather than a silent pick, and every row must have one cell
+    per header, so a stray comma cannot shift the mapped cells.
     """
     p = Path(path)
     suffix = p.suffix.lower()
+    roles = None if mapping is None else mapping.roles
 
     if suffix == ".csv":
         # Decode as utf-8-sig does: drop one byte-order mark, which Excel adds to "CSV UTF-8".
@@ -106,11 +107,11 @@ def read_table(
         except UnicodeDecodeError:
             # Decode line by line instead, so the error names the byte position it always has.
             with p.open("r", encoding="utf-8-sig", newline="") as f:
-                return _read_csv_lines(f)
-        rows = read_plain_csv(data, columns)
+                return _read_csv_lines(f, roles)
+        rows = read_plain_csv(data, roles)
         if rows is not None:
             return rows
-        return _read_csv_lines(io.StringIO(data.decode("utf-8"), newline=""))
+        return _read_csv_lines(io.StringIO(data.decode("utf-8"), newline=""), roles)
 
     if suffix in {".xlsx", ".xlsm"}:
         from openpyxl import load_workbook
@@ -126,26 +127,31 @@ def read_table(
         rows = list(ws.iter_rows(values_only=True))
         if len(rows) < 2:
             return []
-        headers = [str(h).strip() if h is not None else "" for h in rows[0]]
-        # A repeated header keeps its first position and its last cell, as a dict row would.
-        index = {key: i for i, key in enumerate(headers) if key}
-        selected = select_headers(list(index), columns)
-        if selected is not None:
-            index = {key: index[key] for key in selected}
+        if roles is None:
+            headers = [str(h).strip() if h is not None else "" for h in rows[0]]
+            # A repeated header keeps its first position and its last cell, as a dict row would.
+            index = {key: i for i, key in enumerate(headers) if key}
+        else:
+            headers = ["" if h is None else str(h) for h in rows[0]]
+            index = dict(zip(roles.values(), select_headers(headers, roles), strict=True))
         body = rows[1:]
         columns: dict[str, Column] = {
             key: Factor.from_values([row[i] if i < len(row) else None for row in body], typed=True)
             for key, i in index.items()
         }
-        return drop_blank_rows(Table(columns, len(body)))
+        return drop_blank_rows(Table(columns, len(body), roles))
 
     raise ValueError("Unsupported file type. Use .csv or .xlsx/.xlsm")
 
 
-def _read_csv_lines(lines: Iterable[str]) -> Sequence[dict[str, Any]]:
+def _read_csv_lines(
+    lines: Iterable[str], roles: dict[str, str] | None = None
+) -> Sequence[dict[str, Any]]:
     try:
         reader = csv.reader(lines)
         header = next(reader, None)
+        if roles is not None:
+            return _read_mapped_records(reader, header, roles)
         records = list(filter(None, reader))  # csv.DictReader skips empty lines
     except csv.Error as exc:
         raise ValueError(f"Malformed CSV input: {exc}") from exc
@@ -161,6 +167,34 @@ def _read_csv_lines(lines: Iterable[str]) -> Sequence[dict[str, Any]]:
     # Empty or repeated headers, or ragged rows: build the dicts csv.DictReader would.
     rows = (_dict_reader_row(header, record) for record in records)
     return [row for row in rows if not _is_blank_row(row)]
+
+
+def _read_mapped_records(
+    reader: Any, header: list[str] | None, roles: dict[str, str]
+) -> Sequence[dict[str, Any]]:
+    """The mapped columns of ``reader``'s records (see ``read_table``); blank lines are skipped."""
+    if header is None:
+        return []
+    picks = select_headers(header, roles)
+    width = len(header)
+    records: list[list[str]] = []
+    for record in reader:
+        if len(record) != width:
+            if all(map(is_blank, record)):
+                continue
+            raise ValueError(
+                "With --columns every row needs one cell per header: "
+                f"line {reader.line_num} has {len(record)} cells but the header has {width}. "
+                "Quote any cell that contains a comma."
+            )
+        records.append(record)
+    if not records:
+        return []
+    columns: dict[str, Column] = {
+        key: Factor.from_values([record[j] for record in records], typed=False)
+        for j, key in zip(picks, roles.values(), strict=True)
+    }
+    return drop_blank_rows(Table(columns, len(records), roles))
 
 
 def _dict_reader_row(header: list[str], record: list[str]) -> dict[Any, Any]:
@@ -882,16 +916,19 @@ class ColumnMapping:
     primary_metric: str | None
 
 
-def resolve_column_mapping(defaults: dict[str, Any]) -> ColumnMapping | None:
+def resolve_column_mapping(
+    defaults: dict[str, Any], *, source: str = "--columns"
+) -> ColumnMapping | None:
     """Validate ``defaults['columns']`` against the roles each input shape needs.
 
     ``--covariate-column NAME`` is an alias for ``covariate=NAME``. Returns None without a
     mapping. Raises ``UsageOptionError``: every problem here is with the mapping itself.
+    Errors parsing the mapping name ``source``.
     """
     raw = defaults.get("columns")
     if raw is None:
         return None
-    roles = parse_column_mapping(raw)
+    roles = parse_column_mapping(raw, source=source)
     covariate = defaults.get("covariate_column")
     if covariate is not None:
         header = str(covariate).strip()
@@ -978,47 +1015,19 @@ def resolve_column_mapping(defaults: dict[str, Any]) -> ColumnMapping | None:
     return ColumnMapping(ordered, shape, metric)
 
 
-def _select_mapped_columns(rows: Sequence[dict[str, Any]], roles: dict[str, str]) -> Table:
-    """The mapped columns of ``rows``, in role order and keyed by stripped header."""
-    table = Table.from_rows(rows)
-    if not table:
+def _build_payload_from_mapped(
+    rows: Sequence[dict[str, Any]], mapping: ColumnMapping, defaults: dict[str, Any]
+) -> dict[str, Any]:
+    if not rows:
         raise ValueError("Input table is empty.")
-    keys_by_header: dict[str, list[Any]] = {}
-    for key in table.columns:
-        if key is not None:  # surplus cells of a ragged CSV row
-            keys_by_header.setdefault(str(key).strip(), []).append(key)
-    missing = [
-        f"{header!r} ({role})" for role, header in roles.items() if header not in keys_by_header
-    ]
-    if missing:
-        available = ", ".join(h for h in keys_by_header if h)
-        raise UsageOptionError(
-            f"--columns: Header(s) not found: {', '.join(missing)}. Available headers: "
-            f"{available}. Headers match exactly after stripping surrounding whitespace."
-        )
-    for header in roles.values():
-        keys = keys_by_header[header]
-        if len(keys) > 1:
-            raise UsageOptionError(
-                f"--columns: Header {header!r} matches more than one column "
-                f"({', '.join(repr(k) for k in keys)}); rename one of them."
-            )
-    columns = {header: table.columns[keys_by_header[header][0]] for header in roles.values()}
-    narrowed = drop_blank_rows(Table(columns, table.n_rows))
-    if not isinstance(narrowed, Table):
-        raise ValueError("Input table is empty.")
-    control = roles.get("is_control")
-    if control is not None and not narrowed.columns[control].is_binary():
+    if not isinstance(rows, Table) or rows.roles != mapping.roles:
+        raise TypeError("Read a mapped table with read_table or read_csv_text and its mapping.")
+    table = rows
+    control = mapping.roles.get("is_control")
+    if control is not None and not table.columns[control].is_binary():
         raise ValueError(
             f"Column '{control}' (is_control) must hold true/false, yes/no or 1/0 values."
         )
-    narrowed.roles = roles
-    return narrowed
-
-
-def _build_payload_from_mapped(
-    table: Table, mapping: ColumnMapping, defaults: dict[str, Any]
-) -> dict[str, Any]:
     defaults = {
         **defaults,
         "primary_metric": mapping.primary_metric,
@@ -1039,11 +1048,11 @@ def _build_payload_from_mapped(
 def build_payload_from_rows(
     rows: Sequence[dict[str, Any]],
     defaults: dict[str, Any] | None = None,
+    mapping: ColumnMapping | None = None,
 ) -> dict[str, Any]:
-    mapping = resolve_column_mapping(defaults or {})
+    """Build the analysis payload; a ``mapping`` needs ``rows`` read with it (see read_table)."""
     if mapping is not None:
-        table = _select_mapped_columns(rows, mapping.roles)
-        return _build_payload_from_mapped(table, mapping, defaults or {})
+        return _build_payload_from_mapped(rows, mapping, defaults or {})
     primary_metric = (defaults or {}).get("primary_metric")
     covariate_column = (defaults or {}).get("covariate_column")
     # Convert once, so the shape check and the builder share its cached column scans.

@@ -406,8 +406,8 @@ def _load_analysis_payload(
     config_payload: dict[str, Any],
 ) -> dict[str, Any]:
     from .connectors import (
+        ColumnMapping,
         build_payload_from_rows,
-        parse_column_mapping,
         read_csv_text,
         read_table,
         resolve_column_mapping,
@@ -439,20 +439,20 @@ def _load_analysis_payload(
         defaults,
     )
 
-    def table_columns() -> list[str] | None:
-        """Validate the column mapping; return the headers it reads, variant first."""
+    def column_mapping() -> ColumnMapping | None:
+        """The table's column mapping: --columns, else the [tool.ablift] one, if any."""
         if defaults.get("columns") is None and config_columns is not None:
-            columns = parse_column_mapping(config_columns, source="[tool.ablift] columns")
-            merged_defaults["columns"] = columns
-        mapping = resolve_column_mapping(merged_defaults)
-        return None if mapping is None else list(mapping.roles.values())
+            config = {**merged_defaults, "columns": config_columns}
+            return resolve_column_mapping(config, source="[tool.ablift] columns")
+        return resolve_column_mapping(merged_defaults)
 
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
             return load_json(raw)
-        rows = read_csv_text(raw, table_columns())
-        payload = build_payload_from_rows(rows, defaults=merged_defaults)
+        mapping = column_mapping()
+        rows = read_csv_text(raw, mapping)
+        payload = build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
         if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
             payload["experiment_name"] = "stdin"
         return payload
@@ -461,15 +461,16 @@ def _load_analysis_payload(
     if input_format == "json" or (input_format is None and suffix == ".json"):
         return load_json(Path(input_path).read_text(encoding="utf-8-sig"))
 
+    mapping = column_mapping()
     if input_format == "csv":
         text = Path(input_path).read_text(encoding="utf-8-sig")
-        rows = read_csv_text(text, table_columns())
+        rows = read_csv_text(text, mapping)
     elif suffix in {".csv", ".xlsx", ".xlsm"}:
-        rows = read_table(input_path, sheet=sheet, columns=table_columns())
+        rows = read_table(input_path, sheet=sheet, mapping=mapping)
     else:
         raise click.ClickException("Unsupported analysis input. Use .json, .csv, .xlsx, or .xlsm.")
 
-    payload = build_payload_from_rows(rows, defaults=merged_defaults)
+    payload = build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
     if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
         payload["experiment_name"] = Path(input_path).stem
     return payload

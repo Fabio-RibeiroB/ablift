@@ -16,7 +16,13 @@ from click.testing import CliRunner, Result
 from openpyxl import Workbook
 
 from ablift.cli import cli
-from ablift.connectors import UsageOptionError, parse_column_mapping, read_csv_text
+from ablift.connectors import (
+    UsageOptionError,
+    parse_column_mapping,
+    read_csv_text,
+    resolve_column_mapping,
+)
+from ablift.table import Table
 
 WIDE_AGG = (
     "experiment_id,dt,country,variant_name,exposed_users,converters,revenue_sum,rev_sq,is_control\n"
@@ -541,15 +547,19 @@ def test_invalid_config_columns_is_a_usage_error(tmp_path):
 # Reading only the mapped columns
 
 
-def test_reader_parses_only_the_requested_columns():
-    table = read_csv_text(WIDE_ROWS, columns=["arm", "revenue", "pre_revenue"])
-    assert list(table[0]) == ["arm", "pre_revenue", "revenue"]  # file order; mapping reorders
+def test_reader_parses_only_the_mapped_columns_in_role_order():
+    mapping = resolve_column_mapping(
+        {"columns": "covariate=pre_revenue,outcome=revenue,variant=arm"}
+    )
+    table = read_csv_text(WIDE_ROWS, mapping)
+    assert list(table[0]) == ["arm", "revenue", "pre_revenue"]
+    assert isinstance(table, Table)
+    assert table.roles == {"variant": "arm", "outcome": "revenue", "covariate": "pre_revenue"}
 
 
-def test_reader_parses_everything_when_a_requested_header_is_missing():
-    """So the error can list every available header."""
-    table = read_csv_text(WIDE_ROWS, columns=["arm", "nope"])
-    assert "experiment_id" in table[0]
+def test_reader_reports_missing_headers_with_every_available_header():
+    with pytest.raises(UsageOptionError, match="Available headers: experiment_id, dt, user_id"):
+        read_csv_text(WIDE_ROWS, resolve_column_mapping({"columns": "variant=arm,outcome=nope"}))
 
 
 def test_parse_column_mapping_accepts_a_table():
@@ -557,3 +567,68 @@ def test_parse_column_mapping_accepts_a_table():
         "variant": "arm",
         "outcome": "rev",
     }
+
+
+# --------------------------------------------------------------------------------------------
+# Review fixes: inputs that used to give a silently wrong answer
+
+DUP_MAP = "variant=arm,visitors=users,conversions=conv"
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["arm,users,conv,conv", '"arm",users,conv,conv', "arm,users,conv, conv"],
+    ids=["fast-path", "csv-reader-path", "whitespace-variant"],
+)
+def test_duplicate_mapped_header_in_csv_is_ambiguous(tmp_path, header):
+    """A repeated header must not silently pick the last column."""
+    path = write(tmp_path, "dup.csv", f"{header}\ncontrol,1000,50,999\nb,1000,65,999\n")
+    assert "Header 'conv' matches more than one column" in fails(2, path, "--columns", DUP_MAP)
+    assert "Header 'conv' matches more than one column" in fails(
+        2, "-", "--columns", DUP_MAP, input=path.read_text()
+    )
+
+
+@pytest.mark.parametrize("second", ["conv", " conv"], ids=["exact", "whitespace-variant"])
+def test_duplicate_mapped_header_in_xlsx_is_ambiguous(tmp_path, second):
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    for row in [["arm", "users", "conv", second], ["control", 1000, 50, 999], ["b", 1000, 65, 999]]:
+        ws.append(row)
+    wb.save(tmp_path / "dup.xlsx")
+    out = fails(2, tmp_path / "dup.xlsx", "--columns", DUP_MAP)
+    assert "Header 'conv' matches more than one column" in out
+
+
+def test_duplicate_unmapped_header_is_fine(tmp_path):
+    path = write(
+        tmp_path, "dup.csv", "arm,note,users,conv,note\ncontrol,a,1000,50,b\nb,c,1000,65,d\n"
+    )
+    narrow = write(tmp_path, "narrow.csv", "arm,users,conv\ncontrol,1000,50\nb,1000,65\n")
+    assert ok(path, "--columns", DUP_MAP) == ok(narrow)
+
+
+RAGGED = "arm,spend,users,conv,sessions\ncontrol,500,1000,50,3000\nb,12,500,400,60,3100\n"
+SHORT = "x,users,conv,arm\n1,1000,50,control\n1,1000,65,b\n1,1000,70\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "line", "cells"),
+    [(RAGGED, 3, 6), (SHORT, 4, 3), (RAGGED.replace("control", '"control"'), 3, 6)],
+    ids=["long-row", "short-row", "quoted"],
+)
+def test_row_with_wrong_cell_count_is_rejected(tmp_path, text, line, cells):
+    """An unquoted comma in an unmapped column would shift every mapped cell after it."""
+    path = write(tmp_path, "rag.csv", text)
+    width = len(text.splitlines()[0].split(","))
+    want = f"line {line} has {cells} cells but the header has {width}"
+    assert want in fails(1, path, "--columns", DUP_MAP)
+    assert want in fails(1, "-", "--columns", DUP_MAP, input=text)
+
+
+def test_blank_lines_are_still_skipped(tmp_path):
+    text = "arm,note,users,conv\n\ncontrol,a,1000,50\n\n,,,\nb,b,1000,65\n\n"
+    path = write(tmp_path, "blank.csv", text)
+    narrow = write(tmp_path, "narrow.csv", "arm,users,conv\ncontrol,1000,50\nb,1000,65\n")
+    assert ok(path, "--columns", DUP_MAP) == ok(narrow)
