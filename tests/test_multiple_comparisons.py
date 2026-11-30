@@ -91,6 +91,35 @@ def test_adjusted_p_values_are_monotone_and_bounded(p: list[float]) -> None:
 def test_unknown_correction_is_rejected() -> None:
     with pytest.raises(ValueError, match="correction"):
         adjust_p_values([0.01], "hommel")
+    with pytest.raises(ValueError, match="correction"):
+        e_value_threshold([20.0], ALPHA, "hommel")
+
+
+@pytest.mark.parametrize(("ours", "theirs"), [("bonferroni", "bonferroni"), ("holm", "holm")])
+def test_nan_matches_statsmodels(ours: str, theirs: str) -> None:
+    p = [0.01, math.nan, 0.03, 0.04]
+    expected = multipletests(p, method=theirs)[1]
+    np.testing.assert_allclose(adjust_p_values(p, ours), expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("correction", ["none", "bonferroni", "holm", "bh"])
+def test_nan_stays_nan_and_leaves_the_others_alone(correction: str) -> None:
+    # A NaN still counts towards m and ranks last, so the others come out as if it were 1.
+    # (statsmodels' fdr_bh would make every entry NaN.)
+    adjusted = adjust_p_values([0.01, math.nan, 0.03, 0.04], correction)
+    as_one = adjust_p_values([0.01, 1.0, 0.03, 0.04], correction)
+    assert math.isnan(adjusted[1])
+    assert [adjusted[i] for i in (0, 2, 3)] == [as_one[i] for i in (0, 2, 3)]
+    if correction == "bh":
+        assert adjusted[0] == pytest.approx(0.04)
+        assert adjusted[2] == adjusted[3] == pytest.approx(0.04 * 4 / 3)
+
+
+def test_e_value_threshold_rejects_a_nan_e_value_never() -> None:
+    for correction in ("none", "bonferroni", "holm", "bh", "ebh"):
+        threshold = e_value_threshold([math.nan, 1e6], ALPHA, correction)
+        assert not math.nan >= threshold
+        assert 1e6 >= threshold
 
 
 def test_e_bh_matches_hand_computation() -> None:

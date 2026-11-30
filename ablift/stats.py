@@ -514,15 +514,17 @@ def adjust_p_values(p_values: list[float], correction: str) -> list[float]:
     ``holm`` is the Holm (1979) step-down and ``bh`` the Benjamini-Hochberg (1995) step-up,
     each made monotone in the raw p-value, so a hypothesis is rejected at level ``alpha``
     exactly when its adjusted p-value is ``<= alpha``. Matches statsmodels ``multipletests``
-    (``holm``, ``fdr_bh``, ``bonferroni``).
+    (``holm``, ``fdr_bh``, ``bonferroni``). A NaN p-value stays NaN and still counts towards
+    ``m``, ranked after every real one, so it leaves the others as if it were 1 (where
+    statsmodels' ``fdr_bh`` would turn every result into NaN).
     """
     m = len(p_values)
     if correction == "none":
         return list(p_values)
     if correction == "bonferroni":
-        return [min(1.0, p * m) for p in p_values]
-    order = sorted(range(m), key=lambda i: p_values[i])
-    adjusted = [0.0] * m
+        return [p if math.isnan(p) else min(1.0, p * m) for p in p_values]
+    order = sorted((i for i in range(m) if not math.isnan(p_values[i])), key=lambda i: p_values[i])
+    adjusted = list(p_values)
     if correction == "holm":
         running = 0.0
         for rank, i in enumerate(order):  # smallest first; multiplier m, m-1, ..., 1
@@ -531,7 +533,7 @@ def adjust_p_values(p_values: list[float], correction: str) -> list[float]:
         return adjusted
     if correction == "bh":
         running = 1.0
-        for rank in range(m - 1, -1, -1):  # largest first; multiplier m/k
+        for rank in range(len(order) - 1, -1, -1):  # largest first; multiplier m/k
             i = order[rank]
             # p / (k/m) rather than p * m / k: never rounds below the raw p-value.
             running = min(running, p_values[i] / ((rank + 1) / m))
