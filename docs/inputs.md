@@ -219,6 +219,8 @@ Sequential ARPU example (re-run it on cumulative data whenever new data arrives)
 
 By default `ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. Use `--sheet` to select a worksheet in `.xlsx`/`.xlsm` files. For wide exports with extra columns, name the columns you need with [`--columns`](#named-columns-for-wide-exports) instead.
 
+Rows with no data at all, such as blank CSV lines or empty spreadsheet rows, are skipped. A row that has data but an empty variant cell is an input error (exit code 1) in CSV and XLSX alike, with or without `--columns`: the message names the first such row, numbered as in a spreadsheet with the header as row 1, so you can fill in the name or delete the row.
+
 ### Aggregated input (one row per variant)
 
 | Columns (in order) | Analysis |
