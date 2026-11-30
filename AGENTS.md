@@ -13,7 +13,7 @@ uv sync   # default groups include test + lint
 
 ## Commands
 ```bash
-uv run pytest             # tests (also runs on push via pre-commit)
+uv run pytest -n auto     # all tests in parallel; the pre-push hook skips `-m slow` simulations, CI runs them
 uv run ruff check .       # lint
 uv run ruff format --check .
 uv run ty check           # type check

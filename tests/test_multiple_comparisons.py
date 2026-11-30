@@ -37,6 +37,7 @@ P_VALUES = st.lists(
 
 
 @pytest.mark.parametrize(("ours", "theirs"), [("holm", "holm"), ("bh", "fdr_bh")])
+@pytest.mark.slow
 def test_matches_statsmodels_on_random_vectors(ours: str, theirs: str) -> None:
     rng = np.random.default_rng(45)
     for _ in range(50):
@@ -50,6 +51,7 @@ def test_matches_statsmodels_on_random_vectors(ours: str, theirs: str) -> None:
 
 
 @given(P_VALUES)
+@pytest.mark.slow
 def test_matches_statsmodels_property(p: list[float]) -> None:
     for ours, theirs in (("holm", "holm"), ("bh", "fdr_bh"), ("bonferroni", "bonferroni")):
         expected = multipletests(p, method=theirs)[1]
@@ -682,6 +684,7 @@ SEQ_MIXED_ALPHA = 0.1
 
 
 @pytest.mark.parametrize("correction", SEQUENTIAL_CORRECTIONS)
+@pytest.mark.slow
 def test_sequential_optional_stopping_under_the_global_null(correction: str) -> None:
     rates = _simulate_optional_stopping(SEQ_GLOBAL_NULL, alpha=ALPHA, reps=SEQ_REPS, seed=5)
     fwer, fdr = rates[correction]
@@ -703,6 +706,7 @@ def test_sequential_optional_stopping_under_the_global_null(correction: str) -> 
         ("none", "fdr"),
     ],
 )
+@pytest.mark.slow
 def test_sequential_optional_stopping_with_real_effects(correction: str, rate: str) -> None:
     rates = _simulate_optional_stopping(SEQ_MIXED, alpha=SEQ_MIXED_ALPHA, reps=SEQ_REPS, seed=6)
     fwer, fdr = rates[correction]

@@ -101,7 +101,7 @@ Run `ablift <command> --help` for every option.
 
 ```bash
 uv sync                  # installs the test and lint groups
-uv run pytest            # test suite, including the docs checks
+uv run pytest -n auto    # test suite in parallel, including the docs checks
 make lint                # ruff and ty
 make demo                # run every bundled example into examples/out/
 make docs                # re-render docs/demo.svg after changing CLI output

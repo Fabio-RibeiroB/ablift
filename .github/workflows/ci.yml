@@ -40,7 +40,7 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run pytest -n auto
       - run: uv run ablift doctor --strict
       - run: make demo
 
