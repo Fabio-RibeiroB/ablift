@@ -362,7 +362,7 @@ def test_bh_ships_where_holm_cannot() -> None:
     assert bh.recommendation.action.startswith("ship_")
 
 
-def test_guardrails_and_secondary_metrics_use_the_same_correction() -> None:
+def test_secondary_metrics_use_the_correction_and_guardrails_bonferroni() -> None:
     sub_variants = [
         {"name": f"arm{i}", "conversions": x} for i, x in enumerate([5_000, 4_750, 5_200])
     ]
@@ -381,15 +381,81 @@ def test_guardrails_and_secondary_metrics_use_the_same_correction() -> None:
     ]
     result = run(payload)
     secondary = result.secondary_metrics[0].comparisons
+    expected = adjust_p_values(raw_p_values(secondary), "holm")
+    assert [c.p_value for c in secondary] == pytest.approx(expected, rel=1e-12)
     guardrail = [g.comparison for g in result.guardrails]
-    for comps in (secondary, guardrail):
-        expected = adjust_p_values(raw_p_values(comps), "holm")
-        assert [c.p_value for c in comps if c is not None] == pytest.approx(expected, rel=1e-12)
-    # "decrease" guards against a rise. arm2's 4% rise (raw p ~0.042) is a significant
-    # regression under Holm (0.042), not under Bonferroni (0.084).
-    assert [g.passed for g in result.guardrails] == [True, False]
-    payload["correction"] = "bonferroni"
-    assert [g.passed for g in run(payload).guardrails] == [True, True]
+    expected = adjust_p_values(raw_p_values(guardrail), "bonferroni")
+    assert [c.p_value for c in guardrail if c is not None] == pytest.approx(expected, rel=1e-12)
+    # arm2's 4% rise (raw p ~0.042) is significant under Holm (0.042), and the secondary metric
+    # says so, but the guardrail stays on Bonferroni (0.084) and passes.
+    assert [c.significant for c in secondary] == [True, True]
+    assert [g.passed for g in result.guardrails] == [True, True]
+
+
+GUARDRAIL_CORRECTIONS = [("fixed", c) for c in ("none", "bonferroni", "holm", "bh")] + [
+    ("sequential", c) for c in ("none", "bonferroni", "holm", "bh", "ebh")
+]
+
+
+@pytest.mark.parametrize(("method", "correction"), GUARDRAIL_CORRECTIONS)
+def test_guardrail_verdict_does_not_jump_as_the_margin_leaves_zero(
+    method: str, correction: str
+) -> None:
+    """Regression: a 1-basis-point margin used to flip the verdict under holm and bh.
+
+    A margin-0 guardrail followed the correction's ``significant`` while a positive margin
+    used the Bonferroni interval. arm2's 4% rise (fixed raw p ~0.042) failed the margin-0
+    guardrail under Holm and BH yet passed at margin 0.0001.
+    """
+
+    def guardrails(margin: float) -> list[tuple[bool, str]]:
+        payload = conversion_payload(method, [5_000, 5_010, 4_990], correction)
+        payload["guardrails"] = [
+            {
+                "name": "errors",
+                "metric": "conversion_rate",
+                "direction": "decrease",
+                "max_relative_change": margin,
+                "variants": [
+                    {"name": f"arm{i}", "conversions": x}
+                    for i, x in enumerate([5_000, 5_600, 5_200])
+                ],
+            }
+        ]
+        return [(g.passed, g.reason) for g in run(payload).guardrails]
+
+    at_zero, just_above = guardrails(0.0), guardrails(0.0001)
+    assert [passed for passed, _ in at_zero] == [passed for passed, _ in just_above]
+    arm2_fails = method == "fixed" and correction == "none"
+    assert [passed for passed, _ in at_zero] == [False, not arm2_fails]
+    # The reason quotes what decided: the p-value at margin 0, the interval bound otherwise.
+    for passed, reason in at_zero:
+        assert "(p=" in reason
+        assert reason.startswith("No statistically" if passed else "Statistically")
+    for passed, reason in just_above:
+        assert "interval lower bound" in reason and "p=" not in reason
+        assert ("<=" in reason) == passed
+
+
+def test_guardrail_reason_never_quotes_a_p_value_against_the_verdict() -> None:
+    # The Bonferroni p-value against zero is below alpha, but the rise is inside the 5% margin.
+    payload = conversion_payload("fixed", [5_000, 5_010])
+    payload["guardrails"] = [
+        {
+            "name": "errors",
+            "metric": "conversion_rate",
+            "direction": "increase",
+            "max_relative_change": 0.05,
+            "variants": [
+                {"name": f"arm{i}", "conversions": x} for i, x in enumerate([5_000, 4_800])
+            ],
+        }
+    ]
+    (guardrail,) = run(payload).guardrails
+    assert guardrail.comparison is not None and guardrail.comparison.significant
+    assert guardrail.passed
+    assert guardrail.reason.startswith("No statistically significant regression beyond 5.00% (")
+    assert "interval upper bound" in guardrail.reason and ">=" in guardrail.reason
 
 
 def test_bayesian_rejects_a_correction() -> None:

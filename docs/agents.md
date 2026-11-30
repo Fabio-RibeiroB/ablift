@@ -74,7 +74,7 @@ Each entry in `comparisons` has:
 `guardrails` is a list of evaluated guardrail results. Each entry has `name`, `direction`, `control`, `treatment`, `relative_change`, `max_relative_change`, `passed`, `reason`, plus:
 - `mode`: `"statistical"` for per-variant statistical guardrails, `"threshold"` for legacy scalar guardrails
 - `variant`: treatment variant name for statistical guardrails, or `null` for legacy global threshold guardrails
-- `comparison`: full `ComparisonResult` statistical estimate (lift, interval, p-value / posterior probability) for statistical guardrails, or `null` for threshold guardrails
+- `comparison`: full `ComparisonResult` statistical estimate (lift, interval, p-value / posterior probability) for statistical guardrails, or `null` for threshold guardrails. Sequential and fixed guardrails always use Bonferroni (or no correction under `correction: none`), whatever the run's `correction`; see [Multiple comparisons](methods.md#multiple-comparisons)
 
 `secondary_metrics` is a list of informational metric readouts (empty list `[]` when omitted), each with `name`, `metric`, `comparisons`, and `bayesian_arms` (Bayesian mode only; `null` otherwise). Secondary metrics never block `recommendation`.
 

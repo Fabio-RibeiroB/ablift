@@ -374,6 +374,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "or 'fixed': 'bonferroni' (default) or 'holm' control the family-wise error "
                     "rate, 'bh' (Benjamini-Hochberg) and 'ebh' (e-BH on mSPRT e-values, "
                     "sequential only) the false discovery rate, 'none' applies no correction. "
+                    "Statistical guardrails always use Bonferroni (or none). "
                     "Must be null or 'none' for method 'bayesian'."
                 ),
             },

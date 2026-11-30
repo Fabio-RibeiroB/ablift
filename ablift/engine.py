@@ -782,6 +782,7 @@ def _submetric_analysis_input(
     name: str,
     metric: str,
     variants: list[VariantInput],
+    correction: str | None = None,
 ) -> AnalysisInput:
     return AnalysisInput(
         experiment_name=f"{inp.experiment_name}:{name}",
@@ -791,7 +792,7 @@ def _submetric_analysis_input(
         alpha=inp.alpha,
         # Sub-metrics use their own scale; do not leak primary metric's sequential_tau.
         sequential_tau=None,
-        correction=inp.correction,
+        correction=correction if correction is not None else inp.correction,
         decision_policy=inp.decision_policy,
         random_seed=inp.random_seed,
         samples=inp.samples,
@@ -813,7 +814,14 @@ def _evaluate_statistical_guardrail(
     ordered, control, treatments = _resolve_submetric_variants(
         inp.variants, item.variants, item.metric, f"Guardrail {item.name!r}"
     )
-    sub_inp = _submetric_analysis_input(inp, name=item.name, metric=item.metric, variants=ordered)
+    # A guardrail with a margin decides on the confidence interval, and only Bonferroni has
+    # simultaneous intervals that match its tests. So every statistical guardrail uses
+    # Bonferroni (or no correction under 'none'), whatever corrects the primary metric: the
+    # verdict at margin 0 then agrees with the verdict as the margin shrinks towards 0.
+    guardrail_correction = "none" if effective_correction(inp) == "none" else "bonferroni"
+    sub_inp = _submetric_analysis_input(
+        inp, name=item.name, metric=item.metric, variants=ordered, correction=guardrail_correction
+    )
     limit = f"{item.max_relative_change * 100:.2f}%"
 
     verdicts: list[tuple[ComparisonResult, bool, str]] = []
@@ -852,13 +860,24 @@ def _evaluate_statistical_guardrail(
                 regressed = bool(comp.significant) and (
                     lift > 0 if direction == "decrease" else lift < 0
                 )
-            elif direction == "decrease":
-                regressed = comp.ci_low is not None and comp.ci_low > margin
+                p_display = f"{comp.p_value:.6g}" if comp.p_value is not None else "n/a"
+                detail = f"p={p_display}"
             else:
-                regressed = comp.ci_high is not None and comp.ci_high < -margin
-            p_display = f"{comp.p_value:.6g}" if comp.p_value is not None else "n/a"
+                # The p-value tests a zero difference, not the margin, so show the interval
+                # bound that decided instead.
+                if direction == "decrease":
+                    bound, name, cut, beyond = comp.ci_low, "lower", margin, ">"
+                    regressed = bound is not None and bound > margin
+                else:
+                    bound, name, cut, beyond = comp.ci_high, "upper", -margin, "<"
+                    regressed = bound is not None and bound < -margin
+                if bound is None:
+                    detail = "no interval"
+                else:
+                    op = beyond if regressed else {">": "<=", "<": ">="}[beyond]
+                    detail = f"interval {name} bound {bound:.6g} {op} {cut:.6g}"
             verdict = "Statistically" if regressed else "No statistically"
-            reason = f"{verdict} significant regression beyond {limit} (p={p_display})"
+            reason = f"{verdict} significant regression beyond {limit} ({detail})"
             verdicts.append((comp, not regressed, reason))
 
     return [
