@@ -61,7 +61,15 @@ _LOOK_FIELDS = (
 _ARM_FIELDS = {"visitors", "conversions", "revenue_sum", "numerator_sum", "denominator_sum"}
 _COUNT_ARM_FIELDS = {"visitors", "conversions"}  # whole numbers of units
 _CORRECTIONS = ("none", "bonferroni", "holm", "bh", "ebh")  # stats.CORRECTIONS, kept light
-_COMPARISON_FIELDS = {"e_value", "running_max_e_value", "p_value", "significant", "absolute_lift"}
+_COMPARISON_NUMBERS = {
+    "e_value",
+    "running_max_e_value",
+    "p_value",
+    "absolute_lift",
+    "sequential_tau",
+}
+_COMPARISON_INTERVAL = {"ci_low", "ci_high", "running_ci_low", "running_ci_high"}  # or null
+_COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "significant"}
 
 
 class StateError(ValueError):
@@ -104,6 +112,7 @@ class LookHistory:
         self._data = data
         self.mismatches: list[str] = []
         self.forced = False
+        self._taus = TauPins({} if data is None else data["sequential_tau"])
 
     @classmethod
     def load(cls, path: str) -> LookHistory:
@@ -219,29 +228,65 @@ class LookHistory:
 
         The engine records in the returned ``TauPins`` the tau it uses for each treatment.
         """
-        return TauPins({} if self._data is None else self._data["sequential_tau"])
+        return self._taus
 
     def stopping_rule(self, correction: str) -> str:
         return "running_max" if correction in STICKY_CORRECTIONS else "current_look"
 
-    def _counted_looks(self, treatment: str) -> list[dict[str, Any]]:
-        """The earlier looks' records of ``treatment`` that later verdicts may build on.
+    def _counted_looks(self, treatment: str) -> list[tuple[int, dict[str, Any]]]:
+        """``(look_number, record)`` of the earlier looks of ``treatment`` this look builds on.
 
-        Forced looks are left out: their data broke the test's assumptions, so evidence from
-        them must not keep a later verdict significant.
+        Those that ran the same test as this look: not forced (their data broke the test's
+        assumptions, so their evidence must not keep a later verdict significant) and with the
+        tau this look uses. Once tau is pinned that is every unforced look; looks from before a
+        default tau could be pinned (see ``TauPins``) ran another test and are left out.
         """
+        tau = self._taus.used.get(treatment)
         return [
-            look["comparisons"][treatment]
+            (look["look_number"], look["comparisons"][treatment])
             for look in self.looks
-            if not look["forced"] and treatment in look["comparisons"]
+            if not look["forced"]
+            and treatment in look["comparisons"]
+            and look["comparisons"][treatment]["sequential_tau"] == tau
         ]
 
+    def _running_max(self, comp: ComparisonResult) -> tuple[float, int]:
+        """The running max e-value of ``comp``'s treatment and the look it was reached at."""
+        best, at = float(comp.e_value or 0.0), self.look_number
+        for number, record in self._counted_looks(comp.treatment):
+            if record["e_value"] > best:
+                best, at = record["e_value"], number
+        return best, at
+
     def running_max_e_values(self, comparisons: list[ComparisonResult]) -> dict[str, float]:
-        """``max_{s <= t} E_s`` per treatment over unforced earlier looks and this one."""
-        out = {}
+        """``max_{s <= t} E_s`` per treatment over the counted earlier looks and this one."""
+        return {comp.treatment: self._running_max(comp)[0] for comp in comparisons}
+
+    def running_intervals(
+        self, comparisons: list[ComparisonResult]
+    ) -> dict[str, dict[str, float | None]]:
+        """Per treatment, the intersection of the always-valid intervals of the counted looks.
+
+        With tau and alpha fixed, the looks' intervals form one confidence sequence, which
+        covers the true difference at every look at once, so its running intersection has
+        the same coverage. An unbounded interval adds nothing. The bounds are null when no
+        look has an interval, or when the intervals do not overlap (data that breaks the
+        test's assumptions, or a miss with probability at most alpha).
+        """
+        out: dict[str, dict[str, float | None]] = {}
         for comp in comparisons:
-            earlier = [c["e_value"] for c in self._counted_looks(comp.treatment)]
-            out[comp.treatment] = max([*earlier, float(comp.e_value or 0.0)])
+            intervals = [
+                (r["ci_low"], r["ci_high"])
+                for _, r in self._counted_looks(comp.treatment)
+                if r["ci_low"] is not None and r["ci_high"] is not None
+            ]
+            if comp.ci_low is not None and comp.ci_high is not None:
+                intervals.append((comp.ci_low, comp.ci_high))
+            low = max((lo for lo, _ in intervals), default=None)
+            high = min((hi for _, hi in intervals), default=None)
+            if low is None or high is None or low > high:
+                low = high = None
+            out[comp.treatment] = {"ci_low": low, "ci_high": high}
         return out
 
     def decision_e_values(
@@ -264,7 +309,7 @@ class LookHistory:
         return out
 
     def _first_significant_direction(self, treatment: str) -> int | None:
-        for comp in self._counted_looks(treatment):
+        for _, comp in self._counted_looks(treatment):
             if comp["significant"]:
                 return _sign(comp["absolute_lift"])
         return None
@@ -274,9 +319,14 @@ class LookHistory:
         comparisons: list[ComparisonResult],
         *,
         correction: str,
-        sequential_taus: TauPins,
+        decision_e_values: dict[str, float] | None,
     ) -> dict[str, Any]:
-        """The ``analysis_settings.sequential_state`` object for this look."""
+        """The ``analysis_settings.sequential_state`` object for this look.
+
+        ``decision_e_values`` as ``decision_e_values`` returned it (None: this look's own).
+        """
+        sequential_taus = self._taus
+        decided = decision_e_values or {c.treatment: float(c.e_value or 0.0) for c in comparisons}
         return {
             "look_number": self.look_number,
             "previous_looks": [dict(look) for look in self.looks],
@@ -286,6 +336,9 @@ class LookHistory:
                 c.treatment: sequential_taus.pin[c.treatment] for c in comparisons
             },
             "running_max_e_values": self.running_max_e_values(comparisons),
+            "running_max_look_numbers": {c.treatment: self._running_max(c)[1] for c in comparisons},
+            "decision_e_values": {c.treatment: decided[c.treatment] for c in comparisons},
+            "running_intervals": self.running_intervals(comparisons),
             "forced": self.forced,
             "mismatches": list(self.mismatches),
         }
@@ -328,6 +381,7 @@ class LookHistory:
         data["sequential_tau"] = taus
         fields = COUNT_FIELDS.get(inp.primary_metric, ("visitors",))
         running = seq["running_max_e_values"]
+        intervals = seq["running_intervals"]
         data["looks"].append(
             {
                 "look_number": self.look_number,
@@ -342,6 +396,11 @@ class LookHistory:
                         "p_value": c.p_value,
                         "significant": c.significant,
                         "absolute_lift": c.absolute_lift,
+                        "sequential_tau": seq["sequential_tau"][c.treatment],
+                        "ci_low": c.ci_low,
+                        "ci_high": c.ci_high,
+                        "running_ci_low": intervals[c.treatment]["ci_low"],
+                        "running_ci_high": intervals[c.treatment]["ci_high"],
                     }
                     for c in result.comparisons
                 },
@@ -453,14 +512,18 @@ def _look_problem(look: Any, number: int) -> str | None:
             not isinstance(comp, dict)
             or set(comp) != _COMPARISON_FIELDS
             or not isinstance(comp["significant"], bool)
-            or not all(_is_number(comp[k]) for k in _COMPARISON_FIELDS - {"significant"})
+            or not all(_is_number(comp[k]) for k in _COMPARISON_NUMBERS)
+            or not all(comp[k] is None or _is_number(comp[k]) for k in _COMPARISON_INTERVAL)
+            or comp["sequential_tau"] < 0
             or comp["e_value"] < 0
             or comp["running_max_e_value"] < 0
             or not 0 <= comp["p_value"] <= 1
         ):
             return (
-                f".comparisons.{name} must hold numeric {', '.join(sorted(_COMPARISON_FIELDS))} "
-                "(e-values >= 0, p_value in [0, 1]) with significant true or false."
+                f".comparisons.{name} must hold numeric {', '.join(sorted(_COMPARISON_NUMBERS))} "
+                "(e-values and sequential_tau >= 0, p_value in [0, 1]), "
+                f"{', '.join(sorted(_COMPARISON_INTERVAL))} as numbers or null, and significant "
+                "true or false."
             )
     return None
 

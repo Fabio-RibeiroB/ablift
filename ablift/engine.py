@@ -639,7 +639,7 @@ def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> Analysis
         if decision_e_values is not None:
             _decide_on_e_values(comparisons, decision_e_values, correction, inp.alpha)
         sequential_state = history.settings(
-            comparisons, correction=correction, sequential_taus=sequential_taus
+            comparisons, correction=correction, decision_e_values=decision_e_values
         )
     secondary_results = evaluate_secondary_metrics(inp)
 

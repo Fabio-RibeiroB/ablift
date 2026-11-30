@@ -94,6 +94,28 @@ def _sequential_look_schema() -> dict[str, Any]:
                         "p_value": {"type": "number", "minimum": 0, "maximum": 1},
                         "significant": {"type": "boolean"},
                         "absolute_lift": {"type": "number"},
+                        "sequential_tau": {
+                            "type": "number",
+                            "minimum": 0,
+                            "description": (
+                                "The mSPRT tau this look used; 0 only for an ARPU or ratio "
+                                "look whose means and standard error were all 0."
+                            ),
+                        },
+                        "ci_low": {"type": ["number", "null"]},
+                        "ci_high": {
+                            "type": ["number", "null"],
+                            "description": "This look's always-valid interval (absolute lift).",
+                        },
+                        "running_ci_low": {"type": ["number", "null"]},
+                        "running_ci_high": {
+                            "type": ["number", "null"],
+                            "description": (
+                                "The intersection of the always-valid intervals of this look "
+                                "and the earlier unforced looks with the same tau; null when "
+                                "there is none or they do not overlap."
+                            ),
+                        },
                     },
                     "required": [
                         "e_value",
@@ -101,6 +123,11 @@ def _sequential_look_schema() -> dict[str, Any]:
                         "p_value",
                         "significant",
                         "absolute_lift",
+                        "sequential_tau",
+                        "ci_low",
+                        "ci_high",
+                        "running_ci_low",
+                        "running_ci_high",
                     ],
                     "additionalProperties": False,
                 },
@@ -149,10 +176,11 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
             },
             "sequential_tau": {
                 "type": "object",
-                "additionalProperties": {"type": "number", "exclusiveMinimum": 0},
+                "additionalProperties": {"type": "number", "minimum": 0},
                 "description": (
                     "The mSPRT tau each treatment used at this look: the pinned one, or this "
-                    "look's default while it is not pinned yet (see sequential_tau_pinned)."
+                    "look's default while it is not pinned yet (see sequential_tau_pinned; 0 "
+                    "only for an ARPU or ratio look whose means and standard error were all 0)."
                 ),
             },
             "sequential_tau_pinned": {
@@ -166,7 +194,41 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
             },
             "running_max_e_values": {
                 **_E_VALUE_MAP,
-                "description": "Each treatment's largest e-value over all looks so far.",
+                "description": (
+                    "Each treatment's largest e-value over this look and the earlier looks it "
+                    "builds on: not forced, and run with the same tau."
+                ),
+            },
+            "running_max_look_numbers": {
+                "type": "object",
+                "additionalProperties": {"type": "integer", "minimum": 1},
+                "description": "Per treatment, the look its running max e-value came from.",
+            },
+            "decision_e_values": {
+                **_E_VALUE_MAP,
+                "description": (
+                    "The e-value each treatment's verdict was decided on: the running max "
+                    "under running_max, unless the estimate changed sign since its first "
+                    "significant look; this look's e_value otherwise."
+                ),
+            },
+            "running_intervals": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "ci_low": {"type": ["number", "null"]},
+                        "ci_high": {"type": ["number", "null"]},
+                    },
+                    "required": ["ci_low", "ci_high"],
+                    "additionalProperties": False,
+                },
+                "description": (
+                    "Per treatment, the intersection of the always-valid intervals (absolute "
+                    "lift) of this look and the earlier looks the running max uses. With tau "
+                    "and alpha fixed it has the same coverage as one look's interval. Null "
+                    "bounds when no look has an interval or the intervals do not overlap."
+                ),
             },
             "forced": {"type": "boolean"},
             "mismatches": {"type": "array", "items": {"type": "string"}},
@@ -178,6 +240,9 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
             "sequential_tau",
             "sequential_tau_pinned",
             "running_max_e_values",
+            "running_max_look_numbers",
+            "decision_e_values",
+            "running_intervals",
             "forced",
             "mismatches",
         ],

@@ -94,6 +94,11 @@ class TestFirstLook:
             "p_value": comp["p_value"],
             "significant": True,
             "absolute_lift": comp["absolute_lift"],
+            "sequential_tau": 0.004,
+            "ci_low": comp["ci_low"],
+            "ci_high": comp["ci_high"],
+            "running_ci_low": comp["ci_low"],
+            "running_ci_high": comp["ci_high"],
         }
         assert look["recommendation_action"] is None
 
@@ -586,7 +591,8 @@ class TestDegenerateFirstLook:
     def test_zero_revenue_first_look_writes_a_valid_state_and_later_looks_run(self, tmp_path):
         state = str(tmp_path / "rev.state.json")
         zero = arpu_input(tmp_path / "d1.json", {"control": (500, 0.0, 0.0), "B": (500, 0.0, 0.0)})
-        ok(CliRunner().invoke(cli, ["analyze", zero, "--no-config", "--state", state]))
+        first = ok(CliRunner().invoke(cli, ["analyze", zero, "--no-config", "--state", state]))
+        assert validate_json_schema(first, get_schema("analyze-output")) == []
         written = json.loads(Path(state).read_text(encoding="utf-8"))
         assert validate_json_schema(written, get_schema("sequential-state")) == []
         assert written["sequential_tau"] == {"B": None}
@@ -615,3 +621,95 @@ class TestDegenerateFirstLook:
         seq["sequential_tau"]["B"] = bad
         with pytest.raises(StateError, match="sequential_tau"):
             history.record(inp, result, correction="bonferroni")
+
+
+def run_demo_look(tmp_path: Path, day: int, *extra: str) -> dict:
+    """One look of examples/sequential_looks (checkout, cumulative daily exports)."""
+    root = Path(__file__).resolve().parents[1]
+    args = [
+        "analyze",
+        str(root / "examples" / "sequential_looks" / f"day{day}.csv"),
+        "--method",
+        "sequential",
+        "--no-config",
+        "--experiment-name",
+        "checkout",
+        "--state",
+        str(tmp_path / "checkout.state.json"),
+        "--recommend",
+    ]
+    return ok(CliRunner().invoke(cli, [*args, *extra]))
+
+
+class TestRunningInterval:
+    """Day 3 of the demo is significant through day 2's e-value (review of #116)."""
+
+    def test_the_running_interval_is_the_intersection_of_the_looks_intervals(self, tmp_path):
+        looks = [run_demo_look(tmp_path, day) for day in (1, 2, 3)]
+        own = [(o["comparisons"][0]["ci_low"], o["comparisons"][0]["ci_high"]) for o in looks]
+        assert own[2][0] < 0 < own[2][1]  # day 3's own interval contains 0
+
+        seq = looks[2]["analysis_settings"]["sequential_state"]
+        running = seq["running_intervals"]["new_checkout"]
+        assert running == {
+            "ci_low": max(lo for lo, _ in own),
+            "ci_high": min(hi for _, hi in own),
+        }
+        assert running["ci_low"] > 0  # agrees with the significant verdict
+        assert seq["running_max_look_numbers"] == {"new_checkout": 2}
+        assert seq["decision_e_values"] == {"new_checkout": looks[1]["comparisons"][0]["e_value"]}
+
+        recorded = read_demo_state(tmp_path)["looks"][2]["comparisons"]["new_checkout"]
+        assert recorded["ci_low"] == own[2][0]
+        assert recorded["ci_high"] == own[2][1]
+        assert recorded["running_ci_low"] == running["ci_low"]
+        assert recorded["running_ci_high"] == running["ci_high"]
+        assert recorded["sequential_tau"] == seq["sequential_tau"]["new_checkout"]
+
+    def test_the_report_quotes_the_running_max_and_the_running_interval(self, tmp_path):
+        run_demo_look(tmp_path, 1)
+        run_demo_look(tmp_path, 2)
+        report = tmp_path / "day3.md"
+        out = run_demo_look(tmp_path, 3, "--report", str(report))
+        text = report.read_text(encoding="utf-8")
+        seq = out["analysis_settings"]["sequential_state"]
+        running = seq["running_intervals"]["new_checkout"]
+
+        evidence = next(line for line in text.splitlines() if line.startswith("- **Evidence**"))
+        assert "crossed the significance boundary at look 2" in evidence
+        assert "running max e-value 47.47 vs threshold 20.00" in evidence
+        assert "this look's e-value 10.41" in evidence
+        assert "e-value 10.41 vs threshold" not in evidence
+
+        lift = next(line for line in text.splitlines() if line.startswith("- **Lift**"))
+        assert "always-valid interval across looks: +0.06 pp to +0.87 pp" in lift
+        assert running["ci_low"] == pytest.approx(0.000592, abs=1e-6)
+
+        assert "  - Running max e-value: 47.4670 (look 2)" in text
+        assert (
+            "  - Always-valid interval across looks (absolute lift): "
+            f"[{running['ci_low']:.6f}, {running['ci_high']:.6f}]"
+        ) in text
+
+    def test_a_forced_look_does_not_narrow_the_running_interval(self, tmp_path):
+        run_demo_look(tmp_path, 1)
+        own_1 = read_demo_state(tmp_path)["looks"][0]["comparisons"]["new_checkout"]
+        # One period's export with a huge spurious lift, forced past the count check.
+        bad = write_input(
+            tmp_path / "bad.json",
+            {"control": (5000, 100), "new_checkout": (5000, 400)},
+            experiment_name="checkout",
+        )
+        args = ["analyze", bad, "--no-config", "--state", str(tmp_path / "checkout.state.json")]
+        ok(CliRunner().invoke(cli, [*args, "--recommend", "--force"]))
+        out = run_demo_look(tmp_path, 3)
+        running = out["analysis_settings"]["sequential_state"]["running_intervals"]
+        comp = out["comparisons"][0]
+        assert running["new_checkout"] == {
+            "ci_low": max(own_1["ci_low"], comp["ci_low"]),
+            "ci_high": min(own_1["ci_high"], comp["ci_high"]),
+        }
+
+
+def read_demo_state(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / "checkout.state.json").read_text(encoding="utf-8"))
