@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 <!-- towncrier release notes start -->
 
+## [0.6.0] - 2026-11-30
+
+Adds `--columns` for wide warehouse exports and `--correction` (Holm, Benjamini-Hochberg, e-BH) for A/B/n tests, makes commands start faster and large CSVs several times faster to read, and fixes a set of edge cases found by checking results under unit changes and zero controls. Behaviour changes when upgrading:
+
+- `relative_lift`, `relative_ci_low`, `relative_ci_high` and guardrail `relative_change` can now be `null` (control of 0).
+- A CSV or XLSX row with data but an empty variant cell is now an error (exit 1) instead of being skipped or analysed as `None`.
+- Sequential results and plans with the default `sequential_tau` shift slightly; verdicts no longer depend on the currency unit.
+
+### Added
+
+- `ablift analyze --columns role=header,...` reads wide warehouse and BI exports without preprocessing: it picks the mapped columns by header (for example `variant=arm,visitors=users,conversions=orders` or `variant=arm,outcome=revenue,covariate=pre_revenue`), ignores the rest, and gives the same output as the pre-narrowed positional table. A `[tool.ablift.columns]` table sets a project default mapping. ([#37](https://github.com/Fabio-RibeiroB/ablift/issues/37))
+- `ablift analyze --correction` (JSON `correction`, or `[tool.ablift]`) picks the multiple-comparison correction for sequential and fixed-horizon A/B/n tests: `bonferroni` (the default, as before), `holm` (same family-wise error guarantee, never less powerful), `bh` (Benjamini-Hochberg false discovery rate) or `ebh` (e-BH on the mSPRT e-values, sequential only), or `none`. `p_value` and `significant` follow the correction, so recommendations do too; sequential verdicts are taken on the e-values (`significant` is exactly `e_value >= e_threshold`). Secondary metrics use the same correction within each metric. Statistical guardrails keep Bonferroni (or none), because their margin checks run on Bonferroni intervals. Bayesian runs accept only `none`. With the default correction, results are unchanged except for these additions and fixes:
+    - `analysis_settings.multiple_comparisons` gains `error_rate` (`fwer`, `fdr` or `none`).
+    - Sequential comparisons report the unadjusted always-valid `raw_p_value` (previously `null`).
+    - A statistical guardrail with `max_relative_change > 0` now quotes the interval bound that decided it in its `reason`, rather than a p-value against zero that could read as contradicting the verdict.
+    - The Markdown report labels alpha by the error rate it controls, and its sequential section shows both the raw and the adjusted always-valid p-value. ([#45](https://github.com/Fabio-RibeiroB/ablift/issues/45))
+
+### Changed
+
+- Commands start about 2.5x faster (`ablift --help` 0.35 s → 0.13 s): numpy, openpyxl and `importlib.metadata` now load only when a command needs them, and openpyxl only for `.xlsx` input.
+- Bayesian `analyze` at large `samples` needs half the memory and runs a little faster (4 arms at 2,000,000 samples: peak memory 268 MB to 133 MB, 1.33 s to 1.24 s), with byte-identical output for the same `random_seed`.
+- `ablift analyze` reads row-level CSV and XLSX input column by column instead of one row at a time, so a 1M-row CSV is analysed several times faster with the same output and the same error messages. A table with repeated variant names and too many columns is now rejected in well under a second; listing the repeated names used to take time quadratic in the row count, so a 40k-row table took about a minute.
+
+### Fixed
+
+- `--output` and `--report` now write atomically: a failed write (for example a full disk) leaves any existing file unchanged, and when `analyze` writes both files, either both are replaced or neither is. ([#80](https://github.com/Fabio-RibeiroB/ablift/issues/80))
+- Sequential ARPU, ratio and CUPED results no longer depend on the currency unit. Absolute variance floors (`1e-18`, `1e-15`) and the `1e-6` default-`sequential_tau` floor for a zero ARPU baseline made the same experiment significant in dollars but `p = 1` in micro-dollars; they are now relative to the data. Sequential tests with very many users and a tiny real spread are no longer reported as `p = 1` either: the rounding bound on the means only replaces the standard error when both arms have zero variance. ([#81](https://github.com/Fabio-RibeiroB/ablift/issues/81))
+- `ablift analyze` no longer crashes with an `OverflowError` traceback on huge ARPU, ratio or CUPED sums. Sums above `1e150` in magnitude are rejected with an `Error:` naming the field, and any input still too extreme to compute exits `1` with a clear message instead of a traceback or `NaN`/`Infinity` in the JSON. Visitor and conversion counts above `1e150` get their own `Error:` in `ablift analyze` and `ablift srm`, which used to crash. ([#86](https://github.com/Fabio-RibeiroB/ablift/issues/86))
+- `ablift analyze` now rejects a CSV or XLSX row that has data but an empty variant cell, exiting `1` with an error that names the row. XLSX used to analyse such a row as a variant called `None`, and CSV dropped it without a word. Rows with no data at all are still skipped. ([#92](https://github.com/Fabio-RibeiroB/ablift/issues/92))
+- `ablift duration` and `ablift power` no longer depend on the ARPU unit for sequential plans: the `1e-6` floor on the default `sequential_tau` is gone, and plans use the same default as `ablift analyze` at the planned means, so the plan is for the test that will run. ([#93](https://github.com/Fabio-RibeiroB/ablift/issues/93))
+- Ratio and CUPED inputs whose sums are impossible (a correlation above 1, or a negative variance) are now rejected in every unit. A rounding tolerance with an absolute part let the same impossible input through in small units, such as thousands of a dollar, that was rejected in dollars. ([#94](https://github.com/Fabio-RibeiroB/ablift/issues/94))
+- The default `sequential_tau` for ARPU and ratios is now 10% of the average absolute mean of the two arms, so it no longer jumps when the control mean moves from exactly `0` to a tiny positive value (which used to turn an informative test into `p = 1` with an interval of ±24 million). Sequential ARPU and ratio results change slightly when the two means differ. ([#95](https://github.com/Fabio-RibeiroB/ablift/issues/95))
+- `relative_lift`, `relative_ci_low` and `relative_ci_high` are now `null` when the control rate or mean is 0, for every method and for primary, secondary and guardrail metrics, instead of a `1e10` sentinel or billion-scale Bayesian intervals; the Markdown report shows `n/a`. The Bayesian relative interval is also `null` when the control's 95% posterior interval contains 0. Guardrail `relative_change` is `null` too, and a relative limit on a control of 0 now allows no regression, where before it was silently applied as an absolute margin. A Bayesian comparison with a negative control mean (for example ARPU dominated by refunds) now reports its relative lift and interval against `|control|` (control -0.5, treatment -0.4: `0.2`), where before it reported `1e11`. ([#96](https://github.com/Fabio-RibeiroB/ablift/issues/96))
+- The default `sequential_tau` for conversion rates is now 10% of the average of the two arms' rates, the rule ARPU and ratios use, instead of 10% of the control rate with a `1e-6` floor. A sequential conversion metric or guardrail with a control rate of `0` can now detect a real change: an error rate going from 0/10000 to 1000/10000 used to pass its guardrail. `ablift duration` and `ablift power` use the same rule at the planned rates, so sequential conversion plans and results shift slightly: the default tau moves halfway from the control rate towards the treatment rate, so it is larger for increases and smaller for decreases. Large drops, especially to zero, lose some power. Against a zero control, a sequential test needs about 55 treatment events to detect a rise. ([#101](https://github.com/Fabio-RibeiroB/ablift/issues/101))
+
+
 ## [0.5.1] - 2026-11-29
 
 First stable release (`pip install ablift`, no `--pre` needed). The code is the same as 0.5.0a4. Before release it was checked against published results: the Udacity free-trial screener confidence intervals, the Kaggle `ab_data` z-test, Cookie Cats retention (bootstrap probabilities), the Fabijan et al. SRM example, and R's `power.prop.test`.

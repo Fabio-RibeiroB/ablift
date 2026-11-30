@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ablift"
-version = "0.5.1"
+version = "0.6.0"
 description = "The A/B testing maths toolkit for agents: Bayesian, sequential (mSPRT) and fixed-horizon analysis, power, sample size and data-quality checks, with JSON in and out"
 readme = "README.md"
 license = "MIT"
