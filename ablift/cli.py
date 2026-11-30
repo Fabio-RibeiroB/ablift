@@ -631,10 +631,11 @@ def _validate_analyze_method_flags(
         raise click.UsageError(
             f"--sequential-tau only applies to --method sequential, not --method {effective_method}."
         )
-    if correction is not None and effective_method == "bayesian":
+    if correction not in (None, "none") and effective_method == "bayesian":
         raise click.UsageError(
-            "--correction only applies to --method sequential or fixed, not --method bayesian "
-            "(which reports joint probability_best instead)."
+            f"--correction {correction} only applies to --method sequential or fixed, not "
+            "--method bayesian (which reports joint probability_best instead); only "
+            "--correction none is accepted there."
         )
     if correction == "ebh" and effective_method != "sequential":
         raise click.UsageError(
@@ -793,7 +794,7 @@ def cli() -> None:
         "Multiple-comparison correction across treatments: 'bonferroni' or 'holm' (family-wise "
         "error rate; Holm is never less powerful), 'bh' (Benjamini-Hochberg false discovery "
         "rate), 'ebh' (e-BH on mSPRT e-values; sequential only), or 'none'. Not used by "
-        "--method bayesian. [default: bonferroni]"
+        "--method bayesian, which accepts only 'none'. [default: bonferroni]"
     ),
 )
 @_option(

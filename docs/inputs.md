@@ -78,7 +78,7 @@ Fixed-horizon defaults (`--method fixed`):
 
 Method-scoped CLI flag validation:
 - `--sequential-tau` is rejected with exit code 2 unless `--method sequential` is active.
-- `--correction` is rejected with exit code 2 under `--method bayesian`, and `--correction ebh` unless `--method sequential` is active.
+- `--correction` other than `none` is rejected with exit code 2 under `--method bayesian`, and `--correction ebh` unless `--method sequential` is active.
 - `--samples`, `--prob-threshold`, and `--max-expected-loss` (and `--random-seed` unless `--bootstrap-samples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active.
 
 Internal field meanings:

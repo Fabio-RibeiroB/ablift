@@ -598,7 +598,7 @@ def test_cli_correction_on_csv_input() -> None:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["--correction", "holm"], "--correction only applies to --method sequential or fixed"),
+        (["--correction", "holm"], "--correction holm only applies to --method sequential"),
         (["--method", "fixed", "--correction", "ebh"], "--correction ebh needs mSPRT e-values"),
         (["--method", "fixed", "--correction", "hommel"], "Invalid value for '--correction'"),
     ],
@@ -612,6 +612,18 @@ def test_cli_usage_errors_exit_two(five_arm_json: Path, args: list[str], message
     assert result.exit_code == 2, result.output
     assert message in result.output
     assert "Traceback" not in result.output
+
+
+def test_cli_bayesian_accepts_an_explicit_none(five_arm_json: Path) -> None:
+    # Consistent with a Bayesian input file, which already accepts correction "none".
+    result = invoke(
+        str(five_arm_json), "--method", "bayesian", "--samples", "2000", "--correction", "none"
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["analysis_settings"]["multiple_comparisons"] == {
+        "correction": "none",
+        "n_comparisons": 4,
+    }
 
 
 def test_cli_ebh_in_a_fixed_input_file_exits_one(tmp_path: Path) -> None:
