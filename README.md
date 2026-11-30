@@ -66,7 +66,7 @@ Also included:
 - **SRM checks** with custom traffic splits (`--expected-split 90,10`), inside every analysis or standalone from visitor counts (`ablift srm --visitors 50000,48500`)
 - **Heavy-tailed revenue handling** with pooled winsorization and bootstrap intervals
 - **Duration planning and power analysis** for conversion rate and ARPU: sample size and days (`duration`), or power and minimum detectable effect for a given sample size (`power`)
-- **Input** from JSON, CSV, XLSX or stdin, with **output** as JSON and an optional Markdown report
+- **Input** from JSON, CSV, XLSX or stdin, with **output** as JSON and an optional Markdown report. Wide warehouse exports work as they are: `--columns variant=arm,visitors=users,conversions=orders` picks the columns by header and ignores the rest
 
 ## Commands
 
@@ -84,7 +84,7 @@ Run `ablift <command> --help` for every option.
 
 ## Documentation
 
-- [Inputs](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/inputs.md): choosing a metric, the JSON contract, CSV/XLSX layouts, stdin and `pyproject.toml` defaults
+- [Inputs](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/inputs.md): choosing a metric, the JSON contract, CSV/XLSX layouts, named columns for wide exports (`--columns`), stdin and `pyproject.toml` defaults
 - [Reference SQL](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md): ANSI SQL query for turning raw exposure and event tables into aggregated CSV or CUPED JSON input
 - [Statistical methods](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md): what each method computes and how multiple variants are handled
 - [Duration and power](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md): sample size, runtime, power and minimum detectable effect
