@@ -7,6 +7,20 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+# Largest supported magnitude of a sum or sum of squares: its square (and the product of two
+# of them, as in the Cauchy-Schwarz and variance checks) must stay below the largest double.
+MAX_AGGREGATE_MAGNITUDE = 1e150
+
+
+def check_aggregate_magnitude(value: float, what: str) -> None:
+    """Reject a finite aggregate too large to square, naming it as ``what``."""
+    if abs(value) > MAX_AGGREGATE_MAGNITUDE:
+        raise ValueError(
+            f"{what} is {value:.6g}, beyond the supported magnitude of "
+            f"{MAX_AGGREGATE_MAGNITUDE:.0e}. Rescale the values (for example to thousands of "
+            "the unit); sequential and fixed-horizon results do not depend on the unit."
+        )
+
 
 def validate_ratio_aggregates(
     n: int,
@@ -40,6 +54,8 @@ def validate_ratio_aggregates(
             or not math.isfinite(value)
         ):
             raise ValueError(f"{label}: {field_name} must be a finite number.")
+    for field_name, value in fields:
+        check_aggregate_magnitude(value, f"{label}: {field_name}")
 
     if den_sum <= 0:
         raise ValueError(f"{label}: denominator_sum must be positive for ratio metrics.")
@@ -100,13 +116,15 @@ def ratio_mean_and_var(
         label=label,
     )
     ratio = num_sum / den_sum
-    x_bar = den_sum / n
     dof = n - 1
     var_y = s_yy / dof
     var_x = s_xx / dof
     cov_xy = s_xy / dof
 
-    delta_var = (var_y - 2.0 * ratio * cov_xy + (ratio * ratio) * var_x) / (n * x_bar * x_bar)
+    # Divide by n * x_bar^2 = den_sum^2 / n one factor at a time: x_bar^2 underflows to 0 for
+    # tiny denominators, while den_sum is validated positive.
+    spread = var_y - 2.0 * ratio * cov_xy + (ratio * ratio) * var_x
+    delta_var = spread / den_sum * n / den_sum
     return float(ratio), float(max(delta_var, 0.0))
 
 
@@ -377,6 +395,8 @@ def validate_cuped_aggregates(
             or not math.isfinite(value)
         ):
             raise ValueError(f"{label}: {field_name} must be a finite number.")
+    for field_name, value in fields:
+        check_aggregate_magnitude(value, f"{label}: {field_name}")
 
     s_yy_raw = y_sum_sq - (y_sum * y_sum) / n
     s_xx_raw = x_sum_sq - (x_sum * x_sum) / n
@@ -453,7 +473,9 @@ def compute_cuped_adjustment(
     theta = pooled_s_xy / pooled_s_xx if x_has_var else 0.0
 
     if x_has_var and y_has_var:
-        r_squared = min(max((pooled_s_xy * pooled_s_xy) / (pooled_s_xx * pooled_s_yy), 0.0), 1.0)
+        # The correlation, divided one factor at a time: s_xx * s_yy can underflow to 0.
+        r = pooled_s_xy / math.sqrt(pooled_s_xx) / math.sqrt(pooled_s_yy)
+        r_squared = min(r * r, 1.0)
     else:
         r_squared = 0.0
 

@@ -28,6 +28,7 @@ from .stats import (
     CupedArm,
     CupedSums,
     aggregated_arpu_tail_diagnostics,
+    check_aggregate_magnitude,
     compute_cuped_adjustment,
     delta_ratio_z_test,
     ratio_mean_and_var,
@@ -56,6 +57,15 @@ _RATIO_FIELDS = (
 
 def _is_finite_number(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _check_revenue_sums(variant: VariantInput, label: str) -> None:
+    """ARPU sums must be finite numbers small enough to square without overflow."""
+    for field_name in ("revenue_sum", "revenue_sum_squares"):
+        value = getattr(variant, field_name)
+        if not _is_finite_number(value):
+            raise ValueError(f"{label}{field_name} must be a finite number for {variant.name}.")
+        check_aggregate_magnitude(value, f"{label}{field_name} for {variant.name}")
 
 
 def _split_arms(variants: list[VariantInput]) -> tuple[VariantInput, list[VariantInput]]:
@@ -353,11 +363,7 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
                 raise ValueError(
                     f"{label}: ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
                 )
-            for field_name in ("revenue_sum", "revenue_sum_squares"):
-                if not _is_finite_number(getattr(variant, field_name)):
-                    raise ValueError(
-                        f"{label}: {field_name} must be a finite number for {variant.name}."
-                    )
+            _check_revenue_sums(variant, f"{label}: ")
         else:
             values = [getattr(variant, f) for f in _RATIO_FIELDS]
             missing = [f for f, val in zip(_RATIO_FIELDS, values, strict=True) if val is None]
@@ -494,6 +500,7 @@ def validate_input(inp: AnalysisInput) -> None:
                 raise ValueError(
                     f"ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
                 )
+            _check_revenue_sums(variant, "")
     elif inp.primary_metric == "ratio":
         _validate_variant_metrics(inp.variants, "ratio", "Primary metric")
 
@@ -509,6 +516,39 @@ def validate_input(inp: AnalysisInput) -> None:
 
 
 def analyze(inp: AnalysisInput) -> AnalysisResult:
+    """Analyze an experiment; inputs too extreme to compute with raise ``ValueError``.
+
+    numpy's overflow and invalid-value warnings are silenced: any NaN or infinity they would
+    warn about that reaches the result is rejected below with a clear message instead.
+    """
+    try:
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            result = _analyze(inp)
+    except OverflowError as exc:
+        raise ValueError(
+            "The input values are too large to analyze without numerical overflow. Rescale "
+            "them (for example to thousands of the unit)."
+        ) from exc
+    _reject_non_finite(result.to_dict())
+    return result
+
+
+def _reject_non_finite(value: Any, path: str = "result") -> None:
+    """Raise when the result holds NaN or infinity, which JSON (and the schema) cannot express."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(
+            f"{path} came out as {value}: the input values are too extreme to analyze. Rescale "
+            "them (for example to thousands of the unit)."
+        )
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _reject_non_finite(item, f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for i, item in enumerate(value):
+            _reject_non_finite(item, f"{path}[{i}]")
+
+
+def _analyze(inp: AnalysisInput) -> AnalysisResult:
     validate_input(inp)
     control, treatments = _split_arms(inp.variants)
 
