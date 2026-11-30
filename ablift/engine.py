@@ -923,7 +923,10 @@ def _evaluate_statistical_guardrail(
         comparisons, _ = _run_metric_comparisons(sub_inp, control, treatments)
         for comp in comparisons:
             margin = _regression_margin(item.max_relative_change, comp.control_rate)
-            if item.max_relative_change == 0.0:
+            # Branch on the effective margin, not the configured limit: a control of 0 makes
+            # every relative limit a margin of 0, and the significance test and the interval
+            # bound can disagree at 0 (Fisher's exact p vs the Newcombe interval).
+            if margin == 0.0:
                 lift = comp.absolute_lift
                 regressed = bool(comp.significant) and (
                     lift > 0 if direction == "decrease" else lift < 0

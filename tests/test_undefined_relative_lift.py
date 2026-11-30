@@ -261,8 +261,9 @@ class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
                 if method == "sequential":
                     # The margin is 0, but the default mSPRT tau at a zero conversion
                     # baseline is 1e-6, so the always-valid interval is too wide to detect
-                    # the regression (issue #95). Check only that the bound is held to 0.
-                    self.assertIn("<= 0;", stat["reason"])
+                    # the regression (issue #95). Check only that the margin-0 significance
+                    # test decided, as it does for max_relative_change 0.
+                    self.assertIn("(p=", stat["reason"])
                 else:
                     self.assertFalse(stat["passed"], stat["reason"])
                 self.assertFalse(threshold["passed"], threshold["reason"])
@@ -288,6 +289,50 @@ class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
                 self.assertTrue(threshold["passed"], threshold["reason"])
                 self.assertIsNone(stat["relative_change"])
                 self.assertIsNone(threshold["relative_change"])
+
+
+def _zero_control_guardrail(method: str, treatment_errors: int, max_relative_change: float) -> dict:
+    payload = _conversion_control_zero(method)
+    payload["variants"][0]["conversions"] = 50
+    payload["variants"][1]["conversions"] = 55
+    payload["guardrails"] = [
+        {
+            "name": "errors",
+            "metric": "conversion_rate",
+            "direction": "decrease",
+            "max_relative_change": max_relative_change,
+            "variants": [
+                {"name": "control", "conversions": 0},
+                {"name": "treatment", "conversions": treatment_errors},
+            ],
+        }
+    ]
+    return payload
+
+
+class ZeroControlGuardrailLimitTests(unittest.TestCase):
+    """With a control of 0 every relative limit is an absolute margin of 0, so the verdict
+    must not depend on which relative limit was set."""
+
+    def _guardrail(self, method: str, treatment_errors: int, limit: float) -> dict:
+        return _run_cli(_zero_control_guardrail(method, treatment_errors, limit))["guardrails"][0]
+
+    def test_zero_and_nonzero_limits_agree_at_five_errors(self):
+        for method in ("fixed", "sequential"):
+            with self.subTest(method=method):
+                strict = self._guardrail(method, 5, 0.0)
+                loose = self._guardrail(method, 5, 0.5)
+                self.assertEqual(strict["passed"], loose["passed"], (strict, loose))
+
+    def test_zero_and_nonzero_limits_agree_across_treatment_counts(self):
+        for method in ("fixed", "sequential"):
+            for k in range(40):
+                with self.subTest(method=method, treatment_errors=k):
+                    strict = self._guardrail(method, k, 0.0)
+                    loose = self._guardrail(method, k, 0.5)
+                    self.assertEqual(
+                        strict["passed"], loose["passed"], (strict["reason"], loose["reason"])
+                    )
 
 
 class ReportRenderingTests(unittest.TestCase):
