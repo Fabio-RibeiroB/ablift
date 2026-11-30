@@ -141,7 +141,7 @@ class SequentialReportTests(unittest.TestCase):
 
     def test_tau_default_text_when_none(self):
         report = _report(method="sequential")
-        self.assertIn("mSPRT tau: `default (10% of control baseline)`", report)
+        self.assertIn("mSPRT tau: `default (10% of control rate or average arm mean)`", report)
 
     def test_tau_value_when_set(self):
         report = _report(method="sequential", sequential_tau=0.02)

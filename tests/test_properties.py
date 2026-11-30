@@ -16,7 +16,13 @@ from hypothesis import strategies as st
 
 from ablift.engine import analyze, parse_payload
 from ablift.models import AnalysisResult
-from ablift.planning import fixed_horizon_duration_arpu, fixed_horizon_duration_conversion
+from ablift.planning import (
+    fixed_horizon_duration_arpu,
+    fixed_horizon_duration_conversion,
+    sequential_duration_arpu,
+)
+from ablift.power import power_analysis
+from ablift.stats import default_sequential_tau
 
 ALPHA = 0.05
 
@@ -305,7 +311,8 @@ def check_scale_invariance(payload: dict, c: float) -> None:
         assert a.significant == b.significant, (a, b)
 
 
-SCALES = st.floats(min_value=1e-6, max_value=1e6)
+# Log-uniform over 18 orders of magnitude: nano-units to giga-units.
+SCALES = st.floats(min_value=-9.0, max_value=9.0).map(lambda e: 10.0**e)
 
 
 @example(_TINY_SPREAD_ARMS, 1e-6)
@@ -318,3 +325,54 @@ def test_sequential_arpu_verdict_does_not_depend_on_currency_unit(payload: dict,
 @given(_arpu_experiment("fixed"), SCALES)
 def test_fixed_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c: float) -> None:
     check_scale_invariance(payload, c)
+
+
+FINITE = st.floats(min_value=-1e100, max_value=1e100)
+
+
+@given(
+    metric=st.sampled_from(["arpu", "ratio"]),
+    c_mean=st.one_of(st.just(0.0), FINITE),
+    t_mean=st.one_of(st.just(0.0), FINITE),
+    se=st.floats(min_value=1e-100, max_value=1e100),
+    k=SCALES,
+)
+def test_default_tau_rescales_with_the_data(
+    metric: str, c_mean: float, t_mean: float, se: float, k: float
+) -> None:
+    """Issues #93 and #95: no absolute floor, so the default tau carries the data's unit."""
+    tau = default_sequential_tau(metric, c_mean, t_mean, se)
+    assert tau > 0
+    assert math.isclose(
+        default_sequential_tau(metric, c_mean * k, t_mean * k, se * k), tau * k, rel_tol=1e-12
+    )
+
+
+@given(
+    mean=st.floats(min_value=0.01, max_value=500.0),
+    cv=st.floats(min_value=0.1, max_value=10.0),
+    mde=st.one_of(st.floats(0.01, 0.5), st.floats(-0.5, -0.01)),
+    k=SCALES,
+)
+def test_sequential_arpu_plan_does_not_depend_on_currency_unit(
+    mean: float, cv: float, mde: float, k: float
+) -> None:
+    """Issue #93: the same plan whatever the currency unit of the baseline."""
+
+    def plan(scale: float) -> tuple[int | None, float]:
+        duration = sequential_duration_arpu(
+            mean * scale, mde, 50_000, baseline_sd=mean * cv * scale
+        )
+        achieved = power_analysis(
+            method="sequential",
+            metric="arpu",
+            n_per_variant=10_000,
+            relative_mde=mde,
+            baseline_mean=mean * scale,
+            baseline_sd=mean * cv * scale,
+        ).power
+        return duration.n_per_variant, achieved
+
+    (n_1, power_1), (n_k, power_k) = plan(1.0), plan(k)
+    assert n_1 == n_k
+    assert math.isclose(power_1, power_k, rel_tol=1e-9)

@@ -679,3 +679,23 @@ def e_value_threshold(e_values: list[float], alpha: float, correction: str) -> f
     raise ValueError(
         f"Unknown correction {correction!r}; expected one of {', '.join(CORRECTIONS)}."
     )
+
+
+def default_sequential_tau(
+    metric: str, control_mean: float, treatment_mean: float, se: float = 0.0
+) -> float:
+    """Default mSPRT mixing scale ``tau``, shared by ``analyze`` and the planners.
+
+    A conversion rate has no unit: 10% of the control rate, with an absolute floor of 1e-6.
+
+    ARPU and ratios do have one (a currency, say), so the default carries it: 10% of the average
+    absolute mean of the two arms, with no absolute floor. Rescaling the data by ``k`` rescales
+    tau by ``k`` and leaves the verdict unchanged (issues #81, #93), and a control mean of 0 and
+    one of 1e-6 give nearly the same test (issue #95). Averaging rather than taking the larger
+    mean keeps tau from growing with the difference under test: for same-sign means
+    ``max(|c|, |t|) = |average| + |t - c| / 2``, which inflated the type-I error.
+    Only when both means are 0 does it fall back to 10% of the standard error ``se``.
+    """
+    if metric == "conversion_rate":
+        return max(abs(control_mean) * 0.1, 1e-6)
+    return 0.05 * (abs(control_mean) + abs(treatment_mean)) or 0.1 * se
