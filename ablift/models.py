@@ -41,10 +41,25 @@ class SecondaryMetricInput:
     variants: list[VariantInput]
 
 
+DEFAULT_MAX_EXPECTED_LOSS = 0.001
+
+
 @dataclass
 class DecisionThresholds:
+    """Bayesian ship thresholds.
+
+    Expected loss is capped either absolutely (``max_expected_loss``, in metric units) or
+    relative to ``|control value|`` (``max_relative_expected_loss``), never both. With
+    neither set, the absolute default applies.
+    """
+
     bayes_prob_beats_control: float = 0.95
-    max_expected_loss: float = 0.001
+    max_expected_loss: float | None = None
+    max_relative_expected_loss: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_expected_loss is None and self.max_relative_expected_loss is None:
+            self.max_expected_loss = DEFAULT_MAX_EXPECTED_LOSS
 
 
 @dataclass
