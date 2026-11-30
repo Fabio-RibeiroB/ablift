@@ -25,9 +25,11 @@ from .table import (
     drop_blank_rows,
     is_blank,
     read_plain_csv,
+    reject_unnamed_rows,
     select_headers,
     to_bool,
     to_finite_float,
+    variant_name,
 )
 
 
@@ -71,7 +73,9 @@ def _raise_first_invalid(
     raise AssertionError("column-wide float conversion rejected cells the per-row check accepts")
 
 
-def read_csv_text(text: str, mapping: ColumnMapping | None = None) -> Sequence[dict[str, Any]]:
+def read_csv_text(
+    text: str, mapping: ColumnMapping | None = None, *, variants: bool = False
+) -> Sequence[dict[str, Any]]:
     """Read CSV text; with a ``mapping``, only its columns (see ``read_table``)."""
     # Strip a leading UTF-8 BOM if present (e.g. Excel "CSV UTF-8" piped via stdin).
     cleaned = text.lstrip("\ufeff")
@@ -80,14 +84,24 @@ def read_csv_text(text: str, mapping: ColumnMapping | None = None) -> Sequence[d
     except UnicodeEncodeError:  # lone surrogates
         data = None
     roles = None if mapping is None else mapping.roles
-    rows = None if data is None else read_plain_csv(data, roles)
-    return rows if rows is not None else _read_csv_lines(io.StringIO(cleaned, newline=""), roles)
+    rows = None if data is None else read_plain_csv(data, roles, variants=variants)
+    if rows is not None:
+        return rows
+    return _read_csv_lines(io.StringIO(cleaned, newline=""), roles, variants=variants)
 
 
 def read_table(
-    path: str, sheet: str | None = None, mapping: ColumnMapping | None = None
+    path: str,
+    sheet: str | None = None,
+    mapping: ColumnMapping | None = None,
+    *,
+    variants: bool = False,
 ) -> Sequence[dict[str, Any]]:
     """Read a CSV or XLSX table.
+
+    Rows with no data are dropped. With ``variants`` (implied by a ``mapping``), the first
+    column names each row's variant, and a row with data but no name is an error that names
+    the row, numbered as in a spreadsheet: one table per sheet, header first.
 
     With a ``mapping``, the table holds only the mapped columns, in role order, keyed by
     header and tagged with their roles. The headers are found on the raw header row, so a
@@ -97,6 +111,7 @@ def read_table(
     p = Path(path)
     suffix = p.suffix.lower()
     roles = None if mapping is None else mapping.roles
+    variants = variants or roles is not None
 
     if suffix == ".csv":
         # Decode as utf-8-sig does: drop one byte-order mark, which Excel adds to "CSV UTF-8".
@@ -107,11 +122,12 @@ def read_table(
         except UnicodeDecodeError:
             # Decode line by line instead, so the error names the byte position it always has.
             with p.open("r", encoding="utf-8-sig", newline="") as f:
-                return _read_csv_lines(f, roles)
-        rows = read_plain_csv(data, roles)
+                return _read_csv_lines(f, roles, variants=variants)
+        rows = read_plain_csv(data, roles, variants=variants)
         if rows is not None:
             return rows
-        return _read_csv_lines(io.StringIO(data.decode("utf-8"), newline=""), roles)
+        text = io.StringIO(data.decode("utf-8"), newline="")
+        return _read_csv_lines(text, roles, variants=variants)
 
     if suffix in {".xlsx", ".xlsm"}:
         from openpyxl import load_workbook
@@ -139,34 +155,50 @@ def read_table(
             key: Factor.from_values([row[i] if i < len(row) else None for row in body], typed=True)
             for key, i in index.items()
         }
-        return drop_blank_rows(Table(columns, len(body), roles))
+        # Sheet rows are read from row 1, empty rows included, so body row i is sheet row i + 2.
+        return drop_blank_rows(Table(columns, len(body), roles), variants=variants)
 
     raise ValueError("Unsupported file type. Use .csv or .xlsx/.xlsm")
 
 
 def _read_csv_lines(
-    lines: Iterable[str], roles: dict[str, str] | None = None
+    lines: Iterable[str], roles: dict[str, str] | None = None, *, variants: bool = False
 ) -> Sequence[dict[str, Any]]:
     try:
         reader = csv.reader(lines)
         header = next(reader, None)
         if roles is not None:
             return _read_mapped_records(reader, header, roles)
-        records = list(filter(None, reader))  # csv.DictReader skips empty lines
+        all_records = list(reader)
     except csv.Error as exc:
         raise ValueError(f"Malformed CSV input: {exc}") from exc
+    records = list(filter(None, all_records))  # csv.DictReader skips empty lines
     if header is None or not records:
         return []
+    # Positions of the empty lines, which still count when an error numbers a row.
+    skipped = [] if len(records) == len(all_records) else _empty_positions(all_records)
+    del all_records
     width = len(header)
     if width and len(set(header)) == width and set(map(len, records)) == {width}:
         columns: dict[str, Column] = {
             key: Factor.from_values(cells, typed=False)
             for key, cells in zip(header, zip(*records, strict=True), strict=True)
         }
-        return drop_blank_rows(Table(columns, len(records)))
+        return drop_blank_rows(Table(columns, len(records)), variants=variants, skipped=skipped)
     # Empty or repeated headers, or ragged rows: build the dicts csv.DictReader would.
-    rows = (_dict_reader_row(header, record) for record in records)
+    rows = [_dict_reader_row(header, record) for record in records]
+    if variants:
+        # The variant is the cell under the first key, as Table.from_rows reads it.
+        first = next(iter(rows[0]))
+        unnamed = [
+            i for i, row in enumerate(rows) if is_blank(row.get(first)) and not _is_blank_row(row)
+        ]
+        reject_unnamed_rows(first, unnamed, skipped)
     return [row for row in rows if not _is_blank_row(row)]
+
+
+def _empty_positions(records: list[list[str]]) -> list[int]:
+    return [i for i, record in enumerate(records) if not record]
 
 
 def _read_mapped_records(
@@ -178,9 +210,11 @@ def _read_mapped_records(
     picks = select_headers(header, roles)
     width = len(header)
     records: list[list[str]] = []
-    for record in reader:
+    skipped: list[int] = []
+    for position, record in enumerate(reader):
         if len(record) != width:
             if all(map(is_blank, record)):
+                skipped.append(position)
                 continue
             raise ValueError(
                 "With --columns every row needs one cell per header: "
@@ -194,7 +228,7 @@ def _read_mapped_records(
         key: Factor.from_values([record[j] for record in records], typed=False)
         for j, key in zip(picks, roles.values(), strict=True)
     }
-    return drop_blank_rows(Table(columns, len(records), roles))
+    return drop_blank_rows(Table(columns, len(records), roles), variants=True, skipped=skipped)
 
 
 def _dict_reader_row(header: list[str], record: list[str]) -> dict[Any, Any]:
@@ -751,7 +785,7 @@ def _build_payload_from_aggregated(
     variants: list[dict[str, Any]] = []
     first_row = True
     for row in rows:
-        name = str(row.get(variant_col, "")).strip()
+        name = variant_name(row.get(variant_col))
         if not name:
             continue
         is_ctrl = to_bool(row.get(control_col)) if control_col else first_row
