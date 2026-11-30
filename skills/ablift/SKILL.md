@@ -45,9 +45,10 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
 
 ## Sharp edges
 
-- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, and `--samples` apply to `--method bayesian` only (the first two imply `--recommend`); `--sequential-tau` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`.
+- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, and `--samples` apply to `--method bayesian` only (all but `--samples` imply `--recommend`; pass at most one expected-loss flag); `--sequential-tau` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`.
 - **Stdout report pairing:** `--report -` requires `--output FILE` (otherwise exit 2) so Markdown and JSON never collide on stdout.
 - **Heavy-tailed revenue:** pass row-level ARPU data with `--winsorize Q` (e.g. `0.99`) when whales dominate revenue; aggregated ARPU cannot be winsorized after aggregation.
+- **Expected-loss units:** `--max-expected-loss` (default `0.001`) is in metric units, so it is far too strict for dollar ARPU and toothless for rare conversions. Prefer `--max-relative-expected-loss 0.01` (1% of the control value) and read the applied cutoff from `analysis_settings.decision_policy.thresholds.max_expected_loss`.
 - **Zero control rate:** `relative_lift` and relative CIs are `null` when `control_rate == 0`; evaluate `absolute_lift` and `ci_low`/`ci_high`.
 - **Unverified runtime:** run `ablift doctor --strict` once in CI or a fresh sandbox to verify the installation.
 

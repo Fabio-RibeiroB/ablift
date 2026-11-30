@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from .engine import sample_mean_posterior_from_moments
+from .models import DEFAULT_MAX_EXPECTED_LOSS
 from .stats import default_sequential_tau
 
 
@@ -382,13 +383,43 @@ def _decision_rate(
     )
 
 
+def _expected_loss_cutoff(
+    baseline: float,
+    max_expected_loss: float | None,
+    max_relative_expected_loss: float | None,
+) -> tuple[float, dict[str, Any]]:
+    """Absolute expected-loss cutoff for a plan, plus the assumptions describing it.
+
+    A relative threshold is applied to ``|baseline|``: the control value the plan expects,
+    which is what ``analyze`` multiplies it by when the data match the plan.
+    """
+    if max_expected_loss is not None and max_relative_expected_loss is not None:
+        raise ValueError(
+            "Specify either max_expected_loss or max_relative_expected_loss, not both."
+        )
+    if max_relative_expected_loss is None:
+        name = "max_expected_loss"
+        value = DEFAULT_MAX_EXPECTED_LOSS if max_expected_loss is None else max_expected_loss
+    else:
+        name, value = "max_relative_expected_loss", max_relative_expected_loss
+    if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be non-negative and finite.")
+    relative = max_relative_expected_loss is not None
+    cutoff = float(value) * abs(baseline) if relative else float(value)
+    return cutoff, {
+        "expected_loss_threshold": "relative" if relative else "absolute",
+        "max_expected_loss": cutoff,
+        "max_relative_expected_loss": max_relative_expected_loss,
+    }
+
+
 def bayesian_duration_conversion(
     baseline_rate: float,
     relative_mde: float,
     daily_total_traffic: int,
     n_variants: int = 2,
     prob_threshold: float = 0.95,
-    max_expected_loss: float = 0.001,
+    max_expected_loss: float | None = None,
     assurance_target: float = 0.8,
     max_days: int = 60,
     step_days: int = 1,
@@ -396,9 +427,13 @@ def bayesian_duration_conversion(
     posterior_draws: int = 2000,
     seed: int = 7,
     expected_split: Sequence[float] | None = None,
+    max_relative_expected_loss: float | None = None,
 ) -> DurationPlan:
     rng = np.random.default_rng(seed)
     p_control, p_treatment, _ = _effect(baseline_rate, relative_mde)
+    loss_cutoff, loss_assumptions = _expected_loss_cutoff(
+        p_control, max_expected_loss, max_relative_expected_loss
+    )
 
     if daily_total_traffic <= 0:
         raise ValueError("daily_total_traffic must be positive.")
@@ -424,7 +459,7 @@ def bayesian_duration_conversion(
         c_draws = rng.beta(1 + c, 1 + (n_c - c), size=(sims, posterior_draws))
         t_draws = rng.beta(1 + t, 1 + (n_t - t), size=(sims, posterior_draws))
         t_beats_c = (t > c)[:, 0] if n_c == n_t else ((t / n_t) > (c / n_c))[:, 0]
-        return _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, max_expected_loss)
+        return _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
 
     found = _first_day_reaching(assurance_target, candidates, assurance_at)
     selected_day = float(found[0]) if found else None
@@ -440,7 +475,7 @@ def bayesian_duration_conversion(
         "daily_total_traffic": daily_total_traffic,
         "n_variants": n_variants,
         "prob_threshold": prob_threshold,
-        "max_expected_loss": max_expected_loss,
+        **loss_assumptions,
         "assurance_target": assurance_target,
         "max_days": max_days,
         "step_days": step_days,
@@ -639,7 +674,7 @@ def bayesian_duration_arpu(
     baseline_cv: float | None = None,
     n_variants: int = 2,
     prob_threshold: float = 0.95,
-    max_expected_loss: float = 0.001,
+    max_expected_loss: float | None = None,
     assurance_target: float = 0.8,
     max_days: int = 60,
     step_days: int = 1,
@@ -647,11 +682,15 @@ def bayesian_duration_arpu(
     posterior_draws: int = 2000,
     seed: int = 7,
     expected_split: Sequence[float] | None = None,
+    max_relative_expected_loss: float | None = None,
 ) -> DurationPlan:
     """Simulation-based Bayesian assurance for ARPU using the Normal-Inverse-Gamma posterior."""
     rng = np.random.default_rng(seed)
     mu_control, mu_treatment, _, sd = _arpu_effect(
         baseline_mean, relative_mde, baseline_sd, baseline_cv
+    )
+    loss_cutoff, loss_assumptions = _expected_loss_cutoff(
+        mu_control, max_expected_loss, max_relative_expected_loss
     )
 
     if daily_total_traffic <= 0:
@@ -685,7 +724,7 @@ def bayesian_duration_arpu(
         c_draws = sample_mean_posterior_from_moments(n_c, c_mean, c_ss, shape, rng)
         t_draws = sample_mean_posterior_from_moments(n_t, t_mean, t_ss, shape, rng)
         return _decision_rate(
-            c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, max_expected_loss
+            c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff
         )
 
     found = _first_day_reaching(assurance_target, candidates, assurance_at)
@@ -703,7 +742,7 @@ def bayesian_duration_arpu(
         "daily_total_traffic": daily_total_traffic,
         "n_variants": n_variants,
         "prob_threshold": prob_threshold,
-        "max_expected_loss": max_expected_loss,
+        **loss_assumptions,
         "assurance_target": assurance_target,
         "max_days": max_days,
         "step_days": step_days,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from .models import AnalysisResult, ComparisonResult, GuardrailResult
 
@@ -669,6 +670,20 @@ def _error_rate_label(multiple_comparisons: dict) -> str:
     }.get(multiple_comparisons.get("error_rate", "fwer"), "family-wise")
 
 
+def _expected_loss_threshold_line(thresholds: dict[str, Any] | None) -> str | None:
+    """Readable expected-loss cutoff, naming the relative threshold when one applied."""
+    if not isinstance(thresholds, dict):
+        return None
+    cutoff = thresholds.get("max_expected_loss")
+    relative = thresholds.get("max_relative_expected_loss")
+    if relative is None:
+        return f"- Expected-loss threshold: {cutoff:.6g} (absolute, metric units)"
+    share = f"{relative * 100:.6g}% of |control value|"
+    if cutoff is None:
+        return f"- Expected-loss threshold: undefined ({share}, and the control value is 0)"
+    return f"- Expected-loss threshold: {cutoff:.6g} ({share})"
+
+
 def build_markdown_report(result: AnalysisResult) -> str:
     risk_flags_display = ", ".join(result.risk_flags) if result.risk_flags else "none"
     lines = [
@@ -692,6 +707,9 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 f"- Decision policy: `{settings.decision_policy}`",
             ]
         )
+        loss_line = _expected_loss_threshold_line(settings.decision_policy.get("thresholds"))
+        if loss_line is not None:
+            lines.append(loss_line)
     elif result.method == "fixed":
         mc = settings.multiple_comparisons
         lines.extend(

@@ -1125,6 +1125,7 @@ _DURATION_FIELDS: dict[str, type] = {
     "sequential_tau": float,
     "prob_threshold": float,
     "max_expected_loss": float,
+    "max_relative_expected_loss": float,
     "assurance_target": float,
     "max_days": int,
 }

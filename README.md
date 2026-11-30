@@ -63,6 +63,7 @@ Also included:
 - **A/B/n tests** with Bonferroni, Holm, Benjamini-Hochberg or e-BH correction (`--correction`), or joint `probability_best` in Bayesian mode
 - **CUPED variance reduction** using a pre-experiment covariate, often cutting required traffic substantially
 - **Guardrail and secondary metrics** evaluated per variant
+- **Scale-aware Bayesian decisions:** `--max-relative-expected-loss 0.01` caps expected loss at 1% of the control value, so one policy fits a 0.03% funnel and a $120 ARPU ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#expected-loss-thresholds))
 - **SRM checks** with custom traffic splits (`--expected-split 90,10`), inside every analysis or standalone from visitor counts (`ablift srm --visitors 50000,48500`)
 - **Heavy-tailed revenue handling** with pooled winsorization and bootstrap intervals
 - **Duration planning and power analysis** for conversion rate and ARPU: sample size and days (`duration`), or power and minimum detectable effect for a given sample size (`power`)
