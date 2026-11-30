@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import sys
 from statistics import NormalDist
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -43,6 +43,9 @@ _EPS = sys.float_info.epsilon
 # Slack for the consistency checks below, on top of the n-ulp summation bound: the squares and
 # products of single values, and the centring and comparison done here.
 _CONSISTENCY_ULPS = 16
+# Relative floor on those tolerances: aggregates exported to 10+ significant digits (Excel,
+# R's write.csv, a rounded SQL export) carry more error than float64 summation. Still unit-free.
+_CONSISTENCY_FLOOR = 1e-9
 
 
 class _CentredSums(NamedTuple):
@@ -50,7 +53,7 @@ class _CentredSums(NamedTuple):
     s_xx: float
     s_xy: float
     # The first sum that is inconsistent with the others: "y", "x", "xy" (Cauchy-Schwarz) or None.
-    inconsistent: str | None
+    inconsistent: Literal["y", "x", "xy"] | None
 
 
 def _centred_sums(
@@ -65,9 +68,10 @@ def _centred_sums(
     squares, and ``sqrt(yy * xx)`` bounds the raw cross product. Each tolerance is a multiple of
     those raw sums alone, with no absolute part, so the checks give the same answer in any unit,
     and exact zeros (all sums 0) pass. Past ``n = 2**51`` the bound reaches the raw sums
-    themselves, where no check is possible.
+    themselves, where only the sign of each raw sum of squares can be checked. A relative floor
+    of ``_CONSISTENCY_FLOOR`` covers sums rounded on export.
     """
-    ulps = min((2.0 * n + _CONSISTENCY_ULPS) * _EPS, 1.0)
+    ulps = min(max((2.0 * n + _CONSISTENCY_ULPS) * _EPS, _CONSISTENCY_FLOOR), 1.0)
     y_scale = max(abs(y_sum_sq), (y_sum * y_sum) / n)
     x_scale = max(abs(x_sum_sq), (x_sum * x_sum) / n)
     tol_y = ulps * y_scale
@@ -79,9 +83,9 @@ def _centred_sums(
     s_xy = xy_sum - (y_sum * x_sum) / n
     s_yy = max(s_yy_raw, 0.0)
     s_xx = max(s_xx_raw, 0.0)
-    if s_yy_raw < -tol_y:
+    if y_sum_sq < 0 or s_yy_raw < -tol_y:
         return _CentredSums(s_yy, s_xx, s_xy, "y")
-    if s_xx_raw < -tol_x:
+    if x_sum_sq < 0 or s_xx_raw < -tol_x:
         return _CentredSums(s_yy, s_xx, s_xy, "x")
     # The true centred sums are within the tolerances of these, and obey |s_xy| <= sqrt(s_yy *
     # s_xx). Square roots taken one at a time, so tiny or huge sums neither underflow nor overflow.

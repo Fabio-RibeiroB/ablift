@@ -109,6 +109,41 @@ def test_a_cross_product_with_no_variance_is_rejected() -> None:
         validate_ratio_aggregates(1000, 2e-6, 4e-15, 1e-6, 1e-15, 3e-15)
 
 
+def _rounded(sums: tuple[float, ...], digits: int) -> tuple[float, ...]:
+    return tuple(float(f"{v:.{digits}g}") for v in sums)
+
+
+@pytest.mark.parametrize("digits", [10, 12, 15])
+def test_collinear_sums_exported_with_limited_digits_are_accepted(digits: int) -> None:
+    # Average order value at one price: revenue = 9.987654321 * orders, so |corr| = 1 exactly. Sums
+    # exported to 10-15 significant digits (Excel, R write.csv, a rounded SQL export) carry
+    # more error than float64 summation; a relative floor keeps them valid in any unit.
+    rng = np.random.default_rng(7)
+    orders = rng.integers(0, 5, 1000).astype(float)
+    revenue = 9.987654321 * orders
+    for k in (1e-6, 1.0, 1e6):
+        y, x = revenue * k, orders
+        sums = (y.sum(), (y * y).sum(), x.sum(), (x * x).sum(), (y * x).sum())
+        validate_ratio_aggregates(1000, *_rounded(sums, digits))
+        validate_cuped_aggregates(1000, *_rounded(sums, digits))
+
+
+def test_two_row_arm_exported_with_15_digits_is_accepted() -> None:
+    # An arm of n = 2 always has |corr| = 1; 15-digit rounding alone must not reject it.
+    validate_cuped_aggregates(
+        2, 200.032099053715, 20006.4204290455, 44.0078447764792, 968.903723785042, 4401.48319331255
+    )
+
+
+def test_negative_raw_sum_of_squares_is_rejected_at_any_n() -> None:
+    # Past n = 2**51 the summation bound covers the whole sum; a negative sum of squares is
+    # still impossible.
+    with pytest.raises(ValueError, match="outcome sum of squares"):
+        validate_cuped_aggregates(2**51, 0.0, -5.0, 1.0, 1.0, 0.0)
+    with pytest.raises(ValueError, match="denominator_sum_squares"):
+        validate_ratio_aggregates(2**51, 1.0, 1.0, 5.0, -1.0, 0.0)
+
+
 # Row-level data summed the way the connectors and warehouses do: pairwise (np.sum) or one value
 # at a time in order (connectors._sequential_sum, a SQL SUM).
 def _sequential(values: np.ndarray) -> float:
