@@ -1198,18 +1198,28 @@ def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
     """
     if se <= 0 or tau <= 0:
         return 1.0
-    # sqrt(v / (v + t2)) * exp(d^2 t2 / (2 v (v + t2))) with v = se^2 and t2 = tau^2, in logs
-    # and with h = sqrt(v + t2): squaring se or tau would overflow or underflow at extreme scales.
+    # sqrt(v / (v + t2)) * exp(d^2 t2 / (2 v (v + t2))) with v = se^2 and t2 = tau^2 is
+    # (se / h) * exp(a^2 / 2) with h = sqrt(v + t2) and a = (|d| / se) (tau / h). Ratios rather
+    # than squares, so nothing overflows or underflows at extreme scales, and no logs, whose
+    # rounding exp would amplify.
     h = math.hypot(se, tau)
-    exponent = 0.0
-    if delta_hat != 0.0:
+    a = (abs(delta_hat) / se) * (tau / h)
+    if not math.isfinite(a):
+        # |d| / se overflowed: in logs, a is either beyond the cap or a product of extremes.
         log_a = math.log(abs(delta_hat)) + math.log(tau) - math.log(se) - math.log(h)
-        exponent = 700.0 if log_a > _LOG_SQRT_1400 else 0.5 * math.exp(2.0 * log_a)
+        a = math.inf if log_a > _LOG_SQRT_1400 else math.exp(log_a)
+    exponent = 0.5 * a * a if a < _SQRT_1400 else _MAX_EXPONENT
+    shrink = se / h
+    if shrink >= sys.float_info.min:
+        return shrink * math.exp(exponent)
+    # se is negligible next to tau: shrink has underflowed, but exp(exponent) may restore it.
     return math.exp(math.log(se) - math.log(h) + exponent)
 
 
 # exp(700) is close to the largest double; the mSPRT exponent is capped there.
-_LOG_SQRT_1400 = 0.5 * math.log(1400.0)
+_MAX_EXPONENT = 700.0
+_SQRT_1400 = math.sqrt(2.0 * _MAX_EXPONENT)
+_LOG_SQRT_1400 = math.log(_SQRT_1400)
 
 
 def always_valid_ci_margin(se: float, tau: float, alpha: float) -> float:
@@ -1219,7 +1229,10 @@ def always_valid_ci_margin(se: float, tau: float, alpha: float) -> float:
     # se * sqrt((1 + rho2) / rho2 * 2 log(sqrt(1 + rho2) / alpha)) with rho2 = tau^2 / se^2,
     # written with h = sqrt(se^2 + tau^2) so that no square overflows or underflows.
     h = math.hypot(se, tau)
-    log_inner = math.log(h) - math.log(se) - math.log(alpha)
+    inner = h / se / alpha
+    log_inner = (
+        math.log(inner) if math.isfinite(inner) else math.log(h) - math.log(se) - math.log(alpha)
+    )
     if log_inner <= 0.0:
         return float("inf")
     return se * (h / tau) * math.sqrt(2.0 * log_inner)
