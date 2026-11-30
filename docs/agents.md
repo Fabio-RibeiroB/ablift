@@ -65,9 +65,9 @@ Each entry in `comparisons` has:
 - `control_rate`, `treatment_rate`, `absolute_lift`, `relative_lift`
 - `ci_low`, `ci_high`: interval on the **absolute** lift scale. Bayesian: 95% credible interval. Sequential: always-valid confidence interval. Fixed: `(1 - alpha_per_comparison)` frequentist confidence interval, simultaneous across treatments unless `correction` is `none` (Newcombe hybrid score for `conversion_rate`, Welch t for `arpu`).
 - Bayesian only: `probability_beats_control`, `expected_loss` (pairwise vs. control), `probability_best` (probability this arm is best overall across control and all treatments), `multi_arm_expected_loss` (`E[max_j(theta_j) - theta_i]`), `relative_ci_low`, `relative_ci_high`. For 2-variant tests, `probability_best == probability_beats_control` and `multi_arm_expected_loss == expected_loss`.
-- Sequential and fixed: `p_value` (adjusted by `correction`; `p_value <= alpha` exactly when `significant`), `raw_p_value` (unadjusted), `significant`
-- Sequential only: `raw_p_value` is the always-valid `min(1, 1/e_value)`; `e_value`; `e_threshold`, the e-value cut-off the correction applied (`n_comparisons/alpha` for Bonferroni), so `significant` is also `e_value >= e_threshold`
-- Fixed only: `test_statistic` (`z` for `conversion_rate` or `null` on Fisher's exact sparse fallback, Welch `t` for `arpu`), `degrees_of_freedom` (Welch-Satterthwaite df for `arpu`, `null` for `conversion_rate`), `significant`
+- Sequential and fixed: `p_value` (adjusted by `correction`), `raw_p_value` (unadjusted), `significant`
+- Sequential only: `raw_p_value` is the always-valid `min(1, 1/e_value)`; `e_value`; `e_threshold`, the e-value cut-off the correction applied (`n_comparisons/alpha` for Bonferroni). `significant` is exactly `e_value >= e_threshold`; `p_value <= alpha` agrees except at an exact tie, where rounding can put `p_value` one floating-point step above `alpha`
+- Fixed only: `test_statistic` (`z` for `conversion_rate` or `null` on Fisher's exact sparse fallback, Welch `t` for `arpu`), `degrees_of_freedom` (Welch-Satterthwaite df for `arpu`, `null` for `conversion_rate`); `significant` is exactly `p_value <= alpha`
 
 `bayesian_arms` (Bayesian mode only; `null` for other methods) is a list covering **every** arm (control and all treatments, in input order) with `variant`, `is_control`, `probability_best` (sums to `1.0` across all arms), and `multi_arm_expected_loss`.
 

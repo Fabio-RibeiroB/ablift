@@ -547,6 +547,46 @@ def e_bh_adjusted_p_values(e_values: list[float]) -> list[float]:
 
     e-BH rejects the k* largest e-values, k* = max{k : e_(k) >= m / (alpha k)}. That is
     Benjamini-Hochberg applied to ``min(1, 1/e)``, and it controls the FDR at ``alpha`` under
-    any dependence between the e-values.
+    any dependence between the e-values. Decide with :func:`e_value_threshold`, which applies
+    the rule to the e-values themselves; these p-values can round to one ulp above ``alpha``
+    at an exact tie.
     """
     return adjust_p_values([min(1.0, 1.0 / e) if e > 0 else 1.0 for e in e_values], "bh")
+
+
+def e_value_threshold(e_values: list[float], alpha: float, correction: str) -> float:
+    """The e-value cut-off ``correction`` applies to these e-values at level ``alpha``.
+
+    Hypothesis ``i`` is rejected exactly when ``e_values[i] >= threshold``. The rule runs on
+    the e-values, never on rounded ``1/e`` p-values, so an exact tie such as ``e = m/alpha``
+    is decided the way the procedure states it. With ``m`` e-values, ranked largest first:
+
+    - ``none``: ``1/alpha``; ``bonferroni``: ``1/(alpha/m)``.
+    - ``holm``: step down while ``e_(k) >= 1/(alpha/(m-k+1))``; with ``r`` rejections the
+      cut-off is ``1/(alpha/max(m-r, 1))``. The first step is Bonferroni's.
+    - ``bh`` and ``ebh``: e-BH (Wang & Ramdas 2022), ``k* = max{k : e_(k) >= 1/(alpha k/m)}``
+      and the cut-off ``1/(alpha max(k*, 1)/m)``.
+
+    Every cut-off is ``1/(alpha * a / b)`` for integers ``a, b``, so ``bonferroni``'s
+    matches the Bonferroni-only releases bit for bit. NaN e-values are never rejected.
+    """
+    m = max(len(e_values), 1)
+    if correction == "none":
+        return 1.0 / alpha
+    if correction == "bonferroni":
+        return 1.0 / (alpha / m)
+    ranked = sorted((e for e in e_values if not math.isnan(e)), reverse=True)
+    if correction == "holm":
+        rejected = 0
+        while rejected < len(ranked) and ranked[rejected] >= 1.0 / (alpha / (m - rejected)):
+            rejected += 1
+        return 1.0 / (alpha / max(m - rejected, 1))
+    if correction in {"bh", "ebh"}:
+        k_star = max(
+            (k for k in range(1, len(ranked) + 1) if ranked[k - 1] >= 1.0 / (alpha * k / m)),
+            default=0,
+        )
+        return 1.0 / (alpha * max(k_star, 1) / m)
+    raise ValueError(
+        f"Unknown correction {correction!r}; expected one of {', '.join(CORRECTIONS)}."
+    )

@@ -20,9 +20,9 @@ from hypothesis import strategies as st
 from statsmodels.stats.multitest import multipletests
 
 from ablift.cli import cli
-from ablift.engine import analyze, parse_payload
+from ablift.engine import _apply_correction, analyze, parse_payload
 from ablift.models import AnalysisResult, ComparisonResult
-from ablift.stats import adjust_p_values, e_bh_adjusted_p_values
+from ablift.stats import adjust_p_values, e_bh_adjusted_p_values, e_value_threshold
 
 ALPHA = 0.05
 P_VALUES = st.lists(
@@ -121,6 +121,62 @@ def test_e_bh_rejects_exactly_the_paper_set(e_values: list[float]) -> None:
         assert rejected == expected
 
 
+@given(st.lists(st.floats(0.0, 1e6), min_size=1, max_size=12), st.sampled_from([0.01, 0.05, 0.1]))
+def test_e_value_threshold_rejects_exactly_the_paper_sets(
+    e_values: list[float], alpha: float
+) -> None:
+    """Each procedure's rejections, computed straight from the e-values, with no rounding slack."""
+    m = len(e_values)
+    ranked = sorted(e_values, reverse=True)
+
+    def top(r: int) -> set[int]:
+        return {i for i, e in enumerate(e_values) if r and e >= ranked[r - 1]}
+
+    holm = 0
+    while holm < m and ranked[holm] >= 1.0 / (alpha / (m - holm)):
+        holm += 1
+    k_star = max((k for k in range(1, m + 1) if ranked[k - 1] >= 1.0 / (alpha * k / m)), default=0)
+    expected = {
+        "none": {i for i, e in enumerate(e_values) if e >= 1.0 / alpha},
+        "bonferroni": {i for i, e in enumerate(e_values) if e >= 1.0 / (alpha / m)},
+        "holm": top(holm),
+        "bh": top(k_star),
+        "ebh": top(k_star),
+    }
+    for correction, rejected in expected.items():
+        threshold = e_value_threshold(e_values, alpha, correction)
+        assert {i for i, e in enumerate(e_values) if e >= threshold} == rejected, correction
+    assert expected["bonferroni"] <= expected["holm"] <= expected["bh"]
+
+
+def test_an_exact_e_bh_tie_is_rejected() -> None:
+    # e-BH rejects at e >= m / (alpha k). With m = 3 and alpha = 0.01, e = 300 sits exactly on
+    # the k = 1 cut-off, but BH on the rounded 1/e gives an adjusted p of 0.010000000000000002.
+    e_values = [300.0, 1.0, 1.0]
+    assert e_bh_adjusted_p_values(e_values)[0] > 0.01
+    assert e_value_threshold(e_values, 0.01, "ebh") == 300.0
+    for correction in ("bh", "ebh", "bonferroni", "holm"):
+        comparisons = [
+            ComparisonResult(
+                treatment=f"arm{i}",
+                control="arm0",
+                metric="conversion_rate",
+                control_rate=0.1,
+                treatment_rate=0.1,
+                absolute_lift=0.0,
+                relative_lift=0.0,
+                raw_p_value=min(1.0, 1.0 / e),
+                e_value=e,
+            )
+            for i, e in enumerate(e_values, start=1)
+        ]
+        _apply_correction(comparisons, correction, 0.01, sequential=True)
+        assert [c.significant for c in comparisons] == [True, False, False], correction
+        for comp in comparisons:
+            assert comp.e_value is not None and comp.e_threshold is not None
+            assert comp.significant == (comp.e_value >= comp.e_threshold)
+
+
 # --- the engine -----------------------------------------------------------------------------
 
 
@@ -207,20 +263,26 @@ def test_sequential_significance_follows_adjusted_p_and_e_threshold(correction: 
         assert comp.e_value is not None and comp.e_threshold is not None
         assert comp.p_value is not None and comp.raw_p_value is not None
         assert comp.raw_p_value == pytest.approx(min(1.0, 1.0 / comp.e_value), rel=1e-12)
-        assert comp.significant == (comp.p_value <= ALPHA)
         assert comp.significant == (comp.e_value >= comp.e_threshold)
+        assert comp.significant == (comp.p_value <= ALPHA)  # no exact tie here
         raw.append(comp.raw_p_value)
     expected = adjust_p_values(raw, "bh" if correction == "ebh" else correction)
     assert [c.p_value for c in result.comparisons] == pytest.approx(expected, rel=1e-12)
     assert result.analysis_settings.multiple_comparisons["correction"] == correction
 
 
-def test_sequential_bonferroni_matches_previous_definition() -> None:
-    result = run(conversion_payload("sequential", [5_000, 5_400, 4_700, 5_330, 5_020]))
+@pytest.mark.parametrize(("correction", "m"), [(None, 4), ("bonferroni", 4), ("none", 1)])
+def test_sequential_bonferroni_and_none_keep_the_previous_arithmetic(
+    correction: str | None, m: int
+) -> None:
+    """Bit for bit what the Bonferroni-only release computed, so default output is unchanged."""
+    result = run(conversion_payload("sequential", [5_000, 5_400, 4_700, 5_330, 5_020], correction))
+    alpha_adj = ALPHA / m
     for comp in result.comparisons:
         assert comp.e_value is not None
-        assert comp.e_threshold == pytest.approx(4 / ALPHA)
-        assert comp.p_value == pytest.approx(min(1.0, 4 / comp.e_value), rel=1e-12)
+        assert comp.e_threshold == 1.0 / alpha_adj
+        assert comp.p_value == min(1.0, (ALPHA / alpha_adj) / comp.e_value)
+        assert comp.significant == (comp.e_value >= 1.0 / alpha_adj)
 
 
 def test_sequential_ebh_equals_bh_on_always_valid_p_values() -> None:
@@ -345,12 +407,22 @@ def test_significance_follows_the_adjusted_p_value(payload: dict[str, Any]) -> N
     correction = payload["correction"]
     raw = raw_p_values(result.comparisons)
     expected = adjust_p_values(raw, "bh" if correction == "ebh" else correction)
+    sequential = payload["method"] == "sequential"
+    threshold = (
+        e_value_threshold(e_values_of(result.comparisons), ALPHA, correction)
+        if sequential
+        else None
+    )
     for comp, adj in zip(result.comparisons, expected, strict=True):
         assert comp.p_value == pytest.approx(adj, rel=1e-9, abs=1e-300)
-        assert comp.significant == (comp.p_value <= ALPHA)
-        if payload["method"] == "sequential":
-            assert comp.e_value is not None and comp.e_threshold is not None
+        if sequential:
+            # Decided in e-space; the adjusted p-value agrees away from an exact tie.
+            assert comp.e_value is not None and comp.e_threshold == threshold
             assert comp.significant == (comp.e_value >= comp.e_threshold)
+            if not math.isclose(comp.p_value, ALPHA, rel_tol=1e-12):
+                assert comp.significant == (comp.p_value <= ALPHA)
+        else:
+            assert comp.significant == (comp.p_value <= ALPHA)
     bonferroni = run(payload | {"correction": "bonferroni"})
     holm = run(payload | {"correction": "holm"})
     bh = run(payload | {"correction": "bh"})

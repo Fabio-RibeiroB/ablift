@@ -34,6 +34,7 @@ from .stats import (
     compute_cuped_adjustment,
     delta_ratio_z_test,
     e_bh_adjusted_p_values,
+    e_value_threshold,
     ratio_mean_and_var,
     validate_ratio_aggregates,
 )
@@ -1288,33 +1289,41 @@ def _frequentist_comparisons(
 def _apply_correction(
     comparisons: list[ComparisonResult], correction: str, alpha: float, *, sequential: bool
 ) -> None:
-    """Set each comparison's adjusted ``p_value`` and ``significant`` (``p_value <= alpha``).
+    """Set each comparison's adjusted ``p_value`` and its ``significant`` verdict.
 
-    For sequential results, the raw p-value is the always-valid ``min(1, 1/e)``, so ``bh`` and
-    ``ebh`` coincide. ``e_threshold`` is the e-value cut-off the procedure applied, so
-    ``significant`` is also ``e_value >= e_threshold``: with ``m`` comparisons and ``r``
-    rejections it is ``1/alpha`` (none), ``m/alpha`` (bonferroni), ``max(m - r, 1)/alpha``
-    (holm) or ``m/(alpha max(r, 1))`` (bh, ebh).
+    Fixed-horizon comparisons are significant when ``p_value <= alpha``. Sequential ones are
+    decided on the e-values: ``e_threshold`` is the cut-off the procedure applied and
+    ``significant`` is exactly ``e_value >= e_threshold`` (see ``e_value_threshold``), so an
+    exact tie such as ``e = m/alpha`` is never lost to rounding in ``1/e``. Their ``p_value``
+    agrees with ``p_value <= alpha`` except, at such a tie, in the last floating-point digit.
     """
-    if correction == "ebh":
-        adjusted = e_bh_adjusted_p_values([c.e_value or 0.0 for c in comparisons])
-    else:
-        raw = [c.raw_p_value if c.raw_p_value is not None else 1.0 for c in comparisons]
-        adjusted = adjust_p_values(raw, correction)
     m = len(comparisons)
-    rejected = sum(p <= alpha for p in adjusted)
-    e_cut = {
-        "none": 1.0,
-        "bonferroni": m,
-        "holm": max(m - rejected, 1),
-        "bh": m / max(rejected, 1),
-        "ebh": m / max(rejected, 1),
-    }[correction] / alpha
-    for comp, p in zip(comparisons, adjusted, strict=True):
+    if sequential:
+        e_values = [c.e_value if c.e_value is not None else 1.0 for c in comparisons]
+        threshold = e_value_threshold(e_values, alpha, correction)
+        if correction in {"none", "bonferroni"}:
+            # The arithmetic of the Bonferroni-only releases, so default output is unchanged
+            # to the last bit.
+            alpha_adj = alpha if correction == "none" else per_comparison_alpha(alpha, m)
+            adjusted = [min(1.0, (alpha / alpha_adj) / e) if e > 0 else 1.0 for e in e_values]
+        elif correction == "holm":
+            adjusted = adjust_p_values(raw_p_values(comparisons), "holm")
+        else:  # bh and ebh coincide on the always-valid p-values min(1, 1/e)
+            adjusted = e_bh_adjusted_p_values(e_values)
+        for comp, e, p in zip(comparisons, e_values, adjusted, strict=True):
+            comp.p_value = float(p)
+            comp.e_threshold = float(threshold)
+            comp.significant = bool(e >= threshold)
+        return
+    for comp, p in zip(
+        comparisons, adjust_p_values(raw_p_values(comparisons), correction), strict=True
+    ):
         comp.p_value = float(p)
         comp.significant = bool(p <= alpha)
-        if sequential:
-            comp.e_threshold = float(e_cut)
+
+
+def raw_p_values(comparisons: list[ComparisonResult]) -> list[float]:
+    return [c.raw_p_value if c.raw_p_value is not None else 1.0 for c in comparisons]
 
 
 def adjusted_difference_se(x1: int, n1: int, x2: int, n2: int) -> float:
