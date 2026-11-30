@@ -934,6 +934,11 @@ def resolve_column_mapping(
         header = str(covariate).strip()
         if not header:
             raise UsageOptionError("--covariate-column cannot be empty.")
+        if header.isdigit():
+            raise UsageOptionError(
+                f"--covariate-column takes a header name with --columns, not an index "
+                f"({header}). Pass the header, or map covariate=HEADER in --columns."
+            )
         if roles.get("covariate", header) != header:
             raise UsageOptionError(
                 f"--covariate-column {header!r} conflicts with covariate={roles['covariate']} "
@@ -991,6 +996,10 @@ def resolve_column_mapping(
         required = ("variant", "visitors")
         has_ratio = any(r in roles for r in _RATIO_SUM_ROLES)
         simple = [r for r in ("conversions", "revenue_sum", "revenue_sum_squares") if r in roles]
+        if has_ratio and metric not in (None, "ratio"):
+            raise UsageOptionError(
+                f"--columns ratio sums are for --primary-metric ratio, not {metric}."
+            )
         if has_ratio and simple:
             raise UsageOptionError(
                 f"--columns: ratio sums cannot be combined with {', '.join(simple)}. Map one "

@@ -632,3 +632,19 @@ def test_blank_lines_are_still_skipped(tmp_path):
     path = write(tmp_path, "blank.csv", text)
     narrow = write(tmp_path, "narrow.csv", "arm,users,conv\ncontrol,1000,50\nb,1000,65\n")
     assert ok(path, "--columns", DUP_MAP) == ok(narrow)
+
+
+def test_aggregated_ratio_sums_conflict_with_other_primary_metric(tmp_path):
+    wide = write(tmp_path, "wide.csv", "arm,n,a,b,c,d,e\ncontrol,10,1,1,1,1,1\nt,10,1,1,1,1,1\n")
+    mapping = (
+        "variant=arm,visitors=n,numerator_sum=a,numerator_sum_squares=b,"
+        "denominator_sum=c,denominator_sum_squares=d,numerator_denominator_sum=e"
+    )
+    out = fails(2, wide, "--columns", mapping, "--primary-metric", "arpu")
+    assert "ratio sums are for --primary-metric ratio, not arpu" in out
+
+
+def test_covariate_column_index_is_rejected_with_columns(tmp_path):
+    wide = write(tmp_path, "wide.csv", WIDE_ROWS)
+    out = fails(2, wide, "--columns", "variant=arm,outcome=revenue", "--covariate-column", "6")
+    assert "--covariate-column takes a header name with --columns, not an index" in out

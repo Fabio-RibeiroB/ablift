@@ -271,7 +271,7 @@ Rules:
 - Once narrowed, the table goes through the positional reader, so every positional rule and error message applies (for example, conversions may not exceed visitors).
 - `--covariate-column NAME` is an alias for `covariate=NAME` and must then name a header (not a column index). Passing both with different headers is an error.
 - `--columns` only applies to CSV/XLSX and piped CSV. With JSON input, whose fields are already named, it is a usage error (exit code 2).
-- Mapping problems exit with code 2: an unknown role (the message lists the valid ones), a role or header mapped twice, roles from both aggregated and row-level layouts, a missing required role, a header that is not in the file (the message lists the available headers), or a header that matches more than one column. Data that does not fit the mapping, such as repeated variant names under an aggregated mapping, exits with code 1.
+- Mapping problems exit with code 2: an unknown role (the message lists the valid ones), a role or header mapped twice, roles from both aggregated and row-level layouts, a missing required role, a header that is not in the file (the message lists the available headers) or that matches more than one column, ratio sums with a `--primary-metric` other than `ratio`, or a column index passed to `--covariate-column`. Data that does not fit the mapping, such as repeated variant names under an aggregated mapping, exits with code 1.
 - A header that contains a comma cannot be named on the command line; map it in [project config](#reusable-project-config) instead.
 
 `ablift duration` does not take `--columns`: its input is a one-row table whose columns are already named (see [Duration planning](duration.md)).
@@ -347,7 +347,7 @@ bayes_prob_beats_control = 0.95
 max_expected_loss = 0.001
 ```
 
-A table of column roles makes `--columns` the project default for CSV/XLSX input. It may also be a string in the `--columns` format (`columns = "variant=arm,outcome=revenue"`). JSON input ignores it, and `--columns` on the command line replaces it whole rather than merging roles:
+A table of column roles makes `--columns` the project default for CSV/XLSX input. It may also be a string in the `--columns` format (`columns = "variant=arm,outcome=revenue"`). JSON input ignores it, and `--columns` on the command line replaces it whole rather than merging roles.:
 
 ```toml
 [tool.ablift.columns]
