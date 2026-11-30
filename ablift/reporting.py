@@ -607,7 +607,7 @@ def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
 
 def _fmt_allowed(g: GuardrailResult) -> str:
     allowed = _fmt_pct(g.max_relative_change)
-    if g.control == 0 and g.max_relative_change != 0:
+    if (g.control == 0 or "control is 0" in g.reason) and g.max_relative_change != 0:
         # A relative limit on a control of 0 is an absolute margin of 0.
         allowed += " (0 absolute: control is 0)"
     return allowed
