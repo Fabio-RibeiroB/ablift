@@ -19,7 +19,7 @@ from ablift.cli import cli
 from ablift.engine import adjusted_difference_se, analyze, msprt_statistic, parse_payload
 from ablift.planning import sequential_duration_arpu, sequential_duration_conversion
 from ablift.power import power_analysis
-from ablift.stats import default_sequential_tau
+from ablift.stats import default_guardrail_sequential_tau, default_sequential_tau
 
 
 def _zero_vs_tiny_control(control_sum: float) -> dict:
@@ -369,3 +369,68 @@ def test_default_conversion_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate():
     # A tau chosen from the observed difference itself is invalid: the check must see it.
     gap, bound = excess(lambda c, t: np.maximum(np.abs(t - c), 1e-6))
     assert gap > bound, (gap, bound)
+
+
+def _rare_event_floor(c: float, t: float) -> float:
+    avg = 0.5 * (c + t)
+    return 0.01 * math.sqrt(avg * (1 - avg))
+
+
+def test_guardrail_conversion_tau_floors_at_one_percent_of_the_per_user_sd():
+    """Issue #106: below a ~1% rate, 10% of the rate shrinks faster than the noise (as p, not
+    sqrt(p)), so a jump from a zero or near-zero control needed ~55 events to detect."""
+    for c, t in ((0.0, 0.004), (0.0003, 0.004), (0.004, 0.0003), (0.0, 1e-6)):
+        assert default_guardrail_sequential_tau("conversion_rate", c, t) == pytest.approx(
+            _rare_event_floor(c, t)
+        )
+    # At and above the crossover (avg / (1 - avg) = 0.01) it is the 10% default exactly.
+    for c, t in ((0.0101, 0.0101), (0.02, 0.03), (0.3, 0.34)):
+        rule = default_guardrail_sequential_tau("conversion_rate", c, t)
+        assert rule == default_sequential_tau("conversion_rate", c, t)
+    # Symmetric, continuous at the crossover and at 0, and never below the 1e-6 floor.
+    assert default_guardrail_sequential_tau("conversion_rate", 0.0, 0.0) == 1e-6
+    crossover = 1 / 101
+    for c, t in ((crossover, crossover), (0.0, 0.0), (0.0, 0.003)):
+        tau = default_guardrail_sequential_tau("conversion_rate", c, t)
+        nudged = default_guardrail_sequential_tau("conversion_rate", c + 1e-12, t + 1e-12)
+        assert math.isclose(tau, nudged, rel_tol=1e-5)
+
+
+@pytest.mark.parametrize("metric", ["arpu", "ratio"])
+def test_guardrail_tau_for_means_is_the_usual_default(metric):
+    for args in ((10.0, 12.0, 0.5), (0.0, 1e-4, 0.5), (0.0, 0.0, 0.5)):
+        assert default_guardrail_sequential_tau(metric, *args) == default_sequential_tau(
+            metric, *args
+        )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("rate", "n_max"), [(0.0003, 1_000_000), (0.0003, 100_000), (0.002, 1_000_000)]
+)
+def test_rare_event_guardrail_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate(rate, n_max):
+    """Issue #106: the same oracle check as above for the guardrail default, at rare rates
+    where its floor is active. It must not reject more often than a tau fixed in advance at
+    the true rate, and on the same data the check must catch an invalid rule."""
+    reps = 20_000
+    design = {"rate": rate, "n_max": n_max, "looks": 200, "reps": reps, "seed": 106}
+    tau_at_truth = default_guardrail_sequential_tau("conversion_rate", rate, rate)
+    assert tau_at_truth == pytest.approx(_rare_event_floor(rate, rate))
+    oracle = _first_look_rejections(lambda c, t: np.full_like(c, tau_at_truth), **design)
+
+    def rule(c, t):
+        cell = np.frompyfunc(
+            lambda ci, ti: default_guardrail_sequential_tau("conversion_rate", ci, ti), 2, 1
+        )
+        return cell(c, t).astype(float)
+
+    def excess(tau_rule) -> tuple[float, float]:
+        diff = _first_look_rejections(tau_rule, **design).astype(float) - oracle
+        return diff.mean(), 3 * diff.std(ddof=1) / math.sqrt(reps)
+
+    assert oracle.mean() < 0.05
+    gap, bound = excess(rule)
+    assert gap <= bound, (gap, bound)
+    if n_max >= 1_000_000:  # enough events for the invalid rule to show
+        gap, bound = excess(lambda c, t: np.maximum(np.abs(t - c), 1e-6))
+        assert gap > bound, (gap, bound)

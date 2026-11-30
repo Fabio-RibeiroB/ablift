@@ -52,7 +52,7 @@ For analysis inputs:
 - `primary_metric` must be `conversion_rate`, `arpu`, or `ratio`
 - `visitors` must be a positive integer (at least `2` for `ratio`)
 - `conversions` must be a non-negative integer and cannot exceed `visitors`
-- `alpha` must be in `(0, 1)`; `sequential_tau` must be positive (and is only valid for `sequential`)
+- `alpha` must be in `(0, 1)`; `sequential_tau` (top-level, per secondary metric or per statistical guardrail) must be a positive finite number, and is only valid for `sequential`
 - for `arpu`, each variant must also include `revenue_sum` and `revenue_sum_squares`
 - for `ratio`, each variant must include `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, and `numerator_denominator_sum`
 - every sum and sum of squares (ARPU, ratio and CUPED fields) must be a finite number no larger than `1e150` in magnitude, so that squaring it cannot overflow; rescale larger values (for example to thousands of the unit), which leaves sequential and fixed-horizon results unchanged. Counts (`visitors`, `conversions`) above `1e150` are rejected too, in `ablift analyze` and `ablift srm`. An analysis whose inputs are still too extreme to compute exits `1` with an `Error:` naming the problem rather than emitting `NaN` or `Infinity`
@@ -71,6 +71,7 @@ Opt-in recommendations (all methods):
 Sequential defaults:
 - `alpha` defaults to `0.05`
 - `sequential_tau` (CLI `--sequential-tau`) is the mSPRT mixing parameter: the prior standard deviation of the effect on the absolute scale. It defaults to 10% of the average of the two arms' rates (conversion) or absolute means (ARPU and ratios), so a control of 0 does not collapse it (see [Units](methods.md)). `ablift duration` and `ablift power` use the same rule at the planned means (the baseline and the baseline with the MDE applied), so a plan is for the test `analyze` runs. Pass it explicitly if you expect much larger or smaller effects. An explicit value is in the metric's unit (dollars, say), so rescale it along with the data; only the default is unit-free.
+- `sequential_tau` and `--sequential-tau` apply to the primary metric only. Each secondary metric and statistical guardrail takes its own optional `sequential_tau` in the JSON payload, in its own metric's unit, or else the default for its own data; it never inherits the primary's. A conversion-rate guardrail's default is at least `0.01 * sqrt(p * (1 - p))` at the average rate `p` (1% of the per-user standard deviation), which only differs from the 10% rule below a ~1% rate: a rare error or crash rate rising from 3/10,000 to 40/10,000 now fails its guardrail, and with 10,000 users per arm a rise from a control of 0 is caught after about 23 events rather than 55. Set a guardrail's own `sequential_tau` to the size of rise you need to catch (for example `0.003` for 0.3 percentage points) to catch it sooner. Each sequential comparison reports the tau it used as `sequential_tau`.
 - You may look at results as often as you like: the false-positive rate stays at `alpha` for the decisions you take at the run where you stop. To act on rejections collected across several runs, keep the default `bonferroni` or use `holm`; see [what peeking covers](methods.md#multiple-comparisons).
 
 Fixed-horizon defaults (`--method fixed`):
@@ -96,7 +97,7 @@ Top-level fields:
 - `primary_metric` (`"conversion_rate"`, `"arpu"`, or `"ratio"`)
 - `alpha` (float, default `0.05`)
 - `correction` (optional: `"bonferroni"` (default), `"holm"`, `"bh"`, `"ebh"` or `"none"`; sequential and fixed only, and `"ebh"` sequential only; see [Multiple comparisons](methods.md#multiple-comparisons))
-- `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the average of the two arms' rates or means)
+- `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the average of the two arms' rates or means). It applies to the primary metric only; secondary metrics and statistical guardrails set their own
 - `variants` (list): exactly one row must include `"is_control": true`
 - `expected_split` (optional): expected traffic allocation weights for the SRM check, either as a list of positive numbers matching `variants` order (e.g. `[0.9, 0.1]` or `[90, 10]`) or an object mapping each variant name to a positive number (e.g. `{"control": 0.8, "v1": 0.2}`). Weights are normalized to sum to `1.0`. Defaults to an equal `1/k` split when omitted. Cannot be combined with per-variant `expected_share`.
 - `guardrails` (optional list): supports both **statistical per-variant guardrails** (`metric` + `variants`) and backwards-compatible **threshold guardrails** (`control` + `treatment` floats)
@@ -129,7 +130,7 @@ For `primary_metric: "arpu"`, each variant also needs `revenue_sum` and `revenue
 
 For **CUPED variance reduction** on `conversion_rate` or `arpu`, include `covariate_sum`, `covariate_sum_squares`, and `outcome_covariate_sum` on every variant (using a strictly pre-experiment covariate `X`), or pass `--covariate-column <name|1-based-index>` on row-level CSV/XLSX inputs. `ablift` estimates a within-arm pooled `theta` (invariant to treatment effects), runs `fixed`, `sequential`, or `bayesian` inference on the CUPED-adjusted arm moments, reports diagnostics (`theta`, `r_squared`, `variance_reduction_pct`, `covariate_balance_p_value`) in `analysis_settings.input_interpretation.cuped`, and flags `covariate_imbalance` if pre-experiment covariate balance fails (`p < 0.001`).
 
-Guardrails (`ablift example-input` prints a full multi-metric example):
+Guardrails (`ablift example-input` prints a full multi-metric example). Statistical guardrails and secondary metrics accept an optional `sequential_tau` (sequential mode only; see Sequential defaults above); threshold guardrails do not:
 
 - **Statistical per-variant guardrail** (recommended, especially for A/B/n tests): evaluates each treatment arm against control using the active inference method (`bayesian`, `sequential`, or `fixed`) so noisy small-sample fluctuations do not falsely block shipping, and a guardrail failure on one variant does not block shipping another winning variant. `visitors` and `is_control` are inherited from matching primary `variants` when omitted:
 
