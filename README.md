@@ -89,6 +89,7 @@ Run `ablift <command> --help` for every option.
 - [Statistical methods](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md): what each method computes and how multiple variants are handled
 - [Duration and power](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md): sample size, runtime, power and minimum detectable effect
 - [Agents and automation](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md): schemas, a step-by-step playbook, exit codes and every output field
+- [Agent skill (`SKILL.md`)](https://github.com/Fabio-RibeiroB/ablift/blob/main/skills/ablift/SKILL.md): thin operational skill for AI agents covering method choice, SRM checks, `--columns`, and common sharp edges
 - [Changelog](https://github.com/Fabio-RibeiroB/ablift/blob/main/CHANGELOG.md)
 
 ## Limitations

@@ -1,0 +1,62 @@
+---
+name: ablift
+description: Analyze A/B or A/B/n experiments, check sample ratio mismatch (SRM), or plan test duration and power with the ablift CLI. Use when choosing a statistical method (sequential, fixed, Bayesian), running ablift on warehouse/CSV/JSON data, or turning ablift output into a ship/wait/rollback decision.
+---
+
+`ablift` is an analysis and planning CLI (no traffic allocation or live control loops). Read live CLI flags from `ablift <command> --help` and exact Draft 2020-12 contracts from `ablift schema --all`; follow this workflow for statistical judgement and sharp edges.
+
+## Workflow
+
+### 1. Check SRM first
+
+Verify randomization health before trusting any lift estimate.
+
+- Visitor counts only: run `ablift srm --visitors 50000,48500` (pass `--expected-split 90,10` or `control=0.9,v1=0.1` for unequal allocations).
+- Full analysis: inspect `srm.passed` and top-level `risk_flags` in `ablift analyze` JSON first.
+- **Gate:** if `srm.passed` is `false`, or `srm_detected` or `covariate_imbalance` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first.
+
+### 2. Choose the statistical method
+
+Match `--method` to the look cadence and decision frame:
+
+- `sequential` (mSPRT, always-valid): use for interim looks, daily monitoring, and any running experiment re-checked on cumulative data.
+- `fixed` (z / Welch t / Fisher exact): use strictly for a single pre-committed final read after the planned sample size or runtime completes.
+- `bayesian` (posterior sampling): use when decisions rest on probability to beat control, joint multi-arm `probability_best`, or `expected_loss`.
+
+For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE (`ablift power --method <fixed|sequential>`), match `--method` to the method you will analyze with.
+
+### 3. Prepare and map inputs
+
+- **Wide warehouse / dbt / BI exports (CSV or XLSX):** pass `--columns role=header,...` so extra columns are ignored and column order does not matter:
+  ```bash
+  ablift analyze export.csv --method sequential \
+    --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control
+  ```
+- **Piped stdin:** pass `-` (`ablift analyze -`, `ablift duration --input -`); stdin auto-detects JSON vs CSV and is read only when `-` is given.
+- **Raw warehouse tables:** follow [`docs/sql.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) to deduplicate exposures, `LEFT JOIN` to retain zero-outcome units, and aggregate per unit before squaring `revenue_sum_squares`.
+- **Real sufficient statistics only:** compute every count, sum, and sum of squares from raw data or the warehouse (`revenue_sum_squares` for aggregated ARPU; all five sufficient sums for aggregated ratios). When required moments are missing, request the row-level export or re-query the warehouse rather than estimating or fabricating summary numbers.
+
+### 4. Emit JSON for decisions, Markdown for humans
+
+- Write structured JSON (`--output result.json` or stdout) for programmatic checks and pair it with `--report report.md` (or `--report - --output result.json`) for a human audit trail (PR comments, tickets, stakeholder summaries).
+- Decide from the JSON fields: `srm.passed`, `guardrails_passed`, top-level `risk_flags`, and `comparisons` (plus `bayesian_arms` in Bayesian mode).
+- Pass `--recommend` only when an automated verdict (`recommendation.action`) is wanted; otherwise `recommendation` is `null` by design so you evaluate against the user's own criteria.
+- Pass `--no-config` whenever you want a self-contained, reproducible run unaffected by any `./pyproject.toml` `[tool.ablift]` defaults, and check `analysis_settings.config_source`.
+
+## Sharp edges
+
+- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, and `--samples` apply to `--method bayesian` only (the first two imply `--recommend`); `--sequential-tau` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`.
+- **Stdout report pairing:** `--report -` requires `--output FILE` (otherwise exit 2) so Markdown and JSON never collide on stdout.
+- **Heavy-tailed revenue:** pass row-level ARPU data with `--winsorize Q` (e.g. `0.99`) when whales dominate revenue; aggregated ARPU cannot be winsorized after aggregation.
+- **Zero control rate:** `relative_lift` and relative CIs are `null` when `control_rate == 0`; evaluate `absolute_lift` and `ci_low`/`ci_high`.
+- **Unverified runtime:** run `ablift doctor --strict` once in CI or a fresh sandbox to verify the installation.
+
+## References
+
+Open these only when the branch requires detail beyond CLI `--help` and `ablift schema --all`:
+
+- [`docs/agents.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md) — exit codes, full JSON output contract, and opt-in recommendation rules.
+- [`docs/inputs.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/inputs.md) — JSON input fields, positional CSV/XLSX layouts, `--columns` role table, CUPED, and `[tool.ablift]` config precedence.
+- [`docs/sql.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) — portable ANSI SQL for raw exposure/event tables and CUPED aggregates.
+- [`docs/methods.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md) — statistical definitions, `sequential_tau` units, and multiple-comparison corrections.
+- [`docs/duration.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md) — sample size, runtime, power, and MDE planning details.
