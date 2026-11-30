@@ -900,6 +900,112 @@ class CupedRelativeLiftBaselineTests(unittest.TestCase):
                     self.assertLess(comp["relative_ci_low"], comp["relative_lift"])
                     self.assertGreater(comp["relative_ci_high"], comp["relative_lift"])
 
+    def test_cuped_bayesian_relative_ci_matches_delta_method_and_coverage_at_high_r2(self):
+        """With high R^2 and a large relative lift (50%), shifting adjusted control draws
+        without restoring Var(theta * X_bar_c) under-covers (~47% instead of ~95%).
+        Including the orthogonal theta * eps_x term must match the delta-method width
+        and achieve nominal ~95% coverage."""
+        rng = np.random.default_rng(2026)
+        n = 2000
+        mu_c = 10.0
+        true_rel = 0.50
+        true_lift = mu_c * true_rel
+        # Y = 5*X + noise with X ~ N(2, 2^2), noise sd = 1 -> R^2 = 100 / 101 ~= 0.99.
+        # Check analytical delta-method width on a single large-sample draw first.
+        x_c = rng.normal(2.0, 2.0, size=n)
+        x_t = rng.normal(2.0, 2.0, size=n)
+        y_c = 5.0 * x_c + rng.normal(0.0, 1.0, size=n)
+        y_t = 5.0 * x_t + true_lift + rng.normal(0.0, 1.0, size=n)
+        payload: dict[str, Any] = {
+            "experiment_name": "cuped_bayes_width",
+            "method": "bayesian",
+            "primary_metric": "arpu",
+            "samples": 40_000,
+            "random_seed": 7,
+            "variants": [
+                _cuped_arpu_arm("control", True, y_c, x_c),
+                _cuped_arpu_arm("treatment", False, y_t, x_t),
+            ],
+        }
+        comp = analyze(parse_payload(payload)).comparisons[0]
+        self.assertIsNotNone(comp.relative_ci_low)
+        self.assertIsNotNone(comp.relative_ci_high)
+        assert comp.relative_ci_low is not None and comp.relative_ci_high is not None
+        actual_width = comp.relative_ci_high - comp.relative_ci_low
+
+        # Delta-method variance of R = D / Y_bar_c where Cov(D, Y_bar_c) = -Var(adj_c):
+        # Var(R) = Var(D)/mu^2 + D^2 * Var(Y_bar_c)/mu^4 + 2 * D * Var(adj_c)/mu^3.
+        raw_c = float(np.mean(y_c))
+        var_yc = float(np.var(y_c, ddof=1)) / n
+        res_c = y_c - 5.0 * x_c
+        res_t = y_t - 5.0 * x_t
+        var_adj_c = float(np.var(res_c, ddof=1)) / n
+        var_d = var_adj_c + float(np.var(res_t, ddof=1)) / n
+        d = comp.absolute_lift
+        delta_var = (
+            var_d / (raw_c**2) + (d**2) * var_yc / (raw_c**4) + 2.0 * d * var_adj_c / (raw_c**3)
+        )
+        expected_width = 2.0 * 1.959963984540054 * math.sqrt(delta_var)
+        self.assertAlmostEqual(actual_width, expected_width, delta=0.06 * expected_width)
+
+        # Empirical 95% coverage across 150 simulated experiments must stay near 95%
+        # (a shift-only denominator collapses to ~47% here).
+        covered = 0
+        trials = 150
+        for trial in range(trials):
+            xc = rng.normal(2.0, 2.0, size=n)
+            xt = rng.normal(2.0, 2.0, size=n)
+            yc = 5.0 * xc + rng.normal(0.0, 1.0, size=n)
+            yt = 5.0 * xt + true_lift + rng.normal(0.0, 1.0, size=n)
+            p = {
+                "experiment_name": f"cov_{trial}",
+                "method": "bayesian",
+                "primary_metric": "arpu",
+                "samples": 4000,
+                "random_seed": trial + 1,
+                "variants": [
+                    _cuped_arpu_arm("control", True, yc, xc),
+                    _cuped_arpu_arm("treatment", False, yt, xt),
+                ],
+            }
+            c0 = analyze(parse_payload(p)).comparisons[0]
+            assert c0.relative_ci_low is not None and c0.relative_ci_high is not None
+            if c0.relative_ci_low <= true_rel <= c0.relative_ci_high:
+                covered += 1
+        coverage = covered / trials
+        self.assertGreaterEqual(coverage, 0.88, f"Expected ~95% coverage, got {coverage:.3f}")
+
+    def test_cuped_bayesian_fieller_nulls_relative_ci_when_raw_control_crosses_zero(self):
+        """Even when the CUPED-adjusted control mean has tiny SE, if the unadjusted control
+        mean's 95% interval crosses 0 due to theta * SE(X_bar_c), Fieller must null the
+        relative credible interval."""
+        rng = np.random.default_rng(99)
+        n = 200
+        # Y = 10*X + small noise where X ~ N(0.15, 2.0^2) -> raw control mean ~1.5,
+        # SE(Y_bar_c) ~= 10 * 2 / sqrt(200) ~= 1.41 (so 95% interval crosses 0!),
+        # whereas SE(adj_c) ~= 0.1 / sqrt(200) ~= 0.007 (would falsely pass Fieller without eps_x).
+        x_c = rng.normal(0.15, 2.0, size=n)
+        x_t = rng.normal(0.15, 2.0, size=n)
+        y_c = 10.0 * x_c + rng.normal(0.0, 0.1, size=n)
+        y_t = 10.0 * x_t + 0.5 + rng.normal(0.0, 0.1, size=n)
+        # Ensure raw control mean is strictly positive (~1.0-2.0) so only denominator spread crosses 0.
+        y_c = y_c - float(np.mean(y_c)) + 1.5
+        payload: dict[str, Any] = {
+            "experiment_name": "cuped_fieller_raw_cross",
+            "method": "bayesian",
+            "primary_metric": "arpu",
+            "samples": 20_000,
+            "random_seed": 7,
+            "variants": [
+                _cuped_arpu_arm("control", True, y_c, x_c),
+                _cuped_arpu_arm("treatment", False, y_t, x_t),
+            ],
+        }
+        comp = analyze(parse_payload(payload)).comparisons[0]
+        self.assertIsNotNone(comp.relative_lift)
+        self.assertIsNone(comp.relative_ci_low)
+        self.assertIsNone(comp.relative_ci_high)
+
 
 if __name__ == "__main__":
     unittest.main()

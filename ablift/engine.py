@@ -823,9 +823,17 @@ def _run_metric_comparisons(
     cuped_arms: dict[str, CupedArm] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
-        rates, draws = _draw_bayesian_samples(inp, [control, *treatments], cuped_arms=cuped_arms)
+        rates, draws, control_denom_draws = _draw_bayesian_samples(
+            inp, [control, *treatments], cuped_arms=cuped_arms
+        )
         return _summarize_bayesian_draws(
-            inp.variants, control, treatments, inp.primary_metric, rates, draws
+            inp.variants,
+            control,
+            treatments,
+            inp.primary_metric,
+            rates,
+            draws,
+            control_denom_draws=control_denom_draws,
         )
     return _frequentist_comparisons(inp, control, treatments, cuped_arms), None
 
@@ -948,7 +956,7 @@ def _evaluate_statistical_guardrail(
 
     verdicts: list[tuple[ComparisonResult, bool, str]] = []
     if inp.method == "bayesian":
-        rates, draws = _draw_bayesian_samples(sub_inp, [control, *treatments])
+        rates, draws, _ = _draw_bayesian_samples(sub_inp, [control, *treatments])
         comparisons, _ = _summarize_bayesian_draws(
             ordered, control, treatments, item.metric, rates, draws
         )
@@ -1125,6 +1133,8 @@ def _summarize_bayesian_draws(
     metric: str,
     rates: list[float],
     draws: list[np.ndarray],
+    *,
+    control_denom_draws: np.ndarray | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary]]:
     """Pairwise and joint multi-arm Bayesian summaries from posterior draws.
 
@@ -1158,26 +1168,25 @@ def _summarize_bayesian_draws(
     ]
 
     control_rate, c = rates[0], draws[0]
-    diff, rel = best, buf  # free to reuse as scratch now
-    # Relative lift uses the unadjusted control mean (Deng et al. 2013): under CUPED ``c`` is
-    # centred on the adjusted control mean, so shifting ``c`` by ``raw_control - control_rate``
-    # centres the relative interval on ``relative_lift`` while keeping the Fieller 0-crossing
-    # check. Without CUPED, ``raw_control == control_rate`` so ``control_shift == 0.0``.
+    diff, rel_buf = best, buf  # free to reuse as scratch now
+    # Relative lift uses the unadjusted control mean (Deng et al. 2013). Under CUPED,
+    # ``control_denom_draws`` holds draws of the unadjusted control mean ``adj_c + shift +
+    # theta * eps_x``, restoring both the baseline level and Var(Y_bar_c) for the Fieller check
+    # and relative interval. Without CUPED, ``control_denom_draws`` is None so ``c`` is used.
     raw_control = _unadjusted_control_mean(control, metric)
-    control_shift = raw_control - control_rate
+    denom_draws = c if control_denom_draws is None else control_denom_draws
     if _control_mean_is_zero(control, metric):
         relative_defined = False
     else:
-        denom_check = c if control_shift == 0.0 else np.add(c, control_shift, out=rel)
         # Fieller-style: diff / |control| has a meaningful 95% interval only when the control's
         # own 95% interval excludes 0, i.e. under 2.5% of its draws are on the wrong side of 0.
         # Requiring every draw to clear 0 nulled the interval whenever a single draw out of
         # thousands crossed it, which made the result depend on the seed.
         relative_defined = (
             np.count_nonzero(
-                np.less_equal(denom_check, 0.0, out=mask)
+                np.less_equal(denom_draws, 0.0, out=mask)
                 if raw_control > 0
-                else np.greater_equal(denom_check, 0.0, out=mask)
+                else np.greater_equal(denom_draws, 0.0, out=mask)
             )
             < _RELATIVE_CI_TAIL * n
         )
@@ -1190,14 +1199,9 @@ def _summarize_bayesian_draws(
         np.subtract(t, c, out=diff)
         rel_ci_low = rel_ci_high = None
         if relative_defined:
-            if control_shift == 0.0:
-                np.abs(c, out=rel)
-            else:
-                np.add(c, control_shift, out=rel)
-                np.abs(rel, out=rel)
-            np.divide(diff, rel, out=rel)
+            np.divide(diff, np.abs(denom_draws, out=rel_buf), out=rel_buf)
             rel_ci_low, rel_ci_high = _finite_or_none(
-                np.quantile(rel, [0.025, 0.975], overwrite_input=True)
+                np.quantile(rel_buf, [0.025, 0.975], overwrite_input=True)
             )
         ci_low, ci_high = np.quantile(diff, [0.025, 0.975], overwrite_input=True)
         comparisons.append(
@@ -1225,8 +1229,11 @@ def _draw_bayesian_samples(
     arms: list[VariantInput],
     *,
     cuped_arms: dict[str, CupedArm] | None = None,
-) -> tuple[list[float], list[np.ndarray]]:
+) -> tuple[list[float], list[np.ndarray], np.ndarray | None]:
     """Point estimate and ``inp.samples`` posterior draws of the metric for each arm, in order.
+
+    Under CUPED, also returns posterior draws for the unadjusted control mean denominator
+    (drawn after all arm draws so the seed contract for arm draws is preserved).
 
     The draws for a given ``random_seed`` are part of the output contract: keep the order and
     kind of every RNG call.
@@ -1257,7 +1264,22 @@ def _draw_bayesian_samples(
             draw = sample_mean_posterior_from_moments(v.visitors, rate, ss, size, rng)
         rates.append(rate)
         draws.append(draw)
-    return rates, draws
+
+    control_denom_draws: np.ndarray | None = None
+    if cuped_arms is not None:
+        control = arms[0]
+        raw_control = _unadjusted_control_mean(control, inp.primary_metric)
+        control_shift = raw_control - rates[0]
+        theta_x_se = cuped_arms[control.name].theta_x_se
+        if theta_x_se > 0.0 and not _control_mean_is_zero(control, inp.primary_metric):
+            # Y_bar_c = adj_c + theta * (X_bar_c - X_pool): the OLS residual adj_c is
+            # orthogonal to X_bar_c, so adding an independent Normal(0, |theta| * SE(X_bar_c))
+            # draw restores the full Var(Y_bar_c) and exact Cov(D, Y_bar_c) = -Var(adj_c).
+            control_denom_draws = draws[0] + control_shift + rng.normal(0.0, theta_x_se, size=size)
+        elif control_shift != 0.0:
+            control_denom_draws = draws[0] + control_shift
+
+    return rates, draws, control_denom_draws
 
 
 def build_analysis_settings(

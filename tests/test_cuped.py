@@ -291,6 +291,35 @@ class TestCupedMathAndValidation:
         assert math.isclose(diag["r_squared"], rho**2, rel_tol=1e-6)
         assert math.isclose(diag["variance_reduction_pct"], 100.0 * rho**2, rel_tol=1e-6)
 
+    @pytest.mark.parametrize(
+        ("n", "x_mean", "x_sd"),
+        [
+            (200, 1000.0, 0.01),  # s_xx / sum(x^2) ~ 1e-10 < 1e-9 consistency floor
+            (100_000, 1000.0, 0.01),
+            (5_000, 1.7e9, 3e4),  # Unix timestamp scale: s_xx / sum(x^2) ~ 3e-10 < 1e-9
+        ],
+    )
+    def test_real_small_spread_below_consistency_floor_still_adjusts(
+        self, n: int, x_mean: float, x_sd: float
+    ) -> None:
+        """Issue #103: zero-variance detection uses the floor-free float64 rounding bound, so
+        real covariates with s_xx / sum(x^2) < 1e-9 (e.g. timestamps or large-offset baselines)
+        still apply CUPED instead of dropping theta to 0."""
+        rng = np.random.default_rng(103)
+        x_c = rng.normal(x_mean, x_sd, size=n)
+        x_t = rng.normal(x_mean, x_sd, size=n)
+        slope = 10.0 / x_sd
+        y_c = slope * (x_c - x_mean) + 50.0 + rng.normal(0.0, 1.0, size=n)
+        y_t = slope * (x_t - x_mean) + 51.0 + rng.normal(0.0, 1.0, size=n)
+        entries = [
+            _sums("control", True, y_c, x_c),
+            _sums("treatment", False, y_t, x_t),
+        ]
+        _, diag = compute_cuped_adjustment(entries)
+        assert math.isclose(diag["theta"], slope, rel_tol=0.05)
+        assert diag["r_squared"] > 0.95
+        assert diag["variance_reduction_pct"] > 95.0
+
     def test_validate_cuped_aggregates_rejects_invalid_inputs(self) -> None:
         with pytest.raises(ValueError, match="at least 2 visitors"):
             validate_cuped_aggregates(1, 1.0, 1.0, 1.0, 1.0, 1.0)

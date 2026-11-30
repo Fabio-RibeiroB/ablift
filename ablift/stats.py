@@ -56,9 +56,9 @@ class _CentredSums(NamedTuple):
     inconsistent: Literal["y", "x", "xy"] | None
 
 
-def _centred_ss_tolerance(n: int) -> float:
-    """Relative rounding bound on a centred sum of squares over ``n`` values."""
-    return min(max((2.0 * n + _CONSISTENCY_ULPS) * _EPS, _CONSISTENCY_FLOOR), 1.0)
+def _rounding_ss_tolerance(n: int) -> float:
+    """Float64 summation rounding bound on a centred sum of squares over ``n`` values."""
+    return min((2.0 * n + _CONSISTENCY_ULPS) * _EPS, 1.0)
 
 
 def _centred_sums(
@@ -76,7 +76,7 @@ def _centred_sums(
     themselves, where only the sign of each raw sum of squares can be checked. A relative floor
     of ``_CONSISTENCY_FLOOR`` covers sums rounded on export.
     """
-    ulps = _centred_ss_tolerance(n)
+    ulps = max(_rounding_ss_tolerance(n), _CONSISTENCY_FLOOR)
     y_scale = max(abs(y_sum_sq), (y_sum * y_sum) / n)
     x_scale = max(abs(x_sum_sq), (x_sum * x_sum) / n)
     tol_y = ulps * y_scale
@@ -430,6 +430,7 @@ class CupedArm(NamedTuple):
     var: float
     ss: float
     n: int
+    theta_x_se: float = 0.0
 
 
 def validate_cuped_aggregates(
@@ -519,7 +520,7 @@ def compute_cuped_adjustment(
         pooled_s_yy += s_yy
         pooled_s_xx += s_xx
         pooled_s_xy += s_xy
-        tol = _centred_ss_tolerance(n)
+        tol = _rounding_ss_tolerance(n)
         y_tol += tol * abs(y_sum_sq)
         x_tol += tol * abs(x_sum_sq)
 
@@ -544,10 +545,13 @@ def compute_cuped_adjustment(
         adj_mean = y_bar - theta * (x_bar - x_pool)
         adj_ss = max(s_yy - 2.0 * theta * s_xy + (theta * theta) * s_xx, 0.0)
         adj_var = adj_ss / (n - 1)
-        arm_stats[name] = CupedArm(float(adj_mean), float(adj_var), float(adj_ss), n)
+        x_var = s_xx / (n - 1)
+        theta_x_se = abs(theta) * math.sqrt(x_var / n) if theta != 0.0 and x_var > 0.0 else 0.0
+        arm_stats[name] = CupedArm(
+            float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
+        )
         total_adj_ss += adj_ss
 
-        x_var = s_xx / (n - 1)
         if is_ctrl:
             control_x = (x_bar, x_var, n)
         else:
