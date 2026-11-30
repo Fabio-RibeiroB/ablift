@@ -40,6 +40,41 @@ ablift analyze examples/conversion_multivariant.csv --method fixed --correction 
 ablift analyze examples/conversion_multivariant.csv --method sequential --correction ebh
 ```
 
+## Sequential looks (`--state`)
+
+The mSPRT's always-valid guarantee assumes every look re-analyzes the **cumulative** data of one experiment with one fixed test. Without help, nothing stops a pipeline from feeding one day's data instead of the running total, or from changing `alpha` or `sequential_tau` halfway through. `--state PATH` (sequential only) records each look in a JSON file so ablift can check this between runs:
+
+- **First look:** the file is created with the experiment's configuration (`experiment_name`, `primary_metric`, `alpha`, `correction`, `control_variant`, the `treatments`, and the `sequential_tau` each treatment used) and the look.
+- **Every look** appends its `look_number`, a UTC `timestamp`, the cumulative counts per arm (`visitors`, plus `conversions`, `revenue_sum`, or `numerator_sum` and `denominator_sum`), and per treatment its `e_value`, `running_max_e_value`, `p_value`, `significant` and `absolute_lift`, plus `recommendation_action` (`null` without `--recommend`).
+- **Later looks are checked.** A look exits `1`, writes nothing, and names the field when any per-arm count decreased (a look must use the totals so far, not one period's data) or when `experiment_name`, `primary_metric`, `alpha`, `correction`, the control, the set of treatments or `sequential_tau` changed. CSV and XLSX inputs take their experiment name from the file name, so pass `--experiment-name` when each day's file has its own name.
+- **`--force`** records such a look anyway. The look keeps its `mismatches`, is marked `forced`, and `state_mismatch` is added to `risk_flags` (and `recommendation.risk_flags`) of that look and every later one: the error guarantee no longer holds for this experiment. The stored configuration is not changed.
+- **tau is fixed at the first look.** The default `sequential_tau` depends on the observed rates, so without a state file it drifts from look to look. With `--state` the first look's tau is stored and reused, so the default becomes a fixed test from the second look on; an explicit `--sequential-tau` must match the stored one.
+- **A corrupt state file** (not JSON, a missing or wrong-typed field, an unknown `state_schema_version`) exits `1` without being changed. A directory, or the same path as `--output` or `--report`, exits `2`. The file is replaced atomically, together with `--output` and `--report`, so a failed run leaves it as it was. `ablift schema sequential-state` prints its JSON Schema.
+
+**Stopping rule.** Under the null each treatment's mSPRT e-value is a nonnegative martingale, so by Ville's inequality its running maximum `max_{s <= t} E_s` crosses `1/alpha` at any look with probability at most `alpha`. A threshold crossed at an earlier look may therefore stay crossed. With `--state` and a correction that covers rejections accumulated across looks (`none`, `bonferroni`, `holm`; see [Multiple comparisons](#multiple-comparisons)), `significant`, `raw_p_value`, `p_value` and `e_threshold` are decided on each treatment's running maximum e-value. `raw_p_value = min(1, 1/max_s E_s)` is the running minimum of the always-valid p-value (Johari et al. 2017). `e_value` stays this look's own statistic, so a significant comparison can show an `e_value` below `e_threshold`; the recommendation's rationale quotes both. Two exceptions decide on this look's e-values instead: `bh` and `ebh`, whose FDR guarantee is for one look's rejections, and a treatment whose `absolute_lift` has changed sign since its first significant look. `analysis_settings.sequential_state.stopping_rule` says which rule applied (`running_max` or `current_look`).
+
+A worked example: three daily exports of cumulative totals, in [`examples/sequential_looks/`](../examples/sequential_looks/) (`make demo` runs it).
+
+```bash
+ablift analyze examples/sequential_looks/day1.csv --method sequential --experiment-name checkout --state checkout.state.json --recommend
+```
+
+<!-- docs-test: skip -->
+```bash
+for day in 1 2 3; do
+  ablift analyze examples/sequential_looks/day$day.csv --method sequential \
+    --experiment-name checkout --state checkout.state.json --recommend
+done
+```
+
+| Look | Cumulative visitors per arm | This look's `e_value` | Running max | `significant` | `recommendation.action` |
+|---|---|---|---|---|---|
+| 1 | 12,000 | 3.52 | 3.52 | `false` | `continue_collecting_data` |
+| 2 | 24,000 | 47.5 | 47.5 | `true` | `ship_new_checkout` |
+| 3 | 36,000 | 10.4 | 47.5 | `true` | `ship_new_checkout` |
+
+Re-running day 1's file after day 3 exits `1` (`visitors for control decreased from 36000 to 12000`), unless `--force`.
+
 ## Standalone SRM check
 
 `ablift srm` runs the same SRM check from visitor counts alone, so you don't need conversions or a full analysis input to ask "is a 50,000 vs 48,500 split a mismatch?":

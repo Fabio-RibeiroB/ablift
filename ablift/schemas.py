@@ -4,6 +4,7 @@ from copy import deepcopy
 from typing import Any
 
 from .models import SCHEMA_VERSION
+from .state import STATE_SCHEMA_VERSION
 
 JSON_SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
 
@@ -14,6 +15,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "duration-output",
     "power-output",
     "srm-output",
+    "sequential-state",
 )
 
 
@@ -38,6 +40,136 @@ def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
         out["type"] = [schema["type"], "null"]
         return out
     return {"anyOf": [schema, {"type": "null"}]}
+
+
+_E_VALUE_MAP = {
+    "type": "object",
+    "additionalProperties": {"type": "number", "minimum": 0},
+}
+
+
+def _sequential_look_schema() -> dict[str, Any]:
+    """One recorded look of a ``--state`` history (``looks[]`` and ``previous_looks[]``)."""
+    return {
+        "type": "object",
+        "properties": {
+            "look_number": {"type": "integer", "minimum": 1},
+            "timestamp": {"type": "string", "description": "UTC time of the look (ISO 8601)."},
+            "forced": {
+                "type": "boolean",
+                "description": "True when --force recorded the look despite mismatches.",
+            },
+            "mismatches": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "What this look broke (empty unless forced).",
+            },
+            "arms": {
+                "type": "object",
+                "description": (
+                    "Cumulative counts per arm: visitors plus conversions (conversion_rate), "
+                    "revenue_sum (arpu), or numerator_sum and denominator_sum (ratio)."
+                ),
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "visitors": {"type": "integer", "minimum": 0},
+                        "conversions": {"type": "integer", "minimum": 0},
+                        "revenue_sum": {"type": "number"},
+                        "numerator_sum": {"type": "number"},
+                        "denominator_sum": {"type": "number"},
+                    },
+                    "required": ["visitors"],
+                    "additionalProperties": False,
+                },
+            },
+            "comparisons": {
+                "type": "object",
+                "description": "Per treatment: this look's statistics and verdict.",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "e_value": {"type": "number", "minimum": 0},
+                        "running_max_e_value": {"type": "number", "minimum": 0},
+                        "p_value": {"type": "number", "minimum": 0, "maximum": 1},
+                        "significant": {"type": "boolean"},
+                        "absolute_lift": {"type": "number"},
+                    },
+                    "required": [
+                        "e_value",
+                        "running_max_e_value",
+                        "p_value",
+                        "significant",
+                        "absolute_lift",
+                    ],
+                    "additionalProperties": False,
+                },
+            },
+            "recommendation_action": {
+                "type": ["string", "null"],
+                "description": "recommendation.action of the look, or null without --recommend.",
+            },
+        },
+        "required": [
+            "look_number",
+            "timestamp",
+            "forced",
+            "mismatches",
+            "arms",
+            "comparisons",
+            "recommendation_action",
+        ],
+        "additionalProperties": False,
+    }
+
+
+def _sequential_state_settings_schema() -> dict[str, Any]:
+    """``analysis_settings.sequential_state``: this look's place in a ``--state`` history."""
+    return {
+        "type": "object",
+        "description": (
+            "Set with --state (sequential only), null otherwise. The look's place in the "
+            "experiment's recorded history."
+        ),
+        "properties": {
+            "look_number": {"type": "integer", "minimum": 1},
+            "previous_looks": {
+                "type": "array",
+                "items": _sequential_look_schema(),
+                "description": "Every earlier look, as recorded in the state file.",
+            },
+            "stopping_rule": {
+                "type": "string",
+                "enum": ["running_max", "current_look"],
+                "description": (
+                    "running_max: significant, p_value and raw_p_value come from each "
+                    "treatment's running maximum e-value, so a crossed threshold stays crossed "
+                    "(none, bonferroni, holm). current_look: from this look's e-values (bh, ebh)."
+                ),
+            },
+            "sequential_tau": {
+                "type": "object",
+                "additionalProperties": {"type": "number", "exclusiveMinimum": 0},
+                "description": "The mSPRT tau each treatment used, fixed at the first look.",
+            },
+            "running_max_e_values": {
+                **_E_VALUE_MAP,
+                "description": "Each treatment's largest e-value over all looks so far.",
+            },
+            "forced": {"type": "boolean"},
+            "mismatches": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": [
+            "look_number",
+            "previous_looks",
+            "stopping_rule",
+            "sequential_tau",
+            "running_max_e_values",
+            "forced",
+            "mismatches",
+        ],
+        "additionalProperties": False,
+    }
 
 
 def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
@@ -617,6 +749,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "required": ["enabled", "source", "thresholds"],
                     },
                     "input_interpretation": {"type": "object"},
+                    "sequential_state": _nullable(_sequential_state_settings_schema()),
                     "config_source": {
                         "type": ["string", "null"],
                         "description": (
@@ -635,6 +768,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "priors",
                     "decision_policy",
                     "input_interpretation",
+                    "sequential_state",
                     "config_source",
                 ],
                 "additionalProperties": False,
@@ -1088,6 +1222,57 @@ def build_srm_output_schema() -> dict[str, Any]:
     }
 
 
+def build_sequential_state_schema() -> dict[str, Any]:
+    """Return the JSON Schema for the ``ablift analyze --state`` file."""
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/state/v{STATE_SCHEMA_VERSION}/sequential-state.json",
+        "title": "ablift sequential state file",
+        "description": (
+            "The file 'ablift analyze --method sequential --state PATH' reads and rewrites: the "
+            "experiment's configuration from its first look, and every look since. Versioned "
+            f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
+            "schema_version."
+        ),
+        "type": "object",
+        "properties": {
+            "state_schema_version": {"type": "string", "const": STATE_SCHEMA_VERSION},
+            "experiment_name": {"type": "string"},
+            "primary_metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+            "alpha": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+            "correction": {
+                "type": "string",
+                "enum": ["none", "bonferroni", "holm", "bh", "ebh"],
+            },
+            "control_variant": {"type": "string"},
+            "treatments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "sequential_tau": {
+                "type": "object",
+                "additionalProperties": {"type": "number", "exclusiveMinimum": 0},
+                "description": (
+                    "The mSPRT tau per treatment, fixed at the treatment's first look; later "
+                    "looks reuse it, and an explicit --sequential-tau must match it."
+                ),
+            },
+            "created_at": {"type": "string", "description": "UTC time of the first look."},
+            "looks": {"type": "array", "minItems": 1, "items": _sequential_look_schema()},
+        },
+        "required": [
+            "state_schema_version",
+            "experiment_name",
+            "primary_metric",
+            "alpha",
+            "correction",
+            "control_variant",
+            "treatments",
+            "sequential_tau",
+            "created_at",
+            "looks",
+        ],
+        "additionalProperties": False,
+    }
+
+
 _SCHEMA_BUILDERS = {
     "analyze-input": build_analyze_input_schema,
     "analyze-output": build_analyze_output_schema,
@@ -1095,6 +1280,7 @@ _SCHEMA_BUILDERS = {
     "duration-output": build_duration_output_schema,
     "power-output": build_power_output_schema,
     "srm-output": build_srm_output_schema,
+    "sequential-state": build_sequential_state_schema,
 }
 
 

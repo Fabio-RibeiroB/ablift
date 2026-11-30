@@ -4,7 +4,7 @@ import math
 import sys
 from dataclasses import asdict, replace
 from statistics import NormalDist
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -24,6 +24,10 @@ from .models import (
     SrmResult,
     VariantInput,
 )
+
+if TYPE_CHECKING:
+    from .state import LookHistory
+
 from .stats import (
     CORRECTION_ERROR_RATES,
     CORRECTIONS,
@@ -559,15 +563,19 @@ def effective_correction(inp: AnalysisInput) -> str:
     return "none" if inp.method == "bayesian" else "bonferroni"
 
 
-def analyze(inp: AnalysisInput) -> AnalysisResult:
+def analyze(inp: AnalysisInput, *, history: LookHistory | None = None) -> AnalysisResult:
     """Analyze an experiment; inputs too extreme to compute with raise ``ValueError``.
+
+    ``history`` (sequential only) holds the earlier looks of the same experiment, from a
+    ``--state`` file: tau stays as it was at the first look, and the verdict is decided on the
+    running maximum e-value when the correction allows it (see ``ablift.state``).
 
     numpy's overflow and invalid-value warnings are silenced: any NaN or infinity they would
     warn about that reaches the result is rejected below with a clear message instead.
     """
     try:
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            result = _analyze(inp)
+            result = _analyze(inp, history)
     except OverflowError as exc:
         raise ValueError(
             "The input values are too large to analyze without numerical overflow. Rescale "
@@ -592,8 +600,10 @@ def _reject_non_finite(value: Any, path: str = "result") -> None:
             _reject_non_finite(item, f"{path}[{i}]")
 
 
-def _analyze(inp: AnalysisInput) -> AnalysisResult:
+def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> AnalysisResult:
     validate_input(inp)
+    if history is not None and inp.method != "sequential":
+        raise ValueError("A sequential state file only applies when method is 'sequential'.")
     control, treatments = _split_arms(inp.variants)
 
     cuped_arms: dict[str, CupedArm] | None = None
@@ -604,9 +614,20 @@ def _analyze(inp: AnalysisInput) -> AnalysisResult:
     guardrail_results = evaluate_guardrails(inp)
     guardrails_passed = all(g.passed for g in guardrail_results)
     srm_result = evaluate_srm(inp.variants, expected_split=inp.expected_split)
+    sequential_taus = history.sequential_taus() if history is not None else None
     comparisons, bayesian_arms = _run_metric_comparisons(
-        inp, control, treatments, cuped_arms=cuped_arms
+        inp, control, treatments, cuped_arms=cuped_arms, sequential_taus=sequential_taus
     )
+    decision_e_values: dict[str, float] | None = None
+    sequential_state: dict[str, Any] | None = None
+    if history is not None and sequential_taus is not None:
+        correction = effective_correction(inp)
+        decision_e_values = history.decision_e_values(comparisons, correction)
+        if decision_e_values is not None:
+            _decide_on_e_values(comparisons, decision_e_values, correction, inp.alpha)
+        sequential_state = history.settings(
+            comparisons, correction=correction, sequential_taus=sequential_taus
+        )
     secondary_results = evaluate_secondary_metrics(inp)
 
     recommendation = recommend(
@@ -615,6 +636,7 @@ def _analyze(inp: AnalysisInput) -> AnalysisResult:
         guardrails_passed,
         srm_result,
         guardrails=guardrail_results,
+        decision_e_values=decision_e_values,
     )
 
     input_interpretation = dict(inp.input_interpretation)
@@ -661,6 +683,9 @@ def _analyze(inp: AnalysisInput) -> AnalysisResult:
     ):
         data_risk_flags.append("sparse_conversions")
 
+    if history is not None and history.compromised:
+        data_risk_flags.append("state_mismatch")
+
     if recommendation is not None:
         for flag in data_risk_flags:
             if flag == "some_variants_guardrail_failure" and (
@@ -674,10 +699,12 @@ def _analyze(inp: AnalysisInput) -> AnalysisResult:
     else:
         top_risk_flags = data_risk_flags
 
+    analysis_settings = build_analysis_settings(inp, input_interpretation=input_interpretation)
+    analysis_settings.sequential_state = sequential_state
     return AnalysisResult(
         experiment_name=inp.experiment_name,
         method=inp.method,
-        analysis_settings=build_analysis_settings(inp, input_interpretation=input_interpretation),
+        analysis_settings=analysis_settings,
         control_variant=control.name,
         comparisons=comparisons,
         guardrails_passed=guardrails_passed,
@@ -821,6 +848,7 @@ def _run_metric_comparisons(
     treatments: list[VariantInput],
     *,
     cuped_arms: dict[str, CupedArm] | None = None,
+    sequential_taus: dict[str, float] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
         rates, draws, control_denom_draws = _draw_bayesian_samples(
@@ -835,7 +863,7 @@ def _run_metric_comparisons(
             draws,
             control_denom_draws=control_denom_draws,
         )
-    return _frequentist_comparisons(inp, control, treatments, cuped_arms), None
+    return _frequentist_comparisons(inp, control, treatments, cuped_arms, sequential_taus), None
 
 
 def _submetric_analysis_input(
@@ -1405,8 +1433,12 @@ def _frequentist_comparisons(
     control: VariantInput,
     treatments: list[VariantInput],
     cuped_arms: dict[str, CupedArm] | None = None,
+    sequential_taus: dict[str, float] | None = None,
 ) -> list[ComparisonResult]:
     """Multiplicity-adjusted comparisons of each treatment with the control.
+
+    ``sequential_taus`` pins each treatment's mSPRT tau (unless ``sequential_tau`` is set);
+    the tau used for a treatment it lacks is added to it.
 
     ``sequential`` runs the always-valid mSPRT (Johari et al. 2017). ``fixed`` runs a
     two-proportion z-test (Fisher's exact test for sparse tables) with Newcombe intervals
@@ -1464,11 +1496,14 @@ def _frequentist_comparisons(
                 # evidence, and an interval collapsed onto the difference and 0.
                 se = math.sqrt(var) if var > 0.0 else _mean_rounding_error(c_n, c_mean, t_n, t_mean)
                 exact = se == 0.0
-            tau = (
-                inp.sequential_tau
-                if inp.sequential_tau is not None
-                else default_sequential_tau(metric, c_mean, t_mean, se)
-            )
+            if inp.sequential_tau is not None:
+                tau = inp.sequential_tau
+            elif sequential_taus is not None and treatment.name in sequential_taus:
+                tau = sequential_taus[treatment.name]
+            else:
+                tau = default_sequential_tau(metric, c_mean, t_mean, se)
+            if sequential_taus is not None:
+                sequential_taus[treatment.name] = tau
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)
             diff_lo = diff_hi = diff
@@ -1570,6 +1605,28 @@ def _apply_correction(
     ):
         comp.p_value = float(p)
         comp.significant = bool(p <= alpha)
+
+
+def _decide_on_e_values(
+    comparisons: list[ComparisonResult],
+    e_values: dict[str, float],
+    correction: str,
+    alpha: float,
+) -> None:
+    """Re-decide sequential comparisons on ``e_values`` (e.g. running maxima), by treatment.
+
+    ``raw_p_value``, ``p_value``, ``e_threshold`` and ``significant`` follow ``e_values``; the
+    always-valid p-value of Johari et al. (2017) is itself the running minimum of ``1/e``.
+    ``e_value`` stays this look's statistic.
+    """
+    current = [c.e_value for c in comparisons]
+    for comp in comparisons:
+        e = e_values[comp.treatment]
+        comp.e_value = e
+        comp.raw_p_value = min(1.0, 1.0 / e) if e > 0 else 1.0
+    _apply_correction(comparisons, correction, alpha, sequential=True)
+    for comp, e in zip(comparisons, current, strict=True):
+        comp.e_value = e
 
 
 def raw_p_values(comparisons: list[ComparisonResult]) -> list[float]:
@@ -1931,7 +1988,10 @@ def recommend(
     srm: SrmResult,
     *,
     guardrails: list[GuardrailResult] | None = None,
+    decision_e_values: dict[str, float] | None = None,
 ) -> Recommendation | None:
+    """``decision_e_values``: the e-values the sequential verdicts were decided on, when they
+    are not each comparison's own (the running maxima of a ``--state`` history)."""
     if not inp.decision_policy.enabled:
         return None
     if inp.method == "bayesian" and inp.decision_policy.thresholds is None:
@@ -2082,6 +2142,16 @@ def recommend(
     # Fixed-horizon and sequential share the decision logic; only the evidence and the advice
     # differ, because a fixed-horizon test is valid for one planned look only.
     fixed = inp.method == "fixed"
+
+    def e_evidence(c: ComparisonResult) -> str:
+        decided = decision_e_values.get(c.treatment) if decision_e_values else None
+        if decided is not None and decided != c.e_value:
+            return (
+                f"running max e-value={decided:.3f} >= threshold={c.e_threshold:.1f}; "
+                f"this look's e-value={c.e_value:.3f}"
+            )
+        return f"e-value={c.e_value:.3f} >= threshold={c.e_threshold:.1f}"
+
     winners = [c for c in eligible if c.significant and c.absolute_lift > 0]
     losers = [c for c in eligible if c.significant and c.absolute_lift < 0]
 
@@ -2092,8 +2162,7 @@ def recommend(
             f"(adjusted p={winner.p_value:.6g} <= alpha={inp.alpha:g}). "
             "Valid only when evaluated once at the planned experiment end."
             if fixed
-            else f"mSPRT significance reached for {winner.treatment} "
-            f"(e-value={winner.e_value:.3f} >= threshold={winner.e_threshold:.1f})."
+            else f"mSPRT significance reached for {winner.treatment} ({e_evidence(winner)})."
         )
         return Recommendation(
             action=f"ship_{winner.treatment}",
@@ -2118,8 +2187,7 @@ def recommend(
             "Valid only when evaluated once at the planned experiment end."
             if fixed
             else f"Significant negative lift detected for every treatment "
-            f"(worst: {worst.treatment}, e-value={worst.e_value:.3f} "
-            f">= threshold={worst.e_threshold:.1f})."
+            f"(worst: {worst.treatment}, {e_evidence(worst)})."
         )
         return Recommendation(
             action="do_not_ship" if fixed else "stop_and_rollback",

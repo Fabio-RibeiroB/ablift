@@ -1,0 +1,472 @@
+"""`ablift analyze --method sequential --state PATH`: look-by-look state for the mSPRT.
+
+The always-valid guarantee assumes every look re-analyzes the cumulative data of one
+experiment with one fixed test. The state file records the experiment's configuration on the
+first look and every look after it, rejects looks that break those assumptions (unless
+`--force`), and keeps a rejection sticky through the running maximum e-value.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner, Result
+from test_schema import validate_json_schema
+
+from ablift.cli import cli
+from ablift.schemas import get_schema
+
+# (visitors, conversions) per arm, cumulative across looks.
+LOOK_1 = {"control": (10000, 400), "B": (10000, 520)}  # e-value ~118: crosses 1/alpha = 20
+LOOK_2 = {"control": (20000, 800), "B": (20000, 900)}  # e-value ~5: below 20 on its own
+LOOK_3 = {"control": (30000, 1200), "B": (30000, 1290)}
+TAU = "0.004"
+
+
+def write_input(path: Path, arms: dict[str, tuple[int, int]], **fields: object) -> str:
+    variants = [
+        {"name": name, "visitors": n, "conversions": x, "is_control": i == 0}
+        for i, (name, (n, x)) in enumerate(arms.items())
+    ]
+    payload: dict[str, object] = {
+        "experiment_name": "checkout",
+        "method": "sequential",
+        "variants": variants,
+        **fields,
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return str(path)
+
+
+def run_look(
+    tmp_path: Path, arms: dict[str, tuple[int, int]], *extra: str, **fields: object
+) -> Result:
+    data = write_input(tmp_path / "look.json", arms, **fields)
+    args = ["analyze", data, "--no-config", "--state", str(tmp_path / "exp.state.json")]
+    return CliRunner().invoke(cli, [*args, *extra])
+
+
+def ok(result: Result) -> dict:
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def assert_clean_failure(result: Result, code: int, *needles: str) -> None:
+    assert result.exit_code == code, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Traceback" not in result.output
+    for needle in needles:
+        assert needle in result.output, result.output
+
+
+def read_state(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / "exp.state.json").read_text(encoding="utf-8"))
+
+
+class TestFirstLook:
+    def test_creates_a_versioned_state_file_with_the_config_and_the_look(self, tmp_path):
+        out = ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+
+        state = read_state(tmp_path)
+        assert state["state_schema_version"] == "1"
+        assert state["experiment_name"] == "checkout"
+        assert state["primary_metric"] == "conversion_rate"
+        assert state["alpha"] == 0.05
+        assert state["correction"] == "bonferroni"
+        assert state["control_variant"] == "control"
+        assert state["treatments"] == ["B"]
+        assert state["sequential_tau"] == {"B": 0.004}
+        [look] = state["looks"]
+        assert look["look_number"] == 1
+        assert look["timestamp"].endswith("Z")
+        assert look["forced"] is False
+        assert look["mismatches"] == []
+        assert look["arms"] == {
+            "control": {"visitors": 10000, "conversions": 400},
+            "B": {"visitors": 10000, "conversions": 520},
+        }
+        comp = out["comparisons"][0]
+        assert look["comparisons"]["B"] == {
+            "e_value": comp["e_value"],
+            "running_max_e_value": comp["e_value"],
+            "p_value": comp["p_value"],
+            "significant": True,
+            "absolute_lift": comp["absolute_lift"],
+        }
+        assert look["recommendation_action"] is None
+
+    def test_reports_the_look_in_analysis_settings(self, tmp_path):
+        out = ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["look_number"] == 1
+        assert seq["previous_looks"] == []
+        assert seq["stopping_rule"] == "running_max"
+        assert seq["sequential_tau"] == {"B": 0.004}
+        assert seq["running_max_e_values"] == {"B": out["comparisons"][0]["e_value"]}
+        assert seq["forced"] is False
+        assert seq["mismatches"] == []
+        assert "state_mismatch" not in out["risk_flags"]
+
+    def test_records_the_recommendation_action_when_opted_in(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--recommend"))
+        assert read_state(tmp_path)["looks"][0]["recommendation_action"] == "ship_B"
+
+    def test_pins_the_default_tau_so_later_looks_reuse_it(self, tmp_path):
+        first = ok(run_look(tmp_path, LOOK_1))
+        pinned = first["analysis_settings"]["sequential_state"]["sequential_tau"]["B"]
+        assert read_state(tmp_path)["sequential_tau"] == {"B": pinned}
+
+        second = ok(run_look(tmp_path, LOOK_2))
+        assert second["analysis_settings"]["sequential_state"]["sequential_tau"] == {"B": pinned}
+        # The same e-value as an explicit --sequential-tau set to the pinned value, not the
+        # data-dependent default the second look's rates would give.
+        data = write_input(tmp_path / "plain.json", LOOK_2)
+        plain = CliRunner().invoke(
+            cli, ["analyze", data, "--no-config", "--sequential-tau", repr(pinned)]
+        )
+        assert second["comparisons"][0]["e_value"] == ok(plain)["comparisons"][0]["e_value"]
+
+    def test_non_sequential_output_reports_no_sequential_state(self, tmp_path):
+        data = write_input(tmp_path / "look.json", LOOK_1)
+        out = ok(CliRunner().invoke(cli, ["analyze", data, "--no-config"]))
+        assert out["analysis_settings"]["sequential_state"] is None
+
+
+class TestLaterLooks:
+    def test_monotonic_looks_append(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        ok(run_look(tmp_path, LOOK_2))
+        out = ok(run_look(tmp_path, LOOK_3, "--sequential-tau", TAU))
+
+        state = read_state(tmp_path)
+        assert [look["look_number"] for look in state["looks"]] == [1, 2, 3]
+        assert state["looks"][2]["arms"]["B"] == {"visitors": 30000, "conversions": 1290}
+        e_values = [look["comparisons"]["B"]["e_value"] for look in state["looks"]]
+        running = [look["comparisons"]["B"]["running_max_e_value"] for look in state["looks"]]
+        assert running == [e_values[0], max(e_values[:2]), max(e_values)]
+
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["look_number"] == 3
+        assert seq["previous_looks"] == state["looks"][:2]
+        assert seq["running_max_e_values"] == {"B": max(e_values)}
+
+    def test_unchanged_counts_are_allowed(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1))
+        ok(run_look(tmp_path, LOOK_1))
+        assert len(read_state(tmp_path)["looks"]) == 2
+
+    @pytest.mark.parametrize(
+        ("later", "needles"),
+        [
+            (
+                {"control": (9000, 400), "B": (20000, 900)},
+                ("visitors", "control", "10000", "9000"),
+            ),
+            (
+                {"control": (20000, 800), "B": (20000, 500)},
+                ("conversions", "B", "520", "500"),
+            ),
+        ],
+    )
+    def test_a_decreasing_count_is_rejected_and_nothing_is_written(self, tmp_path, later, needles):
+        ok(run_look(tmp_path, LOOK_1))
+        before = (tmp_path / "exp.state.json").read_bytes()
+        output = tmp_path / "out.json"
+
+        result = run_look(tmp_path, later, "--output", str(output))
+
+        assert_clean_failure(result, 1, *needles, "cumulative", "--force")
+        assert (tmp_path / "exp.state.json").read_bytes() == before
+        assert not output.exists()
+
+    def test_a_decreasing_revenue_sum_is_rejected(self, tmp_path):
+        def arpu(revenue_b: float) -> dict:
+            return {
+                "experiment_name": "rev",
+                "method": "sequential",
+                "primary_metric": "arpu",
+                "variants": [
+                    {"name": "control", "visitors": 1000, "revenue_sum": 5000.0,
+                     "revenue_sum_squares": 90000.0, "is_control": True},
+                    {"name": "B", "visitors": 1000, "revenue_sum": revenue_b,
+                     "revenue_sum_squares": 95000.0},
+                ],
+            }  # fmt: skip
+
+        data = tmp_path / "rev.json"
+        state = str(tmp_path / "rev.state.json")
+        data.write_text(json.dumps(arpu(5200.0)))
+        ok(CliRunner().invoke(cli, ["analyze", str(data), "--no-config", "--state", state]))
+        assert json.loads(Path(state).read_text())["looks"][0]["arms"]["B"] == {
+            "visitors": 1000,
+            "revenue_sum": 5200.0,
+        }
+        data.write_text(json.dumps(arpu(5100.0)))
+        result = CliRunner().invoke(cli, ["analyze", str(data), "--no-config", "--state", state])
+        assert_clean_failure(result, 1, "revenue_sum", "B", "--force")
+
+    def test_a_changed_tau_is_rejected(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        result = run_look(tmp_path, LOOK_2, "--sequential-tau", "0.01")
+        assert_clean_failure(result, 1, "sequential_tau", "0.004", "0.01")
+        assert len(read_state(tmp_path)["looks"]) == 1
+
+    def test_an_explicit_tau_must_match_a_pinned_default(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1))
+        result = run_look(tmp_path, LOOK_2, "--sequential-tau", TAU)
+        assert_clean_failure(result, 1, "sequential_tau")
+
+    @pytest.mark.parametrize(
+        ("change", "field"),
+        [
+            ({"alpha": 0.1}, "alpha"),
+            ({"correction": "holm"}, "correction"),
+            ({"experiment_name": "other"}, "experiment_name"),
+        ],
+    )
+    def test_a_changed_setting_is_rejected(self, tmp_path, change, field):
+        ok(run_look(tmp_path, LOOK_1))
+        assert_clean_failure(run_look(tmp_path, LOOK_2, **change), 1, field)
+
+    def test_a_changed_metric_is_rejected(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1))
+        arms = {"control": (20000, 800), "B": (20000, 900)}
+        data = write_input(tmp_path / "look.json", arms)
+        payload = json.loads(Path(data).read_text())
+        payload["primary_metric"] = "arpu"
+        for v in payload["variants"]:
+            v.update(revenue_sum=float(v["visitors"]), revenue_sum_squares=float(v["visitors"]) * 3)
+        Path(data).write_text(json.dumps(payload))
+        result = CliRunner().invoke(
+            cli, ["analyze", data, "--no-config", "--state", str(tmp_path / "exp.state.json")]
+        )
+        assert_clean_failure(result, 1, "primary_metric")
+
+    @pytest.mark.parametrize(
+        ("arms", "field"),
+        [
+            ({"control": (20000, 800), "B": (20000, 900), "C": (20000, 850)}, "treatments"),
+            ({"control": (20000, 800), "C": (20000, 900)}, "treatments"),
+            ({"base": (20000, 800), "B": (20000, 900)}, "control_variant"),
+        ],
+    )
+    def test_a_changed_variant_set_is_rejected(self, tmp_path, arms, field):
+        ok(run_look(tmp_path, LOOK_1))
+        assert_clean_failure(run_look(tmp_path, arms), 1, field)
+
+    def test_csv_name_mismatch_hints_at_experiment_name(self, tmp_path):
+        state = str(tmp_path / "s.json")
+        for day, rows in (("day1", LOOK_1), ("day2", LOOK_2)):
+            csv = tmp_path / f"{day}.csv"
+            body = "\n".join(f"{name},{n},{x}" for name, (n, x) in rows.items())
+            csv.write_text("variant,visitors,conversions\n" + body + "\n")
+            result = CliRunner().invoke(
+                cli,
+                ["analyze", str(csv), "--method", "sequential", "--no-config", "--state", state],
+            )
+        assert_clean_failure(result, 1, "experiment_name", "--experiment-name")
+
+
+class TestForce:
+    def test_forced_look_is_recorded_with_its_mismatches_and_flagged(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        shrunk = {"control": (9000, 400), "B": (20000, 900)}
+
+        out = ok(run_look(tmp_path, shrunk, "--sequential-tau", "0.01", "--force", "--recommend"))
+
+        look = read_state(tmp_path)["looks"][1]
+        assert look["forced"] is True
+        assert len(look["mismatches"]) == 2
+        assert any("visitors" in m and "control" in m for m in look["mismatches"])
+        assert any("sequential_tau" in m for m in look["mismatches"])
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["forced"] is True
+        assert seq["mismatches"] == look["mismatches"]
+        assert "state_mismatch" in out["risk_flags"]
+        assert "state_mismatch" in out["recommendation"]["risk_flags"]
+
+    def test_later_looks_stay_flagged_after_a_forced_look(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1))
+        ok(run_look(tmp_path, LOOK_2, "--force", alpha=0.1))
+        out = ok(run_look(tmp_path, LOOK_3))  # matches the recorded config again
+        assert out["analysis_settings"]["sequential_state"]["forced"] is False
+        assert "state_mismatch" in out["risk_flags"]
+        assert read_state(tmp_path)["alpha"] == 0.05
+
+    def test_force_without_a_mismatch_records_an_ordinary_look(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--force"))
+        out = ok(run_look(tmp_path, LOOK_2, "--force"))
+        assert read_state(tmp_path)["looks"][1]["forced"] is False
+        assert "state_mismatch" not in out["risk_flags"]
+
+
+class TestStickyStopping:
+    def test_a_crossed_threshold_stays_significant(self, tmp_path):
+        first = ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        assert first["comparisons"][0]["significant"] is True
+
+        out = ok(run_look(tmp_path, LOOK_2, "--sequential-tau", TAU, "--recommend"))
+
+        comp = out["comparisons"][0]
+        assert comp["e_value"] < comp["e_threshold"]  # this look alone would not reject
+        assert comp["significant"] is True
+        running = first["comparisons"][0]["e_value"]
+        assert out["analysis_settings"]["sequential_state"]["running_max_e_values"] == {
+            "B": running
+        }
+        # The always-valid p-value is the running minimum of 1/e (Johari et al. 2017).
+        assert comp["raw_p_value"] == pytest.approx(1.0 / running)
+        assert comp["p_value"] <= 0.05
+        assert out["recommendation"]["action"] == "ship_B"
+        assert "running max e-value" in out["recommendation"]["rationale"]
+
+    def test_without_state_the_same_look_is_not_significant(self, tmp_path):
+        data = write_input(tmp_path / "plain.json", LOOK_2)
+        plain = ok(
+            CliRunner().invoke(cli, ["analyze", data, "--no-config", "--sequential-tau", TAU])
+        )
+        assert plain["comparisons"][0]["significant"] is False
+
+    def test_not_sticky_once_the_estimate_changes_sign(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        reversed_ = {"control": (20000, 900), "B": (20000, 880)}
+        out = ok(run_look(tmp_path, reversed_, "--sequential-tau", TAU))
+        comp = out["comparisons"][0]
+        assert comp["absolute_lift"] < 0
+        assert comp["significant"] is False
+        assert comp["raw_p_value"] == pytest.approx(min(1.0, 1.0 / comp["e_value"]))
+
+    @pytest.mark.parametrize("correction", ["bh", "ebh"])
+    def test_fdr_corrections_decide_on_the_current_look(self, tmp_path, correction):
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU, "--correction", correction))
+        out = ok(run_look(tmp_path, LOOK_2, "--sequential-tau", TAU, "--correction", correction))
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["stopping_rule"] == "current_look"
+        assert out["comparisons"][0]["significant"] is False
+        # The running maximum is still tracked for the audit trail.
+        assert seq["running_max_e_values"]["B"] > out["comparisons"][0]["e_value"]
+
+    def test_holm_is_sticky(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU, "--correction", "holm"))
+        out = ok(run_look(tmp_path, LOOK_2, "--sequential-tau", TAU, "--correction", "holm"))
+        assert out["analysis_settings"]["sequential_state"]["stopping_rule"] == "running_max"
+        assert out["comparisons"][0]["significant"] is True
+
+
+class TestUsageAndCorruptState:
+    @pytest.mark.parametrize("method", ["bayesian", "fixed"])
+    def test_state_needs_the_sequential_method(self, tmp_path, method):
+        result = run_look(tmp_path, LOOK_1, method=method)
+        assert_clean_failure(result, 2, "--state", "sequential")
+        assert not (tmp_path / "exp.state.json").exists()
+
+    def test_force_needs_state(self, tmp_path):
+        data = write_input(tmp_path / "look.json", LOOK_1)
+        result = CliRunner().invoke(cli, ["analyze", data, "--no-config", "--force"])
+        assert_clean_failure(result, 2, "--force", "--state")
+
+    def test_state_cannot_be_the_output_file(self, tmp_path):
+        state = str(tmp_path / "exp.state.json")
+        result = run_look(tmp_path, LOOK_1, "--output", state)
+        assert_clean_failure(result, 2, "--state", "--output")
+
+    @pytest.mark.parametrize(
+        ("content", "needle"),
+        [
+            ("{not json", "not valid JSON"),
+            ("", "not valid JSON"),
+            ("[]", "JSON object"),
+            ('{"state_schema_version": "99"}', "state_schema_version"),
+            ('{"experiment_name": "checkout"}', "state_schema_version"),
+            (
+                '{"state_schema_version": "1", "experiment_name": "checkout"}',
+                "missing",
+            ),
+        ],
+    )
+    def test_a_corrupt_state_file_is_a_clean_exit_1(self, tmp_path, content, needle):
+        (tmp_path / "exp.state.json").write_text(content, encoding="utf-8")
+        result = run_look(tmp_path, LOOK_1)
+        assert_clean_failure(result, 1, "exp.state.json", needle)
+        assert (tmp_path / "exp.state.json").read_text(encoding="utf-8") == content
+
+    def test_a_state_file_with_bad_looks_is_a_clean_exit_1(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1))
+        state = read_state(tmp_path)
+        state["looks"][0]["arms"]["control"]["visitors"] = "many"
+        (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
+        assert_clean_failure(run_look(tmp_path, LOOK_2), 1, "visitors")
+
+    @pytest.mark.parametrize(
+        ("tamper", "needle"),
+        [
+            (lambda s: s.update(primary_metric="clicks"), "primary_metric"),
+            (lambda s: s.update(correction="sidak"), "correction"),
+            (lambda s: s.update(alpha=1.5), "alpha"),
+            (lambda s: s.update(treatments=[]), "treatments"),
+            (lambda s: s["looks"][0].update(look_number=1.0), "look_number"),
+            (lambda s: s["looks"][0]["arms"]["B"].update(visitors=10000.5), "arms.B"),
+            (lambda s: s["looks"][0]["arms"]["B"].update(conversions=-1), "arms.B"),
+            (lambda s: s["looks"][0]["comparisons"]["B"].update(p_value=1.5), "comparisons.B"),
+            (lambda s: s["looks"][0]["comparisons"]["B"].update(e_value=-1.0), "comparisons.B"),
+        ],
+    )
+    def test_state_the_schema_rejects_is_a_clean_exit_1(self, tmp_path, tamper, needle):
+        # Looks are echoed into analysis_settings.sequential_state.previous_looks, so anything
+        # the loader accepts must also satisfy the published schemas.
+        ok(run_look(tmp_path, LOOK_1))
+        state = read_state(tmp_path)
+        tamper(state)
+        assert validate_json_schema(state, get_schema("sequential-state")) != []
+        (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
+        assert_clean_failure(run_look(tmp_path, LOOK_2), 1, needle)
+
+    def test_known_corrections_match_the_engine(self):
+        from ablift import state, stats
+
+        assert state._CORRECTIONS == stats.CORRECTIONS
+        enum = get_schema("sequential-state")["properties"]["correction"]["enum"]
+        assert tuple(enum) == stats.CORRECTIONS
+
+    def test_a_directory_as_state_is_a_usage_error(self, tmp_path):
+        (tmp_path / "exp.state.json").mkdir()
+        assert_clean_failure(run_look(tmp_path, LOOK_1), 2, "exp.state.json", "directory")
+
+    def test_an_unreadable_state_file_is_a_clean_exit_1(self, tmp_path):
+        (tmp_path / "exp.state.json").write_bytes(b"\xff\xfe not utf-8")
+        assert_clean_failure(run_look(tmp_path, LOOK_1), 1, "exp.state.json")
+
+
+class TestReport:
+    def test_report_shows_the_look_and_the_stopping_rule(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        report = tmp_path / "report.md"
+        ok(run_look(tmp_path, LOOK_2, "--report", str(report)))
+        text = report.read_text(encoding="utf-8")
+        assert "- Look: 2 (1 earlier look(s) in the state file)" in text
+        assert "running max e-value" in text
+        assert "`B` 0.004" in text
+
+    def test_report_lists_forced_mismatches(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1))
+        report = tmp_path / "report.md"
+        ok(run_look(tmp_path, LOOK_2, "--force", "--report", str(report), alpha=0.1))
+        assert "Forced past state mismatches: alpha: 0.05" in report.read_text(encoding="utf-8")
+
+
+class TestSchemas:
+    def test_state_file_and_output_validate_against_their_schemas(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--recommend"))
+        ok(run_look(tmp_path, LOOK_2, "--force", alpha=0.1))
+        out = ok(run_look(tmp_path, LOOK_3, "--force", alpha=0.1))
+
+        state_schema = get_schema("sequential-state")
+        assert validate_json_schema(read_state(tmp_path), state_schema) == []
+        assert validate_json_schema(out, get_schema("analyze-output")) == []
+
+    def test_schema_command_prints_the_state_schema(self):
+        result = CliRunner().invoke(cli, ["schema", "sequential-state"])
+        schema = ok(result)
+        assert schema["properties"]["state_schema_version"]["const"] == "1"

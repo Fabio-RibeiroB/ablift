@@ -661,6 +661,28 @@ def _error_rate_label(multiple_comparisons: dict) -> str:
     }.get(multiple_comparisons.get("error_rate", "fwer"), "family-wise")
 
 
+def _sequential_state_lines(seq: dict | None) -> list[str]:
+    """Summary lines for a look tracked with ``--state``."""
+    if seq is None:
+        return []
+    rule = (
+        "a threshold crossed at any look stays crossed (running max e-value)"
+        if seq["stopping_rule"] == "running_max"
+        else "decided on this look's e-values"
+    )
+    taus = ", ".join(f"`{name}` {tau:.6g}" for name, tau in seq["sequential_tau"].items())
+    maxima = ", ".join(f"`{name}` {e:.4g}" for name, e in seq["running_max_e_values"].items())
+    lines = [
+        f"- Look: {seq['look_number']} ({len(seq['previous_looks'])} earlier look(s) in the "
+        f"state file); {rule}",
+        f"- mSPRT tau per treatment (fixed at the first look): {taus}",
+        f"- Running max e-value: {maxima}",
+    ]
+    if seq["forced"]:
+        lines.append(f"- Forced past state mismatches: {'; '.join(seq['mismatches'])}")
+    return lines
+
+
 def build_markdown_report(result: AnalysisResult) -> str:
     risk_flags_display = ", ".join(result.risk_flags) if result.risk_flags else "none"
     lines = [
@@ -707,6 +729,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 f"- mSPRT tau: `{settings.sequential_tau or 'default (10% of the average arm rate or mean)'}`",
             ]
         )
+        lines.extend(_sequential_state_lines(settings.sequential_state))
     lines += [
         f"- Control: `{result.control_variant}`",
         f"- Guardrails passed: `{result.guardrails_passed}`",

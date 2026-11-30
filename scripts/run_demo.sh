@@ -25,6 +25,17 @@ run analyze --input "$EX/arpu_bayesian.xlsx" --sheet Sheet1 \
 run analyze --input "$EX/arpu_sequential.csv" --method sequential \
   --output "$OUT_DIR/arpu_seq_output.json" --report "$OUT_DIR/arpu_seq_report.md"
 
+# Three daily looks at one sequential test, tracked in a state file. Each day's CSV holds the
+# cumulative totals so far. Day 2 crosses the threshold, and day 3 stays significant on the
+# running max e-value even though its own e-value dips. See docs/methods.md.
+rm -f "$OUT_DIR/checkout.state.json"
+for day in 1 2 3; do
+  run analyze "$EX/sequential_looks/day$day.csv" --method sequential --recommend \
+    --experiment-name checkout --state "$OUT_DIR/checkout.state.json" \
+    --output "$OUT_DIR/sequential_look${day}_output.json" \
+    --report "$OUT_DIR/sequential_look${day}_report.md"
+done
+
 run analyze --input "$EX/warehouse_export.csv" \
   --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control \
   --output "$OUT_DIR/warehouse_export_output.json" --report "$OUT_DIR/warehouse_export_report.md"

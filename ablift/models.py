@@ -85,6 +85,8 @@ class AnalysisSettings:
     priors: dict[str, Any]
     decision_policy: dict[str, Any]
     input_interpretation: dict[str, Any]
+    # The look's place in a --state history (sequential only); None without --state.
+    sequential_state: dict[str, Any] | None = None
     # Absolute path of the pyproject.toml whose [tool.ablift] was applied; set by the CLI.
     config_source: str | None = None
 

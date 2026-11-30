@@ -24,6 +24,7 @@ Examples:
   ablift analyze --input experiment.csv
   ablift analyze experiment.csv --method fixed
   ablift analyze experiment.csv --method fixed --correction holm
+  ablift analyze day3.csv --method sequential --state checkout.state.json --experiment-name checkout
   ablift analyze experiment.csv --expected-split 0.9,0.1
   ablift analyze experiment.xlsx --sheet Results
   ablift analyze export.csv --columns variant=arm,visitors=users,conversions=orders
@@ -123,13 +124,21 @@ def _write_errors(path: str) -> Iterator[None]:
         raise click.ClickException(f"Could not write {path}: {exc.strerror or exc}") from exc
 
 
-def _emit_analysis(result, output_path: str | None, report_path: str | None) -> None:
+def _emit_analysis(
+    result,
+    output_path: str | None,
+    report_path: str | None,
+    state: tuple[str, str] | None = None,
+) -> None:
+    """Write the JSON, the report and the new ``(path, content)`` state, all or none."""
     from .reporting import build_markdown_report
 
     result_json = json.dumps(result.to_dict(), indent=2)
     writes = [(output_path or "-", result_json + "\n")]
     if report_path:
         writes.append((report_path, build_markdown_report(result)))
+    if state is not None:
+        writes.append(state)
     _write_outputs(writes)
 
 
@@ -652,10 +661,16 @@ def _validate_analyze_method_flags(
     random_seed: int | None,
     bootstrap_samples: int | None = None,
     correction: str | None = None,
+    state_path: str | None = None,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
             f"--sequential-tau only applies to --method sequential, not --method {effective_method}."
+        )
+    if state_path is not None and effective_method != "sequential":
+        raise click.UsageError(
+            f"--state tracks the looks of a sequential test, so it only applies to --method "
+            f"sequential, not --method {effective_method}."
         )
     if correction not in (None, "none") and effective_method == "bayesian":
         raise click.UsageError(
@@ -845,6 +860,28 @@ def cli() -> None:
     ),
 )
 @_option(
+    SEQ,
+    "--state",
+    "state_path",
+    default=None,
+    type=click.Path(dir_okay=False, allow_dash=False),
+    help=(
+        "JSON file that records every look of this sequential test (created on the first "
+        "look). Rejects a look whose counts went down or whose settings changed, keeps tau "
+        "fixed, and keeps a crossed threshold significant. See docs/methods.md."
+    ),
+)
+@_option(
+    SEQ,
+    "--force",
+    "force",
+    is_flag=True,
+    help=(
+        "Record a look that --state would reject (decreasing counts, changed settings); it is "
+        "flagged state_mismatch. Requires --state."
+    ),
+)
+@_option(
     BAYES,
     "--samples",
     type=int,
@@ -915,6 +952,8 @@ def analyze(
     alpha: float | None,
     correction: str | None,
     sequential_tau: float | None,
+    state_path: str | None,
+    force: bool,
     samples: int | None,
     random_seed: int | None,
     expected_split: str | None,
@@ -932,6 +971,12 @@ def analyze(
             "--report '-' writes Markdown to stdout, which would collide with JSON output. "
             "Pass --output FILE to write the JSON to a file."
         )
+    if force and state_path is None:
+        raise click.UsageError("--force overrides --state checks, so it requires --state PATH.")
+    if state_path is not None:
+        for flag, other in (("--output", output_path), ("--report", report_path)):
+            if other and other != "-" and os.path.realpath(other) == os.path.realpath(state_path):
+                raise click.UsageError(f"--state and {flag} must be different files.")
     input_path = _resolve_analyze_input(input_arg, input_opt)
     _validate_sheet_option(input_path, input_format, sheet)
 
@@ -1000,12 +1045,25 @@ def analyze(
         random_seed=random_seed,
         bootstrap_samples=bootstrap_samples,
         correction=correction,
+        state_path=state_path,
     )
 
     try:
-        result = run_analysis(parse_payload(input_payload))
+        inp = parse_payload(input_payload)
+        if state_path is None:
+            result = run_analysis(inp)
+            state_write = None
+        else:
+            from .engine import effective_correction
+            from .state import LookHistory
+
+            history = LookHistory.load(state_path)
+            history.check(inp, correction=effective_correction(inp), force=force)
+            result = run_analysis(inp, history=history)
+            state_json = history.record(inp, result, correction=effective_correction(inp))
+            state_write = (state_path, state_json)
         result.analysis_settings.config_source = config_source
-        _emit_analysis(result, output_path, report_path)
+        _emit_analysis(result, output_path, report_path, state_write)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     except MemoryError as exc:
@@ -1779,6 +1837,7 @@ Examples:
   ablift schema duration-output
   ablift schema power-output
   ablift schema srm-output
+  ablift schema sequential-state
   ablift schema --all
   ablift schema analyze-input --output analyze-input.schema.json
 """
