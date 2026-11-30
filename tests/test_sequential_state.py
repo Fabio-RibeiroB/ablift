@@ -389,13 +389,25 @@ class TestStickyStopping:
 
     @pytest.mark.parametrize("correction", ["bh", "ebh"])
     def test_fdr_corrections_decide_on_the_current_look(self, tmp_path, correction):
+        args = ("--sequential-tau", TAU, "--correction", correction)
+        ok(run_look(tmp_path, {**LOOK_1, "C": (10000, 400)}, *args))
+        out = ok(run_look(tmp_path, {**LOOK_2, "C": (20000, 800)}, *args))
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["stopping_rule"] == "current_look"
+        comp = next(c for c in out["comparisons"] if c["treatment"] == "B")
+        assert comp["significant"] is False
+        # The running maximum is still tracked for the audit trail.
+        assert seq["running_max_e_values"]["B"] > comp["e_value"]
+
+    @pytest.mark.parametrize("correction", ["bh", "ebh"])
+    def test_with_one_treatment_fdr_corrections_are_sticky(self, tmp_path, correction):
+        # With one treatment bh and ebh reject exactly when bonferroni does.
         ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU, "--correction", correction))
         out = ok(run_look(tmp_path, LOOK_2, "--sequential-tau", TAU, "--correction", correction))
         seq = out["analysis_settings"]["sequential_state"]
-        assert seq["stopping_rule"] == "current_look"
-        assert out["comparisons"][0]["significant"] is False
-        # The running maximum is still tracked for the audit trail.
-        assert seq["running_max_e_values"]["B"] > out["comparisons"][0]["e_value"]
+        assert seq["stopping_rule"] == "running_max"
+        assert out["comparisons"][0]["significant"] is True
+        assert seq["decision_e_values"] == seq["running_max_e_values"]
 
     def test_holm_is_sticky(self, tmp_path):
         ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU, "--correction", "holm"))
@@ -812,6 +824,24 @@ class TestRunningInterval:
             "ci_low": max(own_1["ci_low"], comp["ci_low"]),
             "ci_high": min(own_1["ci_high"], comp["ci_high"]),
         }
+
+
+class TestFdrReportAgreesWithTheVerdict:
+    """Under bh/ebh the report must not contradict its verdict (review of #116)."""
+
+    @pytest.mark.parametrize("correction", ["bh", "ebh"])
+    def test_demo_day_3_with_one_treatment_is_decided_on_the_running_max(
+        self, tmp_path, correction
+    ):
+        run_demo_look(tmp_path, 1, "--correction", correction)
+        run_demo_look(tmp_path, 2, "--correction", correction)
+        report = tmp_path / "day3.md"
+        out = run_demo_look(tmp_path, 3, "--correction", correction, "--report", str(report))
+        assert out["comparisons"][0]["significant"] is True
+        assert out["recommendation"]["action"] == "ship_new_checkout"
+        text = report.read_text(encoding="utf-8")
+        assert "Keep running" not in text
+        assert "crossed the significance boundary at look 2" in text
 
 
 def read_demo_state(tmp_path: Path) -> dict:

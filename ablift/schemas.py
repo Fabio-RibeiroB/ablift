@@ -171,7 +171,9 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
                 "description": (
                     "running_max: significant, p_value and raw_p_value come from each "
                     "treatment's running maximum e-value, so a crossed threshold stays crossed "
-                    "(none, bonferroni, holm). current_look: from this look's e-values (bh, ebh)."
+                    "(none, bonferroni, holm, and bh or ebh with one treatment, where they are "
+                    "the same test as bonferroni). current_look: from this look's e-values (bh, "
+                    "ebh with two or more treatments)."
                 ),
             },
             "sequential_tau": {

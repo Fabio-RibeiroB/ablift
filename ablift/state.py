@@ -29,7 +29,8 @@ if TYPE_CHECKING:
 STATE_SCHEMA_VERSION = "1"
 
 # Corrections whose error guarantee covers rejections accumulated across looks, so a crossed
-# threshold may stay crossed. bh and ebh control the FDR of one look's rejections only.
+# threshold may stay crossed. bh and ebh control the FDR of one look's rejections only, unless
+# there is one treatment: they then reject exactly when bonferroni does (see stopping_rule).
 STICKY_CORRECTIONS = frozenset({"none", "bonferroni", "holm"})
 
 # The cumulative counts per arm that may never go down between looks, by primary metric.
@@ -287,8 +288,15 @@ class LookHistory:
         """
         return self._taus
 
-    def stopping_rule(self, correction: str) -> str:
-        return "running_max" if correction in STICKY_CORRECTIONS else "current_look"
+    def stopping_rule(self, correction: str, treatments: int) -> str:
+        """``running_max`` when a threshold crossed at an earlier look may stay crossed.
+
+        Under a sticky correction, and under bh or ebh with one treatment: with ``m = 1`` both
+        reject when ``e >= 1/alpha`` (``p <= alpha``), the same test as bonferroni, and their
+        FDR is its family-wise error rate.
+        """
+        sticky = correction in STICKY_CORRECTIONS or treatments == 1
+        return "running_max" if sticky else "current_look"
 
     def _counted_looks(self, treatment: str) -> list[tuple[int, dict[str, Any]]]:
         """``(look_number, record)`` of the earlier looks of ``treatment`` this look builds on.
@@ -351,11 +359,11 @@ class LookHistory:
     ) -> dict[str, float] | None:
         """The e-values to decide this look on, or None to decide on this look's own.
 
-        Under a sticky correction, each treatment's running maximum: a threshold crossed at an
-        earlier look stays crossed. Not once the estimate has changed sign since the first
+        Under a sticky stopping rule, each treatment's running maximum: a threshold crossed at
+        an earlier look stays crossed. Not once the estimate has changed sign since the first
         significant look, where this look's e-value is used instead (never less conservative).
         """
-        if self.stopping_rule(correction) != "running_max":
+        if self.stopping_rule(correction, len(comparisons)) != "running_max":
             return None
         running = self.running_max_e_values(comparisons)
         out = {}
@@ -387,7 +395,7 @@ class LookHistory:
         return {
             "look_number": self.look_number,
             "previous_looks": [dict(look) for look in self.looks],
-            "stopping_rule": self.stopping_rule(correction),
+            "stopping_rule": self.stopping_rule(correction, len(comparisons)),
             "sequential_tau": {c.treatment: sequential_taus.used[c.treatment] for c in comparisons},
             "sequential_tau_pinned": {
                 c.treatment: sequential_taus.pin[c.treatment] for c in comparisons
