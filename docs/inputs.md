@@ -70,7 +70,7 @@ Opt-in recommendations (all methods):
 
 Sequential defaults:
 - `alpha` defaults to `0.05`
-- `sequential_tau` (CLI `--sequential-tau`) is the mSPRT mixing parameter: the prior standard deviation of the effect on the absolute scale. It defaults to 10% of the control baseline (conversion rate, ARPU, or ratio); for a zero ARPU or ratio baseline, 10% of the treatment mean (see [Units](methods.md)). Pass it explicitly if you expect much larger or smaller effects. An explicit value is in the metric's unit (dollars, say), so rescale it along with the data; only the default is unit-free.
+- `sequential_tau` (CLI `--sequential-tau`) is the mSPRT mixing parameter: the prior standard deviation of the effect on the absolute scale. It defaults to 10% of the control rate for conversion rates, and to 10% of the larger absolute mean of the two arms for ARPU and ratios (see [Units](methods.md)). `ablift duration` and `ablift power` use the same rule at the planned means (the baseline and the baseline with the MDE applied), so a plan is for the test `analyze` runs. Pass it explicitly if you expect much larger or smaller effects. An explicit value is in the metric's unit (dollars, say), so rescale it along with the data; only the default is unit-free.
 - You may look at results as often as you like: the false-positive rate stays at `alpha` for the decisions you take at the run where you stop. To act on rejections collected across several runs, keep the default `bonferroni` or use `holm`; see [what peeking covers](methods.md#multiple-comparisons).
 
 Fixed-horizon defaults (`--method fixed`):
@@ -96,7 +96,7 @@ Top-level fields:
 - `primary_metric` (`"conversion_rate"`, `"arpu"`, or `"ratio"`)
 - `alpha` (float, default `0.05`)
 - `correction` (optional: `"bonferroni"` (default), `"holm"`, `"bh"`, `"ebh"` or `"none"`; sequential and fixed only, and `"ebh"` sequential only; see [Multiple comparisons](methods.md#multiple-comparisons))
-- `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the control baseline)
+- `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the control rate, or of the larger arm mean for ARPU and ratios)
 - `variants` (list): exactly one row must include `"is_control": true`
 - `expected_split` (optional): expected traffic allocation weights for the SRM check, either as a list of positive numbers matching `variants` order (e.g. `[0.9, 0.1]` or `[90, 10]`) or an object mapping each variant name to a positive number (e.g. `{"control": 0.8, "v1": 0.2}`). Weights are normalized to sum to `1.0`. Defaults to an equal `1/k` split when omitted. Cannot be combined with per-variant `expected_share`.
 - `guardrails` (optional list): supports both **statistical per-variant guardrails** (`metric` + `variants`) and backwards-compatible **threshold guardrails** (`control` + `treatment` floats)

@@ -34,6 +34,7 @@ from .stats import (
     check_aggregate_magnitude,
     check_count_magnitude,
     compute_cuped_adjustment,
+    default_sequential_tau,
     delta_ratio_z_test,
     e_bh_adjusted_p_values,
     e_value_threshold,
@@ -1190,19 +1191,6 @@ def build_analysis_settings(
     )
 
 
-def _default_tau(metric: str, c_mean: float, t_mean: float, se: float) -> float:
-    """Default mSPRT mixing parameter: 10% of the control baseline.
-
-    A conversion rate has no unit, so a zero baseline falls back to an absolute 1e-6. ARPU and
-    ratios do have one (a currency, say), so their fallback scales with the data and the
-    verdict does not depend on the unit: 10% of the treatment mean, or of the standard error
-    when both means are zero.
-    """
-    if metric == "conversion_rate":
-        return max(abs(c_mean) * 0.1, 1e-6)
-    return 0.1 * (abs(c_mean) or abs(t_mean) or se)
-
-
 def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
     """mSPRT likelihood ratio statistic (Johari et al. 2017).
 
@@ -1333,7 +1321,7 @@ def _frequentist_comparisons(
             tau = (
                 inp.sequential_tau
                 if inp.sequential_tau is not None
-                else _default_tau(metric, c_mean, t_mean, se)
+                else default_sequential_tau(metric, c_mean, t_mean, se)
             )
             e_val = msprt_statistic(diff, se, tau)
             margin = always_valid_ci_margin(se, tau, alpha_adj)

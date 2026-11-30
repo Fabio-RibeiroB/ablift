@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from .engine import sample_mean_posterior_from_moments
+from .stats import default_sequential_tau
 
 
 @dataclass
@@ -259,7 +260,11 @@ def sequential_duration_conversion(
     proportions = _resolve_split(expected_split, n_variants)
     p1, p2, delta = _effect(baseline_rate, relative_mde)
     alpha_adj = alpha / (n_variants - 1)
-    tau = sequential_tau if sequential_tau is not None else max(abs(p1) * 0.1, 1e-6)
+    tau = (
+        sequential_tau
+        if sequential_tau is not None
+        else default_sequential_tau("conversion_rate", p1, p2)
+    )
     if tau <= 0:
         raise ValueError("sequential_tau must be positive.")
 
@@ -549,7 +554,8 @@ def sequential_duration_arpu(
     proportions = _resolve_split(expected_split, n_variants)
     mu1, mu2, delta, sd = _arpu_effect(baseline_mean, relative_mde, baseline_sd, baseline_cv)
     alpha_adj = alpha / (n_variants - 1)
-    tau = sequential_tau if sequential_tau is not None else max(abs(mu1) * 0.1, 1e-6)
+    # The analysis default at the planned means, so the plan is for the test that will run.
+    tau = sequential_tau if sequential_tau is not None else default_sequential_tau("arpu", mu1, mu2)
     if tau <= 0:
         raise ValueError("sequential_tau must be positive.")
 

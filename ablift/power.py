@@ -24,6 +24,7 @@ from .planning import (
     _z,
     apportion_n,
 )
+from .stats import default_sequential_tau
 
 _ND = NormalDist()
 
@@ -143,10 +144,16 @@ def power_analysis(
         if baseline_rate is None:
             raise ValueError("baseline_rate is required for conversion_rate.")
         baseline = baseline_rate
-        tau = sequential_tau if sequential_tau is not None else max(baseline_rate * 0.1, 1e-6)
+
+        def tau_at(mde: float) -> float:
+            if sequential_tau is not None:
+                return sequential_tau
+            p1, p2, _ = _effect(baseline_rate, mde)
+            return default_sequential_tau("conversion_rate", p1, p2)
 
         def effect(mde: float) -> tuple[float, float]:
             p1, p2, delta = _effect(baseline_rate, mde)
+            tau = tau_at(mde)
             if method == "fixed":
                 achieved = min(
                     _fixed_power_conversion(n_c, n_t, p1, p2, alpha_adj) for n_t in treatment_ns
@@ -166,10 +173,17 @@ def power_analysis(
         if baseline_mean is None:
             raise ValueError("baseline_mean is required for arpu.")
         baseline = baseline_mean
-        tau = sequential_tau if sequential_tau is not None else max(abs(baseline_mean) * 0.1, 1e-6)
+
+        def tau_at(mde: float) -> float:
+            if sequential_tau is not None:
+                return sequential_tau
+            # The analysis default at the planned means, so the plan is for the test that runs.
+            mu1, mu2, _, _ = _arpu_effect(baseline_mean, mde, baseline_sd, baseline_cv)
+            return default_sequential_tau("arpu", mu1, mu2)
 
         def effect(mde: float) -> tuple[float, float]:
             _, _, delta, sd = _arpu_effect(baseline_mean, mde, baseline_sd, baseline_cv)
+            tau = tau_at(mde)
             if method == "fixed":
                 achieved = min(
                     _fixed_power_means(n_c, n_t, delta, sd, alpha_adj) for n_t in treatment_ns
@@ -184,7 +198,7 @@ def power_analysis(
 
         max_mde = 1e6
 
-    if tau <= 0:
+    if sequential_tau is not None and sequential_tau <= 0:
         raise ValueError("sequential_tau must be positive.")
 
     if relative_mde is not None:
@@ -231,7 +245,7 @@ def power_analysis(
         assumptions["baseline_mean"] = baseline
         assumptions["baseline_sd"] = _arpu_effect(baseline, 1.0, baseline_sd, baseline_cv)[3]
     if method == "sequential":
-        assumptions["sequential_tau"] = tau
+        assumptions["sequential_tau"] = tau_at(mde)
     if power is not None:
         assumptions["target_power"] = power
 
