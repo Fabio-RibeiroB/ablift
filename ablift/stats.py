@@ -56,6 +56,11 @@ class _CentredSums(NamedTuple):
     inconsistent: Literal["y", "x", "xy"] | None
 
 
+def _rounding_ss_tolerance(n: int) -> float:
+    """Float64 summation rounding bound on a centred sum of squares over ``n`` values."""
+    return min((2.0 * n + _CONSISTENCY_ULPS) * _EPS, 1.0)
+
+
 def _centred_sums(
     n: int, y_sum: float, y_sum_sq: float, x_sum: float, x_sum_sq: float, xy_sum: float
 ) -> _CentredSums:
@@ -71,7 +76,7 @@ def _centred_sums(
     themselves, where only the sign of each raw sum of squares can be checked. A relative floor
     of ``_CONSISTENCY_FLOOR`` covers sums rounded on export.
     """
-    ulps = min(max((2.0 * n + _CONSISTENCY_ULPS) * _EPS, _CONSISTENCY_FLOOR), 1.0)
+    ulps = max(_rounding_ss_tolerance(n), _CONSISTENCY_FLOOR)
     y_scale = max(abs(y_sum_sq), (y_sum * y_sum) / n)
     x_scale = max(abs(x_sum_sq), (x_sum * x_sum) / n)
     tol_y = ulps * y_scale
@@ -425,6 +430,7 @@ class CupedArm(NamedTuple):
     var: float
     ss: float
     n: int
+    theta_x_se: float = 0.0
 
 
 def validate_cuped_aggregates(
@@ -481,10 +487,6 @@ def validate_cuped_aggregates(
     return s_yy, s_xx, s_xy
 
 
-# Same bound as engine._ZERO_VARIANCE_ULPS for a single arm's revenue.
-_ZERO_SS_ULPS = 64
-
-
 def compute_cuped_adjustment(
     variants: list[CupedSums],
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
@@ -501,10 +503,10 @@ def compute_cuped_adjustment(
     pooled_s_yy = 0.0
     pooled_s_xx = 0.0
     pooled_s_xy = 0.0
-    # Raw sums of squares: a pooled centred sum this many ulps below them is rounding error,
-    # not variance. A relative bound, so the adjustment does not depend on the unit.
-    y_scale = 0.0
-    x_scale = 0.0
+    # Per-arm summation rounding bounds on the raw sums of squares: a pooled centred sum below
+    # this is rounding noise, not variance (issue #103). Purely relative, so unit-invariant.
+    y_tol = 0.0
+    x_tol = 0.0
 
     for name, is_ctrl, n, y_sum, y_sum_sq, x_sum, x_sum_sq, xy_sum in variants:
         s_yy, s_xx, s_xy = validate_cuped_aggregates(
@@ -518,13 +520,14 @@ def compute_cuped_adjustment(
         pooled_s_yy += s_yy
         pooled_s_xx += s_xx
         pooled_s_xy += s_xy
-        y_scale += abs(y_sum_sq)
-        x_scale += abs(x_sum_sq)
+        tol = _rounding_ss_tolerance(n)
+        y_tol += tol * abs(y_sum_sq)
+        x_tol += tol * abs(x_sum_sq)
 
-    x_has_var = pooled_s_xx > _ZERO_SS_ULPS * _EPS * x_scale
-    y_has_var = pooled_s_yy > _ZERO_SS_ULPS * _EPS * y_scale
+    x_has_var = pooled_s_xx > x_tol
+    y_has_var = pooled_s_yy > y_tol
     x_pool = total_x / max(total_n, 1)
-    theta = pooled_s_xy / pooled_s_xx if x_has_var else 0.0
+    theta = pooled_s_xy / pooled_s_xx if (x_has_var and y_has_var) else 0.0
 
     if x_has_var and y_has_var:
         # The correlation, divided one factor at a time: s_xx * s_yy can underflow to 0.
@@ -542,10 +545,13 @@ def compute_cuped_adjustment(
         adj_mean = y_bar - theta * (x_bar - x_pool)
         adj_ss = max(s_yy - 2.0 * theta * s_xy + (theta * theta) * s_xx, 0.0)
         adj_var = adj_ss / (n - 1)
-        arm_stats[name] = CupedArm(float(adj_mean), float(adj_var), float(adj_ss), n)
+        x_var = s_xx / (n - 1)
+        theta_x_se = abs(theta) * math.sqrt(x_var / n) if theta != 0.0 and x_var > 0.0 else 0.0
+        arm_stats[name] = CupedArm(
+            float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
+        )
         total_adj_ss += adj_ss
 
-        x_var = s_xx / (n - 1)
         if is_ctrl:
             control_x = (x_bar, x_var, n)
         else:

@@ -165,7 +165,10 @@ def _comparison_result_schema() -> dict[str, Any]:
             "absolute_lift": {"type": "number"},
             "relative_lift": {
                 "type": ["number", "null"],
-                "description": "absolute_lift / |control_rate|; null when control_rate is 0.",
+                "description": (
+                    "absolute_lift / |control_rate| (using the unadjusted control mean under "
+                    "CUPED); null when the control mean is 0 or within summation rounding of 0."
+                ),
             },
             "p_value": {"type": ["number", "null"]},
             "raw_p_value": {"type": ["number", "null"]},

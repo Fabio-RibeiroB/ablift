@@ -823,9 +823,17 @@ def _run_metric_comparisons(
     cuped_arms: dict[str, CupedArm] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
-        rates, draws = _draw_bayesian_samples(inp, [control, *treatments], cuped_arms=cuped_arms)
+        rates, draws, control_denom_draws = _draw_bayesian_samples(
+            inp, [control, *treatments], cuped_arms=cuped_arms
+        )
         return _summarize_bayesian_draws(
-            inp.variants, control, treatments, inp.primary_metric, rates, draws
+            inp.variants,
+            control,
+            treatments,
+            inp.primary_metric,
+            rates,
+            draws,
+            control_denom_draws=control_denom_draws,
         )
     return _frequentist_comparisons(inp, control, treatments, cuped_arms), None
 
@@ -853,12 +861,61 @@ def _submetric_analysis_input(
     )
 
 
+# Slack on top of the n-ulp summation bound when deciding whether an arm's mean is 0 up to
+# floating-point cancellation (e.g. refunds netting to 0.1 + 0.2 - 0.3 = 5.55e-17).
+_CONTROL_ZERO_ULPS = 16
+
+
+def _unadjusted_control_mean(control: VariantInput, metric: str) -> float:
+    """Control arm's unadjusted rate, ARPU mean, or ratio (before any CUPED shift)."""
+    if metric == "conversion_rate":
+        return control.conversions / control.visitors
+    if metric == "ratio":
+        return float(control.numerator_sum or 0.0) / float(control.denominator_sum or 1.0)
+    return float(control.revenue_sum or 0.0) / control.visitors
+
+
+def _control_mean_is_zero(control: VariantInput, metric: str) -> bool:
+    """True when the unadjusted control mean is 0 or within summation rounding of 0.
+
+    For ARPU and ratio metrics, summing ``n`` signed values (such as purchases and refunds) in
+    float64 can leave cancellation residue up to about ``(n / 2) * eps * sum(|y_i|)``, bounded
+    via Cauchy-Schwarz by ``n * eps * n * RMS`` (``n * eps * RMS`` on the mean). Scaling by
+    ``RMS = sqrt(sum_sq) / sqrt(n)`` keeps the check unit-invariant: genuinely tiny positive
+    values (e.g. ``1e-9``) have an equally tiny ``RMS`` and stay non-zero, while cancelled
+    sums (``0.1 + 0.2 - 0.3``) have a large ``RMS`` and are treated as 0.
+    """
+    if metric == "conversion_rate":
+        return control.conversions == 0
+    n = control.visitors
+    if metric == "ratio":
+        total = float(control.numerator_sum or 0.0)
+        sum_sq = float(control.numerator_sum_squares or 0.0)
+    else:
+        total = float(control.revenue_sum or 0.0)
+        sum_sq = float(control.revenue_sum_squares or 0.0)
+    if total == 0.0:
+        return True
+    if sum_sq <= 0.0:
+        return False
+    rms = math.sqrt(sum_sq) / math.sqrt(n)
+    tol = min((n + _CONTROL_ZERO_ULPS) * _EPS, 0.5) * rms
+    return abs(total / n) <= tol
+
+
 def _relative(diff: float, control: float) -> float | None:
     """``diff`` relative to ``|control|``, or ``None`` when that is undefined (control is 0)."""
     if control == 0:
         return None
     rel = diff / abs(control)
     return rel if math.isfinite(rel) else None
+
+
+def _relative_for_control(diff: float, control: VariantInput, metric: str) -> float | None:
+    """``diff`` relative to ``|unadjusted control mean|``, or ``None`` when that is 0 up to rounding."""
+    if _control_mean_is_zero(control, metric):
+        return None
+    return _relative(diff, _unadjusted_control_mean(control, metric))
 
 
 def _relative_change(control: float, treatment: float) -> float | None:
@@ -895,10 +952,11 @@ def _evaluate_statistical_guardrail(
         inp, name=item.name, metric=item.metric, variants=ordered, correction=guardrail_correction
     )
     limit = f"{item.max_relative_change * 100:.2f}%"
+    control_is_zero = _control_mean_is_zero(control, item.metric)
 
     verdicts: list[tuple[ComparisonResult, bool, str]] = []
     if inp.method == "bayesian":
-        rates, draws = _draw_bayesian_samples(sub_inp, [control, *treatments])
+        rates, draws, _ = _draw_bayesian_samples(sub_inp, [control, *treatments])
         comparisons, _ = _summarize_bayesian_draws(
             ordered, control, treatments, item.metric, rates, draws
         )
@@ -908,12 +966,13 @@ def _evaluate_statistical_guardrail(
             if policy.enabled and policy.thresholds is not None
             else 1.0 - inp.alpha
         )
-        margin = _regression_margin(item.max_relative_change, rates[0])
+        effective_control = 0.0 if control_is_zero else rates[0]
+        margin = _regression_margin(item.max_relative_change, effective_control)
         for comp, t_draws in zip(comparisons, draws[1:], strict=True):
             diff = t_draws - draws[0]
             prob = float(np.mean(diff > margin if direction == "decrease" else diff < -margin))
             passed = prob < prob_threshold
-            note = _zero_control_note(rates[0], item.max_relative_change)
+            note = _zero_control_note(effective_control, item.max_relative_change)
             note = f"; {note}" if note else ""
             detail = (
                 f"(P(regressed > {limit})={prob:.3f} "
@@ -928,7 +987,8 @@ def _evaluate_statistical_guardrail(
     else:
         comparisons, _ = _run_metric_comparisons(sub_inp, control, treatments)
         for comp in comparisons:
-            margin = _regression_margin(item.max_relative_change, comp.control_rate)
+            effective_control = 0.0 if control_is_zero else comp.control_rate
+            margin = _regression_margin(item.max_relative_change, effective_control)
             # Branch on the effective margin, not the configured limit: a control of 0 makes
             # every relative limit a margin of 0, and the significance test and the interval
             # bound can disagree at 0 (Fisher's exact p vs the Newcombe interval).
@@ -953,7 +1013,7 @@ def _evaluate_statistical_guardrail(
                 else:
                     op = beyond if regressed else {">": "<=", "<": ">="}[beyond]
                     detail = f"interval {name} bound {bound:.6g} {op} {cut:.6g}"
-            if note := _zero_control_note(comp.control_rate, item.max_relative_change):
+            if note := _zero_control_note(effective_control, item.max_relative_change):
                 detail += f"; {note}"
             verdict = "Statistically" if regressed else "No statistically"
             reason = f"{verdict} significant regression beyond {limit} ({detail})"
@@ -965,7 +1025,7 @@ def _evaluate_statistical_guardrail(
             direction=direction,
             control=comp.control_rate,
             treatment=comp.treatment_rate,
-            relative_change=_relative_change(comp.control_rate, comp.treatment_rate),
+            relative_change=comp.relative_lift,
             max_relative_change=item.max_relative_change,
             passed=passed,
             reason=reason,
@@ -1045,7 +1105,7 @@ def _comparison(
     **stats: Any,
 ) -> ComparisonResult:
     diff = treatment_rate - control_rate
-    stats.setdefault("relative_lift", _relative(diff, control_rate))
+    stats.setdefault("relative_lift", _relative_for_control(diff, control, metric))
     return ComparisonResult(
         treatment=treatment.name,
         control=control.name,
@@ -1073,6 +1133,8 @@ def _summarize_bayesian_draws(
     metric: str,
     rates: list[float],
     draws: list[np.ndarray],
+    *,
+    control_denom_draws: np.ndarray | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary]]:
     """Pairwise and joint multi-arm Bayesian summaries from posterior draws.
 
@@ -1106,19 +1168,28 @@ def _summarize_bayesian_draws(
     ]
 
     control_rate, c = rates[0], draws[0]
-    diff, rel = best, buf  # free to reuse as scratch now
-    # Fieller-style: diff / |control| has a meaningful 95% interval only when the control's
-    # own 95% interval excludes 0, i.e. under 2.5% of its draws are on the wrong side of 0.
-    # Requiring every draw to clear 0 nulled the interval whenever a single draw out of
-    # thousands crossed it, which made the result depend on the seed.
-    relative_defined = control_rate != 0 and (
-        np.count_nonzero(
-            np.less_equal(c, 0.0, out=mask)
-            if control_rate > 0
-            else np.greater_equal(c, 0.0, out=mask)
+    diff, rel_buf = best, buf  # free to reuse as scratch now
+    # Relative lift uses the unadjusted control mean (Deng et al. 2013). Under CUPED,
+    # ``control_denom_draws`` holds draws of the unadjusted control mean ``adj_c + shift +
+    # theta * eps_x``, restoring both the baseline level and Var(Y_bar_c) for the Fieller check
+    # and relative interval. Without CUPED, ``control_denom_draws`` is None so ``c`` is used.
+    raw_control = _unadjusted_control_mean(control, metric)
+    denom_draws = c if control_denom_draws is None else control_denom_draws
+    if _control_mean_is_zero(control, metric):
+        relative_defined = False
+    else:
+        # Fieller-style: diff / |control| has a meaningful 95% interval only when the control's
+        # own 95% interval excludes 0, i.e. under 2.5% of its draws are on the wrong side of 0.
+        # Requiring every draw to clear 0 nulled the interval whenever a single draw out of
+        # thousands crossed it, which made the result depend on the seed.
+        relative_defined = (
+            np.count_nonzero(
+                np.less_equal(denom_draws, 0.0, out=mask)
+                if raw_control > 0
+                else np.greater_equal(denom_draws, 0.0, out=mask)
+            )
+            < _RELATIVE_CI_TAIL * n
         )
-        < _RELATIVE_CI_TAIL * n
-    )
     comparisons: list[ComparisonResult] = []
     for i, (treatment, t_rate, t) in enumerate(
         zip(treatments, rates[1:], draws[1:], strict=True), start=1
@@ -1128,9 +1199,9 @@ def _summarize_bayesian_draws(
         np.subtract(t, c, out=diff)
         rel_ci_low = rel_ci_high = None
         if relative_defined:
-            np.divide(diff, np.abs(c, out=rel), out=rel)
+            np.divide(diff, np.abs(denom_draws, out=rel_buf), out=rel_buf)
             rel_ci_low, rel_ci_high = _finite_or_none(
-                np.quantile(rel, [0.025, 0.975], overwrite_input=True)
+                np.quantile(rel_buf, [0.025, 0.975], overwrite_input=True)
             )
         ci_low, ci_high = np.quantile(diff, [0.025, 0.975], overwrite_input=True)
         comparisons.append(
@@ -1158,8 +1229,11 @@ def _draw_bayesian_samples(
     arms: list[VariantInput],
     *,
     cuped_arms: dict[str, CupedArm] | None = None,
-) -> tuple[list[float], list[np.ndarray]]:
+) -> tuple[list[float], list[np.ndarray], np.ndarray | None]:
     """Point estimate and ``inp.samples`` posterior draws of the metric for each arm, in order.
+
+    Under CUPED, also returns posterior draws for the unadjusted control mean denominator
+    (drawn after all arm draws so the seed contract for arm draws is preserved).
 
     The draws for a given ``random_seed`` are part of the output contract: keep the order and
     kind of every RNG call.
@@ -1190,7 +1264,22 @@ def _draw_bayesian_samples(
             draw = sample_mean_posterior_from_moments(v.visitors, rate, ss, size, rng)
         rates.append(rate)
         draws.append(draw)
-    return rates, draws
+
+    control_denom_draws: np.ndarray | None = None
+    if cuped_arms is not None:
+        control = arms[0]
+        raw_control = _unadjusted_control_mean(control, inp.primary_metric)
+        control_shift = raw_control - rates[0]
+        theta_x_se = cuped_arms[control.name].theta_x_se
+        if theta_x_se > 0.0 and not _control_mean_is_zero(control, inp.primary_metric):
+            # Y_bar_c = adj_c + theta * (X_bar_c - X_pool): the OLS residual adj_c is
+            # orthogonal to X_bar_c, so adding an independent Normal(0, |theta| * SE(X_bar_c))
+            # draw restores the full Var(Y_bar_c) and exact Cov(D, Y_bar_c) = -Var(adj_c).
+            control_denom_draws = draws[0] + control_shift + rng.normal(0.0, theta_x_se, size=size)
+        elif control_shift != 0.0:
+            control_denom_draws = draws[0] + control_shift
+
+    return rates, draws, control_denom_draws
 
 
 def build_analysis_settings(

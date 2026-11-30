@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,186 @@ class TestCupedMathAndValidation:
         assert diag["covariate_imbalanced"] is False
         assert math.isclose(arms["control"].mean, float(np.mean(y_c)), rel_tol=1e-12)
         assert math.isclose(arms["control"].var, float(np.var(y_c, ddof=1)), rel_tol=1e-12)
+
+    def test_constant_covariate_at_large_n_ignores_summation_noise(self) -> None:
+        """Issue #103: sequential summation of a constant covariate at n=1e6 leaves ~6e4*eps*X
+        noise in s_xx, which must not produce a bogus non-zero theta."""
+        n = 1_000_000
+        x_val = 0.3
+        x_sum = 0.0
+        x_sum_sq = 0.0
+        for _ in range(n):
+            x_sum += x_val
+            x_sum_sq += x_val * x_val
+        s_xx_arm = x_sum_sq - (x_sum * x_sum) / n
+        # Confirm this genuinely triggers the old fixed 64-ulp threshold.
+        assert s_xx_arm > 64 * sys.float_info.epsilon * x_sum_sq
+
+        rng = np.random.default_rng(7)
+        y_c = rng.normal(10.0, 2.0, size=n)
+        y_t = rng.normal(10.5, 2.0, size=n)
+        arms, diag = compute_cuped_adjustment(
+            [
+                CupedSums(
+                    "control",
+                    True,
+                    n,
+                    float(y_c.sum()),
+                    float((y_c * y_c).sum()),
+                    x_sum,
+                    x_sum_sq,
+                    float((y_c * x_val).sum()),
+                ),
+                CupedSums(
+                    "treatment",
+                    False,
+                    n,
+                    float(y_t.sum()),
+                    float((y_t * y_t).sum()),
+                    x_sum,
+                    x_sum_sq,
+                    float((y_t * x_val).sum()),
+                ),
+            ]
+        )
+        assert diag["theta"] == 0.0
+        assert diag["r_squared"] == 0.0
+        assert diag["variance_reduction_pct"] == 0.0
+        assert math.isclose(arms["control"].mean, float(y_c.mean()), rel_tol=1e-12)
+        assert math.isclose(arms["treatment"].mean, float(y_t.mean()), rel_tol=1e-12)
+
+    def test_constant_outcome_at_large_n_ignores_summation_noise(self) -> None:
+        """Issue #103: sequential summation of a constant outcome at n=1e6 leaves rounding noise
+        in s_yy, which must not report non-zero theta, R^2, or variance reduction."""
+        n = 1_000_000
+        y_val = 0.3
+        y_sum = 0.0
+        y_sum_sq = 0.0
+        for _ in range(n):
+            y_sum += y_val
+            y_sum_sq += y_val * y_val
+        s_yy_arm = y_sum_sq - (y_sum * y_sum) / n
+        assert s_yy_arm > 64 * sys.float_info.epsilon * y_sum_sq
+
+        # Variable covariate with small spread and sequential-noise-sized cross-product.
+        x_mean = 10.0
+        x_var = 1e-4
+        x_sum = n * x_mean
+        x_sum_sq = (n - 1) * x_var + n * x_mean * x_mean
+        # Cross product consistent with constant y_val up to summation rounding.
+        xy_sum = y_sum * x_mean + 1e-7
+        arms, diag = compute_cuped_adjustment(
+            [
+                CupedSums("control", True, n, y_sum, y_sum_sq, x_sum, x_sum_sq, xy_sum),
+                CupedSums("treatment", False, n, y_sum, y_sum_sq, x_sum, x_sum_sq, xy_sum),
+            ]
+        )
+        assert diag["theta"] == 0.0
+        assert diag["r_squared"] == 0.0
+        assert diag["variance_reduction_pct"] == 0.0
+        assert math.isclose(arms["control"].mean, y_sum / n, rel_tol=1e-12)
+
+    @pytest.mark.parametrize("scale_x", [1e-9, 1e-6, 1e-3, 1.0, 1e3, 1e6, 1e9])
+    @pytest.mark.parametrize("scale_y", [1e-6, 1.0, 1e6])
+    def test_large_n_zero_variance_threshold_is_unit_invariant(
+        self, scale_x: float, scale_y: float
+    ) -> None:
+        """Issue #103: constant-covariate noise below the n-scaled bound gives theta=0 in any unit."""
+        n = 1_000_000
+        eps = sys.float_info.epsilon
+        # Inject 6e4 * eps relative rounding noise (typical sequential sum at n=1e6) in s_xx.
+        x_mean = 0.3 * scale_x
+        x_sum = n * x_mean
+        x_sum_sq = (x_sum * x_sum) / n * (1.0 + 6e4 * eps)
+        y_mean_c, y_mean_t = 10.0 * scale_y, 10.5 * scale_y
+        y_var = (2.0 * scale_y) ** 2
+        y_sum_c, y_sum_t = n * y_mean_c, n * y_mean_t
+        y_ss_c = (n - 1) * y_var + n * y_mean_c**2
+        y_ss_t = (n - 1) * y_var + n * y_mean_t**2
+        # Cross-product within Cauchy-Schwarz of the noise s_xx and real s_yy.
+        s_xx = max(x_sum_sq - (x_sum * x_sum) / n, 0.0)
+        xy_noise = 0.5 * math.sqrt(s_xx) * math.sqrt((n - 1) * y_var)
+        arms, diag = compute_cuped_adjustment(
+            [
+                CupedSums(
+                    "control",
+                    True,
+                    n,
+                    y_sum_c,
+                    y_ss_c,
+                    x_sum,
+                    x_sum_sq,
+                    (y_sum_c * x_sum) / n + xy_noise,
+                ),
+                CupedSums(
+                    "treatment",
+                    False,
+                    n,
+                    y_sum_t,
+                    y_ss_t,
+                    x_sum,
+                    x_sum_sq,
+                    (y_sum_t * x_sum) / n + xy_noise,
+                ),
+            ]
+        )
+        assert diag["theta"] == 0.0
+        assert diag["r_squared"] == 0.0
+        assert diag["variance_reduction_pct"] == 0.0
+        assert math.isclose(arms["control"].mean, y_mean_c, rel_tol=1e-12)
+        assert math.isclose(arms["treatment"].mean, y_mean_t, rel_tol=1e-12)
+
+    def test_real_small_covariate_variance_at_large_n_still_adjusts(self) -> None:
+        """A genuinely variable covariate with small spread at n=1e6 must still reduce variance."""
+        n = 1_000_000
+        x_mean, x_sd = 1.0, 1e-3  # s_xx / x_sum_sq ~ 1e-6 >> tol = 1e-9
+        y_mean_c, y_mean_t, y_sd, rho = 2.0, 2.01, 1.0, 0.8
+        entries = [
+            CupedSums(
+                name,
+                is_ctrl,
+                n,
+                n * y_m,
+                (n - 1) * y_sd**2 + n * y_m**2,
+                n * x_mean,
+                (n - 1) * x_sd**2 + n * x_mean**2,
+                (n - 1) * rho * y_sd * x_sd + n * y_m * x_mean,
+            )
+            for name, is_ctrl, y_m in (("control", True, y_mean_c), ("treatment", False, y_mean_t))
+        ]
+        _, diag = compute_cuped_adjustment(entries)
+        assert math.isclose(diag["theta"], rho * y_sd / x_sd, rel_tol=1e-6)
+        assert math.isclose(diag["r_squared"], rho**2, rel_tol=1e-6)
+        assert math.isclose(diag["variance_reduction_pct"], 100.0 * rho**2, rel_tol=1e-6)
+
+    @pytest.mark.parametrize(
+        ("n", "x_mean", "x_sd"),
+        [
+            (200, 1000.0, 0.01),  # s_xx / sum(x^2) ~ 1e-10 < 1e-9 consistency floor
+            (100_000, 1000.0, 0.01),
+            (5_000, 1.7e9, 3e4),  # Unix timestamp scale: s_xx / sum(x^2) ~ 3e-10 < 1e-9
+        ],
+    )
+    def test_real_small_spread_below_consistency_floor_still_adjusts(
+        self, n: int, x_mean: float, x_sd: float
+    ) -> None:
+        """Issue #103: zero-variance detection uses the floor-free float64 rounding bound, so
+        real covariates with s_xx / sum(x^2) < 1e-9 (e.g. timestamps or large-offset baselines)
+        still apply CUPED instead of dropping theta to 0."""
+        rng = np.random.default_rng(103)
+        x_c = rng.normal(x_mean, x_sd, size=n)
+        x_t = rng.normal(x_mean, x_sd, size=n)
+        slope = 10.0 / x_sd
+        y_c = slope * (x_c - x_mean) + 50.0 + rng.normal(0.0, 1.0, size=n)
+        y_t = slope * (x_t - x_mean) + 51.0 + rng.normal(0.0, 1.0, size=n)
+        entries = [
+            _sums("control", True, y_c, x_c),
+            _sums("treatment", False, y_t, x_t),
+        ]
+        _, diag = compute_cuped_adjustment(entries)
+        assert math.isclose(diag["theta"], slope, rel_tol=0.05)
+        assert diag["r_squared"] > 0.95
+        assert diag["variance_reduction_pct"] > 95.0
 
     def test_validate_cuped_aggregates_rejects_invalid_inputs(self) -> None:
         with pytest.raises(ValueError, match="at least 2 visitors"):
