@@ -353,7 +353,7 @@ bayes_prob_beats_control = 0.95
 max_expected_loss = 0.001
 ```
 
-For metrics on very different scales (a 0.03% funnel next to a $120 ARPU), set `max_relative_expected_loss = 0.01` instead of `max_expected_loss` so one policy fits both. Setting both in this table is an error; an input file's or CLI flag's threshold replaces config's, whichever kind it is.
+For metrics on very different scales (a 0.03% funnel next to a $120 ARPU), set `max_relative_expected_loss = 0.01` instead of `max_expected_loss` so one policy fits both. Setting both in this table is always an error, even when a CLI flag overrides it; an input file's `decision_policy` threshold or a CLI flag replaces config's, whichever kind it is.
 
 A table of column roles makes `--columns` the project default for CSV/XLSX input. It may also be a string in the `--columns` format (`columns = "variant=arm,outcome=revenue"`). JSON input ignores it, and `--columns` on the command line replaces it whole rather than merging roles. To read a file positionally despite a configured mapping, pass `--no-config`, the only way to bypass it:
 
