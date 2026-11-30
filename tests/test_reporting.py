@@ -324,5 +324,316 @@ class MultiVariantReportTests(unittest.TestCase):
         self.assertTrue(report.endswith("\n"))
 
 
+def _exec_section(report: str) -> str:
+    start = report.index("## Executive Summary\n")
+    end = report.index("\n## Summary\n")
+    return report[start:end]
+
+
+class ExecutiveSummaryTests(unittest.TestCase):
+    def test_executive_summary_appears_immediately_after_title_and_has_five_bullets(self):
+        for method in ("bayesian", "sequential", "fixed"):
+            with self.subTest(method=method):
+                report = _report(method=method)
+                lines = report.splitlines()
+                self.assertEqual(lines[0], "# A/B Analysis Report: report_exp")
+                self.assertEqual(lines[1], "")
+                self.assertEqual(lines[2], "## Executive Summary")
+                exec_block = _exec_section(report)
+                bullets = [line for line in exec_block.splitlines() if line.startswith("- **")]
+                self.assertEqual(len(bullets), 5)
+                self.assertTrue(bullets[0].startswith("- **Status**: "))
+                self.assertTrue(bullets[1].startswith("- **Lift**: "))
+                self.assertTrue(bullets[2].startswith("- **Evidence**: "))
+                self.assertTrue(bullets[3].startswith("- **Next step**: "))
+                self.assertTrue(bullets[4].startswith("- **Data quality**: "))
+                self.assertLess(
+                    report.index("## Executive Summary"),
+                    report.index("## Summary"),
+                )
+
+    def test_recommendation_uses_decision_label_and_no_recommendation_uses_status(self):
+        for method in ("bayesian", "sequential", "fixed"):
+            with self.subTest(method=method):
+                without_rec = _exec_section(_report(method=method))
+                self.assertIn("- **Status**:", without_rec)
+                self.assertNotIn("- **Decision**:", without_rec)
+                self.assertIn("--recommend", without_rec)
+
+                with_rec = _exec_section(_report(method=method, decision_policy={"enabled": True}))
+                self.assertIn("- **Decision**:", with_rec)
+                self.assertNotIn("- **Status**:", with_rec)
+
+    def test_sequential_interim_ship_and_rollback(self):
+        interim = _exec_section(
+            _report(
+                method="sequential",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 10000, 400), ("v1", 10000, 440)),
+            )
+        )
+        self.assertIn("- **Decision**: Keep running", interim)
+        self.assertIn("4.40% vs 4.00%", interim)
+        self.assertIn("+0.40 pp, +10.0% relative", interim)
+        self.assertIn("always-valid interval:", interim)
+        self.assertIn("e-value", interim)
+        self.assertIn("threshold", interim)
+        self.assertIn("ablift duration", interim)
+        self.assertIn("20,000 total visitors (10,000 / 10,000 across arms)", interim)
+
+        ship = _exec_section(
+            _report(
+                method="sequential",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 100000, 4000), ("v1", 100000, 4600)),
+            )
+        )
+        self.assertIn("- **Decision**: Ship `v1`.", ship)
+        self.assertIn("crossed the significance boundary for `v1`", ship)
+        self.assertIn("always-valid p < 0.0001", ship)
+        self.assertNotIn("= <", ship)
+
+        rollback = _exec_section(
+            _report(
+                method="sequential",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 100000, 4600), ("v1", 100000, 4000)),
+            )
+        )
+        self.assertIn("- **Decision**: Stop and roll back", rollback)
+        self.assertIn("-0.60 pp, -13.0% relative", rollback)
+        self.assertIn("crossed the significance boundary against `v1`", rollback)
+
+    def test_fixed_horizon_outcomes(self):
+        ship = _exec_section(
+            _report(
+                method="fixed",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 100000, 4000), ("v1", 100000, 4600)),
+            )
+        )
+        self.assertIn("- **Decision**: Ship `v1`.", ship)
+        self.assertIn("confidence interval:", ship)
+        self.assertIn("Statistically significant positive difference", ship)
+        self.assertIn("single planned look only", ship)
+
+        negative = _exec_section(
+            _report(
+                method="fixed",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 100000, 4600), ("v1", 100000, 4000)),
+            )
+        )
+        self.assertIn("- **Decision**: Do not ship — `v1` underperformed `control`.", negative)
+        self.assertIn("Statistically significant negative difference", negative)
+
+        inconclusive = _exec_section(
+            _report(
+                method="fixed",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 10000, 400), ("v1", 10000, 410)),
+            )
+        )
+        self.assertIn("- **Decision**: Do not ship (inconclusive)", inconclusive)
+        self.assertIn("Not statistically significant", inconclusive)
+
+    def test_bayesian_outcomes_and_expected_loss(self):
+        ship = _exec_section(
+            _report(
+                method="bayesian",
+                decision_policy={
+                    "enabled": True,
+                    "bayes_prob_beats_control": 0.95,
+                    "max_expected_loss": 0.01,
+                },
+                variants=_variants(("control", 10000, 400), ("v1", 10000, 460)),
+            )
+        )
+        self.assertIn("- **Decision**: Ship `v1`.", ship)
+        self.assertIn("95% range:", ship)
+        self.assertIn("chance of beating `control`", ship)
+        self.assertIn("expected loss if wrong:", ship)
+
+        lose = _exec_section(
+            _report(
+                method="bayesian",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 100000, 4600), ("v1", 100000, 4000)),
+            )
+        )
+        self.assertIn("- **Decision**: Do not ship — `v1` underperformed `control`.", lose)
+
+        keep = _exec_section(
+            _report(
+                method="bayesian",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 10000, 400), ("v1", 10000, 410)),
+            )
+        )
+        self.assertIn("- **Decision**: Keep running", keep)
+        self.assertIn("ablift duration", keep)
+
+    def test_zero_control_relative_lift_none_across_all_methods(self):
+        for method in ("bayesian", "sequential", "fixed"):
+            with self.subTest(method=method):
+                exec_block = _exec_section(
+                    _report(
+                        method=method,
+                        variants=_variants(("control", 500, 0), ("v1", 500, 10)),
+                    )
+                )
+                self.assertIn("relative lift undefined because control is 0", exec_block)
+                self.assertNotIn("n/a%", exec_block)
+
+    def test_multi_arm_summarizes_focal_and_other_arms(self):
+        bayes_exec = _exec_section(
+            _report(
+                method="bayesian",
+                variants=_variants(
+                    ("control", 10000, 400),
+                    ("a", 10000, 420),
+                    ("b", 10000, 470),
+                    ("c", 10000, 380),
+                ),
+            )
+        )
+        self.assertIn("Leading arm `b`", bayes_exec)
+        self.assertIn("Other arms vs `control`: `a`", bayes_exec)
+        self.assertIn("`c`", bayes_exec)
+        self.assertIn("chance of being the best arm overall", bayes_exec)
+        self.assertIn(
+            "40,000 total visitors (10,000 / 10,000 / 10,000 / 10,000 across arms)", bayes_exec
+        )
+
+        seq_win_exec = _exec_section(
+            _report(
+                method="sequential",
+                decision_policy={"enabled": True},
+                variants=_variants(
+                    ("control", 100000, 4000),
+                    ("a", 100000, 3400),
+                    ("b", 100000, 4600),
+                ),
+            )
+        )
+        self.assertIn("- **Decision**: Ship `b` with caution", seq_win_exec)
+        self.assertIn("Winner `b`", seq_win_exec)
+        self.assertIn("Other arms vs `control`: `a`", seq_win_exec)
+        self.assertIn("Note: `a` performed significantly worse than `control`.", seq_win_exec)
+        self.assertIn("`other_variant_significantly_worse`", seq_win_exec)
+
+    def test_srm_failure_with_and_without_recommendation(self):
+        no_rec = _exec_section(
+            _report(
+                method="sequential",
+                variants=_variants(("control", 10000, 400), ("v1", 5000, 220)),
+            )
+        )
+        self.assertIn("- **Status**: Data quality warning — sample ratio mismatch detected", no_rec)
+        self.assertIn("Audit traffic splitting", no_rec)
+        self.assertIn("SRM failed (p < 0.0001; traffic split does not match expected)", no_rec)
+        self.assertIn("`srm_detected`", no_rec)
+        self.assertNotIn("investigate_data_quality", no_rec)
+
+        with_rec = _exec_section(
+            _report(
+                method="fixed",
+                decision_policy={"enabled": True},
+                variants=_variants(("control", 10000, 400), ("v1", 5000, 220)),
+            )
+        )
+        self.assertIn("- **Decision**: Do not ship — investigate data quality first", with_rec)
+        self.assertIn("SRM failed (p < 0.0001;", with_rec)
+
+    def test_guardrail_pass_and_fail_in_executive_summary(self):
+        passing = _exec_section(
+            _report(
+                method="bayesian",
+                guardrails=[
+                    {
+                        "name": "latency",
+                        "control": 400.0,
+                        "treatment": 404.0,
+                        "direction": "decrease",
+                        "max_relative_change": 0.05,
+                    }
+                ],
+            )
+        )
+        self.assertIn("1 guardrail passed", passing)
+        self.assertIn("no risk flags", passing)
+
+        failing_with_rec = _exec_section(
+            _report(
+                method="sequential",
+                decision_policy={"enabled": True},
+                guardrails=[
+                    {
+                        "name": "latency",
+                        "control": 400.0,
+                        "treatment": 404.0,
+                        "direction": "decrease",
+                        "max_relative_change": 0.05,
+                    },
+                    {
+                        "name": "bounce",
+                        "control": 0.3,
+                        "treatment": 0.6,
+                        "direction": "decrease",
+                        "max_relative_change": 0.05,
+                    },
+                ],
+            )
+        )
+        self.assertIn("- **Decision**: Do not ship — guardrail check failed.", failing_with_rec)
+        self.assertIn("1 of 2 guardrails failed (`bounce`)", failing_with_rec)
+        self.assertIn("`guardrail_failure`", failing_with_rec)
+
+        failing_no_rec = _exec_section(
+            _report(
+                method="sequential",
+                guardrails=[
+                    {
+                        "name": "bounce",
+                        "control": 0.3,
+                        "treatment": 0.6,
+                        "direction": "decrease",
+                        "max_relative_change": 0.05,
+                    }
+                ],
+            )
+        )
+        self.assertIn("- **Status**: Caution — one or more guardrails failed", failing_no_rec)
+        self.assertIn("Investigate the failing guardrail metric(s)", failing_no_rec)
+
+    def test_arpu_executive_summary_formatting(self):
+        exec_block = _exec_section(
+            _report(
+                method="fixed",
+                primary_metric="arpu",
+                variants=_arpu_variants(),
+            )
+        )
+        self.assertIn("`v1` ARPU: 5.60 vs 5.00 for `control` (+0.60, +12.0% relative;", exec_block)
+        self.assertNotIn(" pp", exec_block)
+
+    def test_missing_ci_and_infinite_e_value_render_cleanly(self):
+        result = analyze(
+            parse_payload(
+                {
+                    "experiment_name": "edge_exp",
+                    "method": "sequential",
+                    "variants": _variants(("control", 1000, 40), ("v1", 1000, 45)),
+                }
+            )
+        )
+        result.comparisons[0].ci_low = None
+        result.comparisons[0].ci_high = None
+        result.comparisons[0].e_value = float("inf")
+        exec_block = _exec_section(build_markdown_report(result))
+        self.assertIn("uncertainty interval unavailable", exec_block)
+        self.assertIn("e-value inf", exec_block)
+
+
 if __name__ == "__main__":
     unittest.main()

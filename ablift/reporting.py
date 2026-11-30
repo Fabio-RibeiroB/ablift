@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from .models import AnalysisResult, ComparisonResult, GuardrailResult
 
 
@@ -13,6 +15,509 @@ def _fmt_float(value: float | None, digits: int = 6) -> str:
     if value is None:
         return "n/a"
     return f"{value:.{digits}f}"
+
+
+def _fmt_exec_rate(value: float, metric: str) -> str:
+    if metric == "conversion_rate":
+        pct = value * 100.0
+        if pct != 0 and abs(pct) < 0.01:
+            digits = 3 if abs(pct) >= 0.001 else 4
+            return f"{pct:.{digits}f}%"
+        return f"{pct:.2f}%"
+    mag = abs(value)
+    if mag >= 100:
+        return f"{value:,.2f}"
+    if mag >= 1 or mag == 0:
+        return f"{value:.2f}"
+    if mag >= 0.01:
+        return f"{value:.4f}"
+    return f"{value:.6f}"
+
+
+def _fmt_exec_delta(value: float, metric: str) -> str:
+    if metric == "conversion_rate":
+        pp = value * 100.0
+        sign = "+" if pp > 0 else ""
+        if pp != 0 and abs(pp) < 0.01:
+            digits = 3 if abs(pp) >= 0.001 else 4
+            return f"{sign}{pp:.{digits}f} pp"
+        return f"{sign}{pp:.2f} pp"
+    sign = "+" if value > 0 else ""
+    mag = abs(value)
+    if mag >= 100:
+        return f"{sign}{value:,.2f}"
+    if mag >= 0.05 or mag == 0:
+        return f"{sign}{value:.2f}"
+    if mag >= 0.0005:
+        return f"{sign}{value:.4f}"
+    return f"{sign}{value:.6f}"
+
+
+def _fmt_exec_rel(value: float) -> str:
+    pct = value * 100.0
+    sign = "+" if pct > 0 else ""
+    if pct != 0 and abs(pct) < 0.1:
+        return f"{sign}{pct:.2f}%"
+    return f"{sign}{pct:.1f}%"
+
+
+def _fmt_exec_p_expr(label: str, value: float | None) -> str:
+    if value is None:
+        return f"{label} = n/a"
+    if value < 0.0001:
+        return f"{label} < 0.0001"
+    return f"{label} = {value:.4f}"
+
+
+def _fmt_exec_e(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    if math.isinf(value):
+        return "inf"
+    if value >= 10_000:
+        return f"{value:.2e}"
+    if value >= 100:
+        return f"{value:.1f}"
+    return f"{value:.2f}"
+
+
+def _fmt_exec_loss(value: float | None, metric: str) -> str:
+    if value is None:
+        return "n/a"
+    if metric == "conversion_rate":
+        pp = value * 100.0
+        if pp == 0:
+            return "0.00 pp"
+        if abs(pp) >= 0.1:
+            return f"{pp:.2f} pp"
+        if abs(pp) >= 0.001:
+            return f"{pp:.4f} pp"
+        return "< 0.001 pp"
+    if value == 0:
+        return "0.00"
+    if abs(value) >= 0.01:
+        return f"{value:.4f}"
+    if abs(value) >= 0.0001:
+        return f"{value:.6f}"
+    return "< 0.0001"
+
+
+def _metric_plain_name(metric: str) -> str:
+    return {
+        "conversion_rate": "conversion rate",
+        "arpu": "ARPU",
+        "ratio": "ratio",
+    }.get(metric, metric)
+
+
+def _select_focal_comparison(result: AnalysisResult) -> tuple[ComparisonResult | None, bool]:
+    if not result.comparisons:
+        return None, False
+    if result.recommendation is not None and result.recommendation.action.startswith("ship_"):
+        winner_name = result.recommendation.action.removeprefix("ship_")
+        for comp in result.comparisons:
+            if comp.treatment == winner_name:
+                return comp, True
+    if len(result.comparisons) == 1:
+        return result.comparisons[0], False
+
+    blocked = {g.variant for g in result.guardrails if g.variant is not None and not g.passed}
+    pool = [c for c in result.comparisons if c.treatment not in blocked] or result.comparisons
+
+    if result.method == "bayesian":
+        focal = max(
+            pool,
+            key=lambda c: (
+                c.probability_best if c.probability_best is not None else -1.0,
+                c.probability_beats_control if c.probability_beats_control is not None else -1.0,
+                c.absolute_lift,
+            ),
+        )
+        return focal, False
+
+    sig_pos = [c for c in pool if c.significant and c.absolute_lift > 0]
+    if sig_pos:
+        return max(sig_pos, key=lambda c: c.absolute_lift), False
+
+    focal = max(
+        pool,
+        key=lambda c: (c.absolute_lift, -(c.p_value if c.p_value is not None else 1.0)),
+    )
+    return focal, False
+
+
+def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
+    rec = result.recommendation
+    if rec is not None:
+        action = rec.action
+        if action == "investigate_data_quality":
+            return (
+                "- **Decision**: Do not ship — investigate data quality first "
+                "(sample ratio mismatch detected)."
+            )
+        if action.startswith("ship_"):
+            winner = action.removeprefix("ship_")
+            if result.risk_flags:
+                return (
+                    f"- **Decision**: Ship `{winner}` with caution "
+                    "(see risk flags in Data quality)."
+                )
+            return f"- **Decision**: Ship `{winner}`."
+        if action == "stop_and_rollback":
+            subject = (
+                f"`{result.comparisons[0].treatment}`"
+                if len(result.comparisons) == 1
+                else "All treatments"
+            )
+            return (
+                f"- **Decision**: Stop and roll back — {subject} performed significantly "
+                f"worse than `{result.control_variant}`."
+            )
+        if action == "continue_collecting_data":
+            return "- **Decision**: Keep running — not enough evidence yet to call a winner."
+        if action == "do_not_ship":
+            blocked = {
+                g.variant for g in result.guardrails if g.variant is not None and not g.passed
+            }
+            global_guardrail_failed = any(
+                g.variant is None and not g.passed for g in result.guardrails
+            )
+            eligible = [c for c in result.comparisons if c.treatment not in blocked]
+            if (
+                global_guardrail_failed
+                or (result.comparisons and not eligible)
+                or (
+                    not result.guardrails_passed
+                    and not any(g.variant is not None for g in result.guardrails)
+                )
+            ):
+                return "- **Decision**: Do not ship — guardrail check failed."
+            if (
+                eligible
+                and all(c.absolute_lift < 0 for c in eligible)
+                and (
+                    (result.method == "fixed" and all(c.significant for c in eligible))
+                    or (
+                        result.method == "bayesian"
+                        and "unlikely to beat control" in rec.rationale.lower()
+                    )
+                )
+            ):
+                subject = f"`{eligible[0].treatment}`" if len(eligible) == 1 else "Treatments"
+                return (
+                    f"- **Decision**: Do not ship — {subject} underperformed "
+                    f"`{result.control_variant}`."
+                )
+            if result.method == "fixed":
+                return (
+                    "- **Decision**: Do not ship (inconclusive) — no treatment reached "
+                    "statistical significance."
+                )
+            return f"- **Decision**: Do not ship — keep `{result.control_variant}`."
+        return f"- **Decision**: {action.replace('_', ' ').capitalize()}."
+
+    if not result.srm.passed:
+        return (
+            "- **Status**: Data quality warning — sample ratio mismatch detected; "
+            "treat results with caution (no decision policy enabled)."
+        )
+    if not result.guardrails_passed:
+        return "- **Status**: Caution — one or more guardrails failed (no decision policy enabled)."
+    if focal is None:
+        return "- **Status**: Analysis complete (no decision policy enabled)."
+
+    if result.method in ("sequential", "fixed"):
+        sig_pos = [c for c in result.comparisons if c.significant and c.absolute_lift > 0]
+        sig_neg = [c for c in result.comparisons if c.significant and c.absolute_lift < 0]
+        if sig_pos:
+            names = ", ".join(f"`{c.treatment}`" for c in sig_pos)
+            return (
+                f"- **Status**: Statistically significant positive lift for {names} "
+                "(no decision policy enabled)."
+            )
+        if sig_neg and len(sig_neg) == len(result.comparisons):
+            target = f"`{sig_neg[0].treatment}`" if len(sig_neg) == 1 else "all treatments"
+            return (
+                f"- **Status**: Statistically significant negative lift for {target} "
+                "(no decision policy enabled)."
+            )
+        if sig_neg:
+            names = ", ".join(f"`{c.treatment}`" for c in sig_neg)
+            return (
+                f"- **Status**: Mixed results — statistically significant negative lift for "
+                f"{names}; other arms inconclusive (no decision policy enabled)."
+            )
+        if result.method == "sequential":
+            return (
+                "- **Status**: Inconclusive so far — significance boundary not yet reached "
+                "(no decision policy enabled)."
+            )
+        return (
+            "- **Status**: Inconclusive — no treatment reached statistical significance "
+            "(no decision policy enabled)."
+        )
+
+    prob = focal.probability_beats_control
+    if prob is None:
+        return "- **Status**: Analysis complete (no decision policy enabled)."
+    if prob >= 0.95:
+        return (
+            f"- **Status**: `{focal.treatment}` leads `{result.control_variant}` "
+            f"({prob:.1%} chance of beating control; no decision policy enabled)."
+        )
+    all_trailing = all(
+        c.probability_beats_control is not None and c.probability_beats_control <= 0.05
+        for c in result.comparisons
+    )
+    if all_trailing:
+        if len(result.comparisons) == 1:
+            return (
+                f"- **Status**: `{focal.treatment}` trails `{result.control_variant}` "
+                f"({prob:.1%} chance of beating control; no decision policy enabled)."
+            )
+        return (
+            f"- **Status**: All treatments trail `{result.control_variant}` "
+            f"(highest chance of beating control is {prob:.1%}; no decision policy enabled)."
+        )
+    return (
+        f"- **Status**: Inconclusive — `{focal.treatment}` has {prob:.1%} chance of beating "
+        f"`{result.control_variant}` (no decision policy enabled)."
+    )
+
+
+def _exec_lift_bullet(
+    result: AnalysisResult, focal: ComparisonResult | None, is_winner: bool
+) -> str:
+    if focal is None:
+        return "- **Lift**: No variant comparisons available."
+
+    metric = focal.metric
+    metric_name = _metric_plain_name(metric)
+    trt_disp = _fmt_exec_rate(focal.treatment_rate, metric)
+    ctrl_disp = _fmt_exec_rate(focal.control_rate, metric)
+    abs_disp = _fmt_exec_delta(focal.absolute_lift, metric)
+
+    if focal.relative_lift is None:
+        lift_part = f"{abs_disp}; relative lift undefined because control is 0"
+    else:
+        lift_part = f"{abs_disp}, {_fmt_exec_rel(focal.relative_lift)} relative"
+
+    if focal.ci_low is not None and focal.ci_high is not None:
+        lo = _fmt_exec_delta(focal.ci_low, metric)
+        hi = _fmt_exec_delta(focal.ci_high, metric)
+        if result.method == "bayesian":
+            if focal.relative_ci_low is not None and focal.relative_ci_high is not None:
+                rel_lo = _fmt_exec_rel(focal.relative_ci_low)
+                rel_hi = _fmt_exec_rel(focal.relative_ci_high)
+                ci_part = f"95% range: {lo} to {hi}, {rel_lo} to {rel_hi} relative"
+            else:
+                ci_part = f"95% range: {lo} to {hi}"
+        elif result.method == "fixed":
+            ci_part = f"confidence interval: {lo} to {hi}"
+        else:
+            ci_part = f"always-valid interval: {lo} to {hi}"
+    else:
+        ci_part = "uncertainty interval unavailable"
+
+    if len(result.comparisons) > 1:
+        prefix = f"Winner `{focal.treatment}`" if is_winner else f"Leading arm `{focal.treatment}`"
+    else:
+        prefix = f"`{focal.treatment}`"
+
+    summary = (
+        f"{prefix} {metric_name}: {trt_disp} vs {ctrl_disp} for `{focal.control}` "
+        f"({lift_part}; {ci_part})."
+    )
+
+    others = [c for c in result.comparisons if c.treatment != focal.treatment]
+    if others:
+        other_parts: list[str] = []
+        for comp in others:
+            other_abs = _fmt_exec_delta(comp.absolute_lift, comp.metric)
+            if comp.relative_lift is None:
+                other_parts.append(f"`{comp.treatment}` ({other_abs}, relative lift undefined)")
+            else:
+                other_parts.append(
+                    f"`{comp.treatment}` ({other_abs}, {_fmt_exec_rel(comp.relative_lift)} relative)"
+                )
+        summary += f" Other arms vs `{focal.control}`: {', '.join(other_parts)}."
+
+    return f"- **Lift**: {summary}"
+
+
+def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
+    if focal is None:
+        return "- **Evidence**: No statistical comparisons available."
+
+    if result.method == "bayesian":
+        prob = focal.probability_beats_control
+        if prob is None:
+            return "- **Evidence**: Posterior probability summary unavailable."
+        loss_str = _fmt_exec_loss(focal.expected_loss, focal.metric)
+        if len(result.comparisons) > 1 and focal.probability_best is not None:
+            return (
+                f"- **Evidence**: `{focal.treatment}` has {prob:.1%} chance of beating "
+                f"`{focal.control}` and {focal.probability_best:.1%} chance of being the best "
+                f"arm overall (expected loss if wrong: {loss_str})."
+            )
+        return (
+            f"- **Evidence**: `{focal.treatment}` has {prob:.1%} chance of beating "
+            f"`{focal.control}` (expected loss if wrong: {loss_str})."
+        )
+
+    other_losers = [
+        c.treatment
+        for c in result.comparisons
+        if c.treatment != focal.treatment and c.significant and c.absolute_lift < 0
+    ]
+    loser_note = ""
+    if other_losers:
+        names = ", ".join(f"`{name}`" for name in other_losers)
+        loser_note = f" Note: {names} performed significantly worse than `{focal.control}`."
+
+    mc = result.analysis_settings.multiple_comparisons
+    n_comp = mc.get("n_comparisons", len(result.comparisons))
+    correction = mc.get("correction", "none")
+    adjusted = n_comp > 1 and correction != "none"
+
+    if result.method == "sequential":
+        p_label = "adjusted always-valid p" if adjusted else "always-valid p"
+        p_expr = _fmt_exec_p_expr(p_label, focal.p_value)
+        if focal.e_value is not None and focal.e_threshold is not None:
+            stats_detail = (
+                f"e-value {_fmt_exec_e(focal.e_value)} vs threshold "
+                f"{_fmt_exec_e(focal.e_threshold)}; {p_expr}"
+            )
+        else:
+            stats_detail = p_expr
+        if focal.significant:
+            if focal.absolute_lift > 0:
+                return (
+                    f"- **Evidence**: Sequential test crossed the significance boundary for "
+                    f"`{focal.treatment}` ({stats_detail}), indicating a statistically "
+                    f"significant positive lift.{loser_note}"
+                )
+            return (
+                f"- **Evidence**: Sequential test crossed the significance boundary against "
+                f"`{focal.treatment}` ({stats_detail}), indicating a statistically significant "
+                f"drop vs `{focal.control}`.{loser_note}"
+            )
+        return (
+            f"- **Evidence**: Sequential test has not reached the significance boundary yet "
+            f"({stats_detail}); peeking remains statistically valid as more data arrives."
+            f"{loser_note}"
+        )
+
+    p_label = "adjusted p" if adjusted else "p"
+    p_expr = _fmt_exec_p_expr(p_label, focal.p_value)
+    alpha_str = f"{result.analysis_settings.alpha:g}"
+    if focal.significant:
+        direction = "positive" if focal.absolute_lift > 0 else "negative"
+        return (
+            f"- **Evidence**: Statistically significant {direction} difference for "
+            f"`{focal.treatment}` ({p_expr} vs alpha = {alpha_str}); valid for a "
+            f"single planned look only.{loser_note}"
+        )
+    return (
+        f"- **Evidence**: Not statistically significant ({p_expr} vs alpha = "
+        f"{alpha_str}); difference is consistent with random chance at this planned look."
+        f"{loser_note}"
+    )
+
+
+def _exec_next_step_bullet(result: AnalysisResult) -> str:
+    rec = result.recommendation
+    if rec is not None:
+        if rec.action == "continue_collecting_data":
+            return (
+                f"- **Next step**: {rec.next_best_action} "
+                "Use `ablift duration` to estimate remaining sample size."
+            )
+        return f"- **Next step**: {rec.next_best_action}"
+
+    if not result.srm.passed:
+        return (
+            "- **Next step**: Audit traffic splitting, randomization, and event tracking "
+            "before acting on these numbers."
+        )
+    if not result.guardrails_passed:
+        return (
+            "- **Next step**: Investigate the failing guardrail metric(s) before making a "
+            "rollout decision."
+        )
+    if result.method == "sequential":
+        if any(c.significant for c in result.comparisons):
+            return (
+                "- **Next step**: Review the detailed metrics below "
+                "(or re-run with `--recommend` to apply a decision policy)."
+            )
+        return (
+            "- **Next step**: Keep collecting data and re-run as needed (use `ablift duration` "
+            "to estimate sample size; add `--recommend` to enable policy recommendations)."
+        )
+    if result.method == "fixed":
+        return (
+            "- **Next step**: Review the detailed metrics below for this planned look "
+            "(do not peek repeatedly with fixed-horizon testing; add `--recommend` to enable "
+            "policy recommendations)."
+        )
+    return (
+        "- **Next step**: Review the lift, probability of beating control, and expected loss "
+        "below against your team's thresholds (or re-run with `--recommend` to apply a "
+        "decision policy)."
+    )
+
+
+def _exec_data_quality_bullet(result: AnalysisResult) -> str:
+    parts: list[str] = []
+    srm_p = _fmt_exec_p_expr("p", result.srm.p_value)
+    if result.srm.passed:
+        parts.append(f"SRM passed ({srm_p})")
+    else:
+        parts.append(f"SRM failed ({srm_p}; traffic split does not match expected)")
+
+    if result.srm.observed:
+        total = sum(result.srm.observed)
+        arms = " / ".join(f"{n:,}" for n in result.srm.observed)
+        parts.append(f"{total:,} total visitors ({arms} across arms)")
+
+    total_guardrails = len(result.guardrails)
+    if total_guardrails == 0:
+        parts.append("no guardrails configured")
+    elif result.guardrails_passed:
+        noun = "guardrail" if total_guardrails == 1 else "guardrails"
+        parts.append(f"{total_guardrails} {noun} passed")
+    else:
+        failed = [
+            f"`{g.name}` (`{g.variant}`)" if g.variant is not None else f"`{g.name}`"
+            for g in result.guardrails
+            if not g.passed
+        ]
+        noun = "guardrail" if total_guardrails == 1 else "guardrails"
+        if failed:
+            parts.append(f"{len(failed)} of {total_guardrails} {noun} failed ({', '.join(failed)})")
+        else:
+            parts.append("guardrail check failed")
+
+    if result.risk_flags:
+        flags = ", ".join(f"`{flag}`" for flag in result.risk_flags)
+        parts.append(f"risk flags: {flags}")
+    else:
+        parts.append("no risk flags")
+
+    return f"- **Data quality**: {'; '.join(parts)}."
+
+
+def _executive_summary_lines(result: AnalysisResult) -> list[str]:
+    focal, is_winner = _select_focal_comparison(result)
+    return [
+        "## Executive Summary",
+        _exec_status_bullet(result, focal),
+        _exec_lift_bullet(result, focal, is_winner),
+        _exec_evidence_bullet(result, focal),
+        _exec_next_step_bullet(result),
+        _exec_data_quality_bullet(result),
+    ]
 
 
 def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
@@ -160,6 +665,8 @@ def build_markdown_report(result: AnalysisResult) -> str:
     risk_flags_display = ", ".join(result.risk_flags) if result.risk_flags else "none"
     lines = [
         f"# A/B Analysis Report: {result.experiment_name}",
+        "",
+        *_executive_summary_lines(result),
         "",
         "## Summary",
         f"- Method: `{result.method}`",
