@@ -2,6 +2,8 @@
 
 Machine-readable contracts, a step-by-step playbook, exit codes, and the full meaning of every output field.
 
+For a thin, discoverable agent skill covering method selection, SRM-first workflow, `--columns`, and sharp edges, see [`skills/ablift/SKILL.md`](../skills/ablift/SKILL.md).
+
 ## Schema introspection
 
 Agents and CI pipelines can discover all supported input fields, enums, constraints, and output contracts directly as JSON Schema (Draft 2020-12) without scraping documentation:
