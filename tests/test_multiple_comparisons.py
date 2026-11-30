@@ -6,6 +6,7 @@ of Wang & Ramdas (2022), and the error-rate guarantees by seeded simulation.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import math
@@ -527,6 +528,15 @@ def test_significance_follows_the_adjusted_p_value(payload: dict[str, Any]) -> N
 
 
 # --- error-rate guarantees by simulation ----------------------------------------------------
+#
+# Each guarantee is checked with a negative control: the same seeded design run with
+# ``none`` must break the bound, or the test could not tell a correction from no correction.
+
+
+def _error_rates(rejected: list[bool], null: list[bool]) -> tuple[bool, float]:
+    """(any false rejection, false discovery proportion) of one rejection set."""
+    false = sum(r and n for r, n in zip(rejected, null, strict=True))
+    return false > 0, false / max(sum(rejected), 1)
 
 
 def _simulate(
@@ -539,7 +549,7 @@ def _simulate(
     visitors: int = 20_000,
     base: float = 0.1,
 ) -> tuple[float, float]:
-    """Monte Carlo (FWER, FDR) of ``correction`` over ``reps`` seeded experiments."""
+    """Monte Carlo (FWER, FDR) of ``correction`` over ``reps`` seeded single-look experiments."""
     rng = np.random.default_rng(seed)
     null = [lift == 0.0 for lift in true_lifts]
     any_false, fdp = 0, 0.0
@@ -547,11 +557,67 @@ def _simulate(
         rates = [base, *(base * (1.0 + lift) for lift in true_lifts)]
         conversions = [int(x) for x in rng.binomial(visitors, rates)]
         payload = conversion_payload(method, conversions, correction, visitors=visitors)
-        rejected = [bool(c.significant) for c in run(payload).comparisons]
-        false = sum(r and n for r, n in zip(rejected, null, strict=True))
-        any_false += false > 0
-        fdp += false / max(sum(rejected), 1)
+        false, proportion = _error_rates(
+            [bool(c.significant) for c in run(payload).comparisons], null
+        )
+        any_false += false
+        fdp += proportion
     return any_false / reps, fdp / reps
+
+
+SEQUENTIAL_CORRECTIONS = ("none", "bonferroni", "holm", "bh", "ebh")
+
+
+@functools.cache
+def _simulate_optional_stopping(
+    true_lifts: tuple[float, ...],
+    *,
+    alpha: float,
+    reps: int,
+    seed: int,
+    looks: int = 20,
+    visitors_per_look: int = 2_000,
+    base: float = 0.1,
+) -> dict[str, tuple[float, float]]:
+    """Monte Carlo (FWER, FDR) per correction when peeking and stopping at the first rejection.
+
+    Each replicate adds ``visitors_per_look`` users per arm per look and re-runs the analysis
+    on the cumulative counts. Each correction stops at its own first look with a rejection (or
+    after ``looks``) and is scored on the rejections at that look. The engine's e-values are
+    computed once per look and each correction's verdict is the engine's rule
+    ``e_value >= e_value_threshold(...)``, which ``test_significance_follows_the_adjusted_p_value``
+    pins to ``analyze``; that keeps one engine run per look rather than one per correction.
+    """
+    rng = np.random.default_rng(seed)
+    null = [lift == 0.0 for lift in true_lifts]
+    rates = [base, *(base * (1.0 + lift) for lift in true_lifts)]
+    any_false = dict.fromkeys(SEQUENTIAL_CORRECTIONS, 0)
+    fdp = dict.fromkeys(SEQUENTIAL_CORRECTIONS, 0.0)
+    for _ in range(reps):
+        cumulative = np.cumsum(rng.binomial(visitors_per_look, rates, size=(looks, len(rates))), 0)
+        final: dict[str, list[bool]] = {}
+        for look in range(looks):
+            payload = conversion_payload(
+                "sequential",
+                [int(x) for x in cumulative[look]],
+                "none",
+                visitors=visitors_per_look * (look + 1),
+            )
+            e_values = e_values_of(run(payload | {"alpha": alpha}).comparisons)
+            for correction in SEQUENTIAL_CORRECTIONS:
+                if correction in final:
+                    continue
+                threshold = e_value_threshold(e_values, alpha, correction)
+                rejected = [e >= threshold for e in e_values]
+                if any(rejected) or look == looks - 1:
+                    final[correction] = rejected
+            if len(final) == len(SEQUENTIAL_CORRECTIONS):
+                break
+        for correction, rejected in final.items():
+            false, proportion = _error_rates(rejected, null)
+            any_false[correction] += false
+            fdp[correction] += proportion
+    return {c: (any_false[c] / reps, fdp[c] / reps) for c in SEQUENTIAL_CORRECTIONS}
 
 
 def _upper(rate: float, reps: int) -> float:
@@ -560,28 +626,34 @@ def _upper(rate: float, reps: int) -> float:
 
 
 GLOBAL_NULL = [0.0] * 9  # 10 arms: a control and nine identical treatments
-MIXED = [0.0] * 6 + [0.08, 0.1, -0.08, 0.12]  # 11 arms: six null, four real effects
+# 19 arms: fourteen null, four real effects. With fewer nulls, uncorrected tests already keep
+# the FDR near alpha, and the FDR checks below could not fail.
+MIXED = [0.0] * 14 + [0.08, 0.1, -0.08, 0.12]
 
 
-@pytest.mark.parametrize("correction", ["bonferroni", "holm", "bh"])
+@pytest.mark.parametrize("correction", ["bonferroni", "holm", "bh", "none"])
 def test_fixed_error_rates_under_the_global_null(correction: str) -> None:
     reps = 800
     fwer, fdr = _simulate("fixed", correction, GLOBAL_NULL, reps=reps, seed=1)
     # Under the global null every rejection is false, so FDR == FWER.
     assert fdr == fwer
-    assert fwer <= _upper(ALPHA, reps)
+    if correction == "none":  # about 1 - 0.95**9 = 0.37 minus the shared-control correlation
+        assert fwer > 0.2 > _upper(ALPHA, reps)
+    else:
+        assert fwer <= _upper(ALPHA, reps)
 
 
-def test_uncorrected_tests_inflate_the_global_null_fwer() -> None:
-    fwer, _ = _simulate("fixed", "none", GLOBAL_NULL, reps=400, seed=1)
-    assert fwer > 0.2  # about 1 - 0.95**9 = 0.37 minus the shared-control correlation
-
-
-@pytest.mark.parametrize(("correction", "rate"), [("holm", "fwer"), ("bh", "fdr")])
+@pytest.mark.parametrize(
+    ("correction", "rate"), [("holm", "fwer"), ("bh", "fdr"), ("none", "fwer"), ("none", "fdr")]
+)
 def test_fixed_error_rates_with_real_effects(correction: str, rate: str) -> None:
     reps = 600
     fwer, fdr = _simulate("fixed", correction, MIXED, reps=reps, seed=2)
-    assert {"fwer": fwer, "fdr": fdr}[rate] <= _upper(ALPHA, reps)
+    observed = {"fwer": fwer, "fdr": fdr}[rate]
+    if correction == "none":
+        assert observed > _upper(ALPHA, reps)  # about 0.34 and 0.13
+    else:
+        assert observed <= _upper(ALPHA, reps)
 
 
 def test_bh_finds_more_real_effects_than_holm() -> None:
@@ -598,11 +670,47 @@ def test_bh_finds_more_real_effects_than_holm() -> None:
     assert discoveries("bonferroni") <= discoveries("holm") < discoveries("bh")
 
 
-@pytest.mark.parametrize("correction", ["holm", "bh", "ebh"])
-def test_sequential_error_rates_with_real_effects(correction: str) -> None:
-    reps = 300
-    fwer, fdr = _simulate("sequential", correction, MIXED, reps=reps, seed=4)
-    assert (fwer if correction == "holm" else fdr) <= _upper(ALPHA, reps)
+# Peeking at 20 looks and stopping at the first rejection. A single look at the mSPRT is so
+# conservative that even uncorrected tests stay under the bound; optional stopping is where the
+# corrections earn their keep, and what the sequential guarantee is about.
+SEQ_REPS = 400
+SEQ_GLOBAL_NULL = (0.0,) * 14
+# Small real effects, so the nulls get many looks to cross first. At alpha 0.1, where the
+# uncorrected FDR clears the bound by a wide margin in a run this size.
+SEQ_MIXED = (0.0,) * 19 + (0.05, -0.05, 0.06)
+SEQ_MIXED_ALPHA = 0.1
+
+
+@pytest.mark.parametrize("correction", SEQUENTIAL_CORRECTIONS)
+def test_sequential_optional_stopping_under_the_global_null(correction: str) -> None:
+    rates = _simulate_optional_stopping(SEQ_GLOBAL_NULL, alpha=ALPHA, reps=SEQ_REPS, seed=5)
+    fwer, fdr = rates[correction]
+    assert fdr == fwer
+    if correction == "none":
+        assert fwer > _upper(ALPHA, SEQ_REPS)  # about 0.14
+    else:
+        assert fwer <= _upper(ALPHA, SEQ_REPS)
+
+
+@pytest.mark.parametrize(
+    ("correction", "rate"),
+    [
+        ("bonferroni", "fwer"),
+        ("holm", "fwer"),
+        ("bh", "fdr"),
+        ("ebh", "fdr"),
+        ("none", "fwer"),
+        ("none", "fdr"),
+    ],
+)
+def test_sequential_optional_stopping_with_real_effects(correction: str, rate: str) -> None:
+    rates = _simulate_optional_stopping(SEQ_MIXED, alpha=SEQ_MIXED_ALPHA, reps=SEQ_REPS, seed=6)
+    fwer, fdr = rates[correction]
+    observed = {"fwer": fwer, "fdr": fdr}[rate]
+    if correction == "none":
+        assert observed > _upper(SEQ_MIXED_ALPHA, SEQ_REPS)  # about 0.2 and 0.18
+    else:
+        assert observed <= _upper(SEQ_MIXED_ALPHA, SEQ_REPS)
 
 
 # --- CLI ------------------------------------------------------------------------------------
