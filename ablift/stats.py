@@ -39,6 +39,57 @@ def check_count_magnitude(value: int, what: str) -> None:
         )
 
 
+_EPS = sys.float_info.epsilon
+# Slack for the consistency checks below, on top of the n-ulp summation bound: the squares and
+# products of single values, and the centring and comparison done here.
+_CONSISTENCY_ULPS = 16
+
+
+class _CentredSums(NamedTuple):
+    s_yy: float
+    s_xx: float
+    s_xy: float
+    # The first sum that is inconsistent with the others: "y", "x", "xy" (Cauchy-Schwarz) or None.
+    inconsistent: str | None
+
+
+def _centred_sums(
+    n: int, y_sum: float, y_sum_sq: float, x_sum: float, x_sum_sq: float, xy_sum: float
+) -> _CentredSums:
+    """Centred sums of squares and cross products, checked for consistency up to rounding.
+
+    Summed one value at a time in any order (a SQL ``SUM``, ``connectors._sequential_sum``), a
+    sum of ``n`` values is off by at most about ``n / 2`` ulps of the sum of their magnitudes
+    (Higham, *Accuracy and Stability of Numerical Algorithms*, 4.2), and pairwise summation does
+    better. Through ``sum_sq - sum ** 2 / n`` that is under ``1.5 * n`` ulps of the raw sum of
+    squares, and ``sqrt(yy * xx)`` bounds the raw cross product. Each tolerance is a multiple of
+    those raw sums alone, with no absolute part, so the checks give the same answer in any unit,
+    and exact zeros (all sums 0) pass. Past ``n = 2**51`` the bound reaches the raw sums
+    themselves, where no check is possible.
+    """
+    ulps = min((2.0 * n + _CONSISTENCY_ULPS) * _EPS, 1.0)
+    y_scale = max(abs(y_sum_sq), (y_sum * y_sum) / n)
+    x_scale = max(abs(x_sum_sq), (x_sum * x_sum) / n)
+    tol_y = ulps * y_scale
+    tol_x = ulps * x_scale
+    tol_xy = ulps * math.sqrt(y_scale) * math.sqrt(x_scale)
+
+    s_yy_raw = y_sum_sq - (y_sum * y_sum) / n
+    s_xx_raw = x_sum_sq - (x_sum * x_sum) / n
+    s_xy = xy_sum - (y_sum * x_sum) / n
+    s_yy = max(s_yy_raw, 0.0)
+    s_xx = max(s_xx_raw, 0.0)
+    if s_yy_raw < -tol_y:
+        return _CentredSums(s_yy, s_xx, s_xy, "y")
+    if s_xx_raw < -tol_x:
+        return _CentredSums(s_yy, s_xx, s_xy, "x")
+    # The true centred sums are within the tolerances of these, and obey |s_xy| <= sqrt(s_yy *
+    # s_xx). Square roots taken one at a time, so tiny or huge sums neither underflow nor overflow.
+    if abs(s_xy) > math.sqrt(s_yy + tol_y) * math.sqrt(s_xx + tol_x) + tol_xy:
+        return _CentredSums(s_yy, s_xx, s_xy, "xy")
+    return _CentredSums(s_yy, s_xx, s_xy, None)
+
+
 def validate_ratio_aggregates(
     n: int,
     num_sum: float,
@@ -77,28 +128,20 @@ def validate_ratio_aggregates(
     if den_sum <= 0:
         raise ValueError(f"{label}: denominator_sum must be positive for ratio metrics.")
 
-    s_yy_raw = num_sum_sq - (num_sum * num_sum) / n
-    s_xx_raw = den_sum_sq - (den_sum * den_sum) / n
-    s_xy = num_den_sum - (num_sum * den_sum) / n
-
-    tol_y = 1e-9 * max(1.0, abs(num_sum_sq), (num_sum * num_sum) / n)
-    tol_x = 1e-9 * max(1.0, abs(den_sum_sq), (den_sum * den_sum) / n)
-    if s_yy_raw < -tol_y:
+    s_yy, s_xx, s_xy, inconsistent = _centred_sums(
+        n, num_sum, num_sum_sq, den_sum, den_sum_sq, num_den_sum
+    )
+    if inconsistent == "y":
         raise ValueError(
             f"{label}: numerator_sum_squares ({num_sum_sq}) is inconsistent with "
             f"numerator_sum ({num_sum}) and visitors ({n})."
         )
-    if s_xx_raw < -tol_x:
+    if inconsistent == "x":
         raise ValueError(
             f"{label}: denominator_sum_squares ({den_sum_sq}) is inconsistent with "
             f"denominator_sum ({den_sum}) and visitors ({n})."
         )
-
-    s_yy = max(s_yy_raw, 0.0)
-    s_xx = max(s_xx_raw, 0.0)
-
-    cs_tol = 1e-7 * max(1.0, s_xx * s_yy, abs(num_den_sum) ** 2 / n)
-    if s_xy * s_xy > s_xx * s_yy + cs_tol:
+    if inconsistent == "xy":
         raise ValueError(
             f"{label}: numerator_denominator_sum ({num_den_sum}) violates Cauchy-Schwarz "
             "bounds for the given numerator and denominator sums."
@@ -415,27 +458,18 @@ def validate_cuped_aggregates(
     for field_name, value in fields:
         check_aggregate_magnitude(value, f"{label}: {field_name}")
 
-    s_yy_raw = y_sum_sq - (y_sum * y_sum) / n
-    s_xx_raw = x_sum_sq - (x_sum * x_sum) / n
-    s_xy = xy_sum - (y_sum * x_sum) / n
-
-    tol_y = 1e-9 * max(1.0, abs(y_sum_sq), (y_sum * y_sum) / n)
-    tol_x = 1e-9 * max(1.0, abs(x_sum_sq), (x_sum * x_sum) / n)
-    if s_yy_raw < -tol_y:
+    s_yy, s_xx, s_xy, inconsistent = _centred_sums(n, y_sum, y_sum_sq, x_sum, x_sum_sq, xy_sum)
+    if inconsistent == "y":
         raise ValueError(
             f"{label}: outcome sum of squares ({y_sum_sq}) is inconsistent with "
             f"outcome sum ({y_sum}) and visitors ({n})."
         )
-    if s_xx_raw < -tol_x:
+    if inconsistent == "x":
         raise ValueError(
             f"{label}: covariate_sum_squares ({x_sum_sq}) is inconsistent with "
             f"covariate_sum ({x_sum}) and visitors ({n})."
         )
-
-    s_yy = max(s_yy_raw, 0.0)
-    s_xx = max(s_xx_raw, 0.0)
-    cs_tol = 1e-7 * max(1.0, s_xx * s_yy, abs(xy_sum) ** 2 / n)
-    if s_xy * s_xy > s_xx * s_yy + cs_tol:
+    if inconsistent == "xy":
         raise ValueError(
             f"{label}: outcome_covariate_sum ({xy_sum}) violates Cauchy-Schwarz bounds "
             "for the given outcome and covariate sums."
@@ -443,7 +477,6 @@ def validate_cuped_aggregates(
     return s_yy, s_xx, s_xy
 
 
-_EPS = sys.float_info.epsilon
 # Same bound as engine._ZERO_VARIANCE_ULPS for a single arm's revenue.
 _ZERO_SS_ULPS = 64
 
