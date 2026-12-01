@@ -19,6 +19,7 @@ from typing import Any
 from .planning import (
     _arpu_effect,
     _effect,
+    _msprt_conversion_variances,
     _msprt_power_for_variance,
     _resolve_split,
     _z,
@@ -159,11 +160,10 @@ def power_analysis(
                     _fixed_power_conversion(n_c, n_t, p1, p2, alpha_adj) for n_t in treatment_ns
                 )
                 return achieved, delta
-            v_c = p1 * (1 - p1)
-            v_t = p2 * (1 - p2)
             achieved = min(
-                _msprt_power_for_variance(v_c / n_c + v_t / n_t, p2 - p1, tau, alpha_adj)
+                _msprt_power_for_variance(v_test, p2 - p1, tau, alpha_adj, v_true=v_true)
                 for n_t in treatment_ns
+                for v_test, v_true in (_msprt_conversion_variances(p1, p2, n_c, n_t),)
             )
             return achieved, delta
 

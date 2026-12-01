@@ -1568,7 +1568,7 @@ def _frequentist_comparisons(
         if inp.method == "sequential":
             exact = False
             if cuped_arms is None and metric == "conversion_rate":
-                se = adjusted_difference_se(control.conversions, c_n, treatment.conversions, t_n)
+                se = sequential_conversion_se(control.conversions, c_n, treatment.conversions, t_n)
             elif cuped_arms is None and metric == "arpu" and (c_n < 2 or t_n < 2):
                 # The variance cannot be estimated; se=0 makes the mSPRT report "no evidence"
                 # rather than certainty.
@@ -1747,6 +1747,27 @@ def adjusted_difference_se(x1: int, n1: int, x2: int, n2: int) -> float:
     p1 = (x1 + 1) / (n1 + 2)
     p2 = (x2 + 1) / (n2 + 2)
     return math.sqrt(p1 * (1 - p1) / (n1 + 2) + p2 * (1 - p2) / (n2 + 2))
+
+
+def sequential_conversion_se(x1: int, n1: int, x2: int, n2: int) -> float:
+    """Standard error for a sequential (mSPRT) difference in proportions.
+
+    Takes the larger of the Laplace-smoothed pooled null SE and the unpooled Agresti-Caffo SE:
+
+    - Under H0 with an uneven traffic split and rare events, early looks often have 0 or 1
+      events in the smaller arm, collapsing its unpooled variance estimate and inflating
+      Type I error (issue #119). The pooled null SE prevents that collapse.
+    - When the smaller arm spikes high (right-skewness under H0 at extreme splits, or a real
+      lift under H1 where the smaller arm has the higher rate), the pooled SE is dominated by
+      the larger arm and understates the true variance, breaking always-valid CI coverage
+      under H1 and inflating Type I error at extreme splits. Taking the max with the unpooled
+      SE prevents that underestimation too.
+    """
+    total = n1 + n2 + 2
+    p_pool = (x1 + x2 + 1) / total
+    q_pool = (n1 - x1 + n2 - x2 + 1) / total
+    pooled_se = math.sqrt(p_pool * q_pool * (1.0 / n1 + 1.0 / n2))
+    return max(pooled_se, adjusted_difference_se(x1, n1, x2, n2))
 
 
 def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, float, float]:

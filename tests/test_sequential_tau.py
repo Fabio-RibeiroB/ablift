@@ -16,7 +16,13 @@ import pytest
 from click.testing import CliRunner
 
 from ablift.cli import cli
-from ablift.engine import adjusted_difference_se, analyze, msprt_statistic, parse_payload
+from ablift.engine import (
+    adjusted_difference_se,
+    analyze,
+    msprt_statistic,
+    parse_payload,
+    sequential_conversion_se,
+)
 from ablift.planning import sequential_duration_arpu, sequential_duration_conversion
 from ablift.power import power_analysis
 from ablift.stats import default_guardrail_sequential_tau, default_sequential_tau
@@ -228,7 +234,7 @@ def test_conversion_plan_uses_the_analysis_default_tau(relative_mde):
     n = 100_000
     observed = _conversion_payload((round(p1 * n), n), (round(p2 * n), n))
     comp = analyze(parse_payload(observed)).comparisons[0]
-    se = adjusted_difference_se(round(p1 * n), n, round(p2 * n), n)
+    se = sequential_conversion_se(round(p1 * n), n, round(p2 * n), n)
     assert comp.e_value == pytest.approx(msprt_statistic(p2 - p1, se, expected), rel=1e-12)
 
 
@@ -257,17 +263,22 @@ def test_conversion_mde_solve_evaluates_the_default_tau_at_each_candidate_mde():
     assert plan(relative_mde=mde).power == pytest.approx(0.8, abs=1e-6)
     # Independently of the solver: the mSPRT with the analysis tau at the solved rates has the
     # target power. A tau frozen at any other lift during the bisection lands elsewhere.
-    v = (p1 * (1 - p1) + p2 * (1 - p2)) / 300
-    assert _msprt_power(v, p2 - p1, tau, 0.05) == pytest.approx(0.8, abs=1e-6)
+    v_true = (p1 * (1 - p1) + p2 * (1 - p2)) / 300
+    p_bar = 0.5 * (p1 + p2)
+    v_test = max(2 * p_bar * (1 - p_bar) / 300, v_true)
+    assert _msprt_power(v_test, p2 - p1, tau, 0.05, v_true=v_true) == pytest.approx(0.8, abs=1e-6)
 
 
-def _msprt_power(v: float, delta: float, tau: float, alpha: float) -> float:
-    """P(e-value >= 1/alpha) for a Normal difference estimate with variance ``v``: the mixture
-    likelihood ratio sqrt(v/(v+tau^2)) exp(d^2 tau^2 / (2 v (v+tau^2))) crosses 1/alpha when
-    |d| exceeds the bound below."""
+def _msprt_power(
+    v: float, delta: float, tau: float, alpha: float, *, v_true: float | None = None
+) -> float:
+    """P(e-value >= 1/alpha) for a Normal difference estimate with test variance ``v`` and true
+    variance ``v_true``: the mixture likelihood ratio
+    sqrt(v/(v+tau^2)) exp(d^2 tau^2 / (2 v (v+tau^2))) crosses 1/alpha when |d| exceeds the
+    bound below."""
     t2 = tau * tau
     bound = math.sqrt(2 * v * (v + t2) / t2 * (math.log(1 / alpha) + 0.5 * math.log((v + t2) / v)))
-    sd = math.sqrt(v)
+    sd = math.sqrt(v if v_true is None else v_true)
     return 1 - NormalDist(delta, sd).cdf(bound) + NormalDist(delta, sd).cdf(-bound)
 
 
@@ -315,32 +326,56 @@ def test_mde_solve_evaluates_the_default_tau_at_each_candidate_mde():
     assert plan(relative_mde=mde).power == pytest.approx(0.8, abs=1e-6)
 
 
+def _sequential_conversion_se_vectorised(xc, nc, xt, nt):
+    total = nc + nt + 2.0
+    p_pool = (xc + xt + 1.0) / total
+    q_pool = (nc - xc + nt - xt + 1.0) / total
+    se_pool = np.sqrt(p_pool * q_pool * (1.0 / nc + 1.0 / nt))
+    pc, pt = (xc + 1.0) / (nc + 2.0), (xt + 1.0) / (nt + 2.0)
+    se_ac = np.sqrt(pc * (1.0 - pc) / (nc + 2.0) + pt * (1.0 - pt) / (nt + 2.0))
+    return np.maximum(se_pool, se_ac)
+
+
 def _first_look_rejections(
-    tau_rule, *, rate, n_max, looks, reps, seed, alpha=0.05, n_treatment_max=None
+    tau_rule,
+    *,
+    rate,
+    n_max,
+    looks,
+    reps,
+    seed,
+    alpha=0.05,
+    n_treatment_max=None,
+    rate_treatment=None,
+    center=0.0,
 ):
-    """Whether each null replicate is ever rejected over ``looks`` evenly spaced looks.
+    """Whether each replicate ever crosses ``1/alpha`` around ``center`` over ``looks`` looks.
 
     ``n_max`` is the control arm's final size and ``n_treatment_max`` the treatment's (equal
-    by default). Vectorised copies of `adjusted_difference_se` and `msprt_statistic` (checked
-    against them below), so a run of 20,000 replicates x 200 looks takes seconds.
+    by default). With ``rate_treatment=None`` and ``center=0.0`` this is null Type I error;
+    with ``rate_treatment=p_t`` and ``center=p_t - rate`` this is H1 always-valid CI
+    miscoverage. Vectorised copies of `sequential_conversion_se` and `msprt_statistic`
+    (checked against them below), so 20,000 replicates x 200 looks takes seconds.
     """
     rng = np.random.default_rng(seed)
     step_c = n_max // looks
     step_t = (n_max if n_treatment_max is None else n_treatment_max) // looks
+    p_t = rate if rate_treatment is None else rate_treatment
     nc = step_c * np.arange(1, looks + 1)
     nt = step_t * np.arange(1, looks + 1)
     xc = rng.binomial(step_c, rate, size=(reps, looks)).cumsum(axis=1)
-    xt = rng.binomial(step_t, rate, size=(reps, looks)).cumsum(axis=1)
-    pc, pt = (xc + 1) / (nc + 2), (xt + 1) / (nt + 2)
-    se = np.sqrt(pc * (1 - pc) / (nc + 2) + pt * (1 - pt) / (nt + 2))
+    xt = rng.binomial(step_t, p_t, size=(reps, looks)).cumsum(axis=1)
+    se = _sequential_conversion_se_vectorised(xc, nc, xt, nt)
     c, t = xc / nc, xt / nt
     tau = tau_rule(c, t)
     h = np.hypot(se, tau)
-    a = np.abs(t - c) / se * (tau / h)
+    a = np.abs((t - c) - center) / se * (tau / h)
     log_e = np.log(se / h) + 0.5 * a * a
     for i, j in zip(rng.integers(reps, size=50), rng.integers(looks, size=50), strict=True):
-        assert se[i, j] == pytest.approx(adjusted_difference_se(xc[i, j], nc[j], xt[i, j], nt[j]))
-        e = msprt_statistic(t[i, j] - c[i, j], se[i, j], tau[i, j])
+        assert se[i, j] == pytest.approx(
+            sequential_conversion_se(int(xc[i, j]), int(nc[j]), int(xt[i, j]), int(nt[j]))
+        )
+        e = msprt_statistic((t[i, j] - c[i, j]) - center, se[i, j], tau[i, j])
         assert np.exp(log_e[i, j]) == pytest.approx(e, rel=1e-9)
     return (log_e >= math.log(1 / alpha)).any(axis=1)
 
@@ -432,6 +467,47 @@ def test_guardrail_tau_for_means_is_the_usual_default(metric):
         )
 
 
+def test_sequential_conversion_se_properties():
+    """Issue #119: sequential_conversion_se is symmetric, positive, and prevents small-arm
+    variance collapse while never shrinking below the unpooled Agresti-Caffo SE."""
+    cases = [
+        (0, 10, 0, 10),
+        (10, 10, 10, 10),
+        (0, 90_000, 0, 10_000),
+        (35, 112_500, 0, 12_500),
+        (3, 10_000, 40, 10_000),
+        (900_000, 900_000, 100_000, 100_000),
+        (1, 9, 0, 1),
+    ]
+    for x1, n1, x2, n2 in cases:
+        se = sequential_conversion_se(x1, n1, x2, n2)
+        assert math.isfinite(se) and se > 0
+        assert se == pytest.approx(sequential_conversion_se(x2, n2, x1, n1), rel=1e-15)
+        assert se == pytest.approx(sequential_conversion_se(n1 - x1, n1, n2 - x2, n2), rel=1e-15)
+        assert se >= adjusted_difference_se(x1, n1, x2, n2)
+
+    # Early rare-rate 90/10 look with 0 events in the small arm: unpooled Agresti-Caffo collapses,
+    # while sequential_conversion_se stays at the pooled null SE (~1.7x larger).
+    unpooled = adjusted_difference_se(35, 112_500, 0, 12_500)
+    seq_se = sequential_conversion_se(35, 112_500, 0, 12_500)
+    assert seq_se > 1.5 * unpooled
+
+
+def test_sequential_conversion_ci_agrees_with_e_value_under_uneven_splits():
+    """e_value >= 1/alpha iff 0 is outside [ci_low, ci_high], including uneven splits."""
+    for c, t, tau in (
+        ((35, 112_500), (0, 12_500), 0.0003),
+        ((30, 90_000), (15, 10_000), 0.001),
+        ((200, 90_000), (0, 10_000), 0.002),
+        ((0, 90_000), (25, 10_000), 0.002),
+    ):
+        payload = {**_conversion_payload(c, t), "sequential_tau": tau}
+        comp = analyze(parse_payload(payload)).comparisons[0]
+        assert comp.ci_low is not None and comp.ci_high is not None
+        excludes_zero = comp.ci_low > 0.0 or comp.ci_high < 0.0
+        assert excludes_zero == comp.significant
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize(
     ("rate", "n_control", "n_treatment"),
@@ -439,17 +515,21 @@ def test_guardrail_tau_for_means_is_the_usual_default(metric):
         (0.0003, 1_000_000, 1_000_000),
         (0.0003, 100_000, 100_000),
         (0.002, 1_000_000, 1_000_000),
-        # A 90/10 split: with 0-1 events in the small arm its variance estimate is too small,
-        # so even the oracle exceeds alpha early on.
-        pytest.param(0.0003, 900_000, 100_000, marks=pytest.mark.xfail(strict=True, reason="#119")),
+        # Issue #119: uneven traffic splits (90/10, 80/20, 95/5) at rare rates.
+        (0.0003, 900_000, 100_000),
+        (0.0003, 800_000, 200_000),
+        (0.0003, 9_500_000, 500_000),
+        (0.0001, 9_000_000, 1_000_000),
+        (0.002, 900_000, 100_000),
     ],
 )
 def test_rare_event_guardrail_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate(
     rate, n_control, n_treatment
 ):
-    """Issue #106: the same oracle check as above for the guardrail default, at rare rates
-    where its floor is active. It must not reject more often than a tau fixed in advance at
-    the true rate, and on the same data the check must catch an invalid rule."""
+    """Issues #106 and #119: the same oracle check as above for the guardrail default, at rare
+    rates where its floor is active, across balanced and uneven splits. It must not reject more
+    often than a tau fixed in advance at the true rate, and on the same data the check must catch
+    an invalid rule."""
     reps = 20_000
     design = {
         "rate": rate,
@@ -474,3 +554,59 @@ def test_rare_event_guardrail_tau_is_as_valid_as_a_tau_fixed_at_the_true_rate(
     # A tau chosen from the observed difference itself is invalid: the check must see it.
     gap, bound = excess(lambda c, t: np.maximum(np.abs(t - c), 1e-6))
     assert gap > bound, (gap, bound)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("rate", "n_control", "n_treatment", "tau"),
+    [
+        # Unpooled Agresti-Caffo exceeded alpha (~6.5-7.0%) on 90/10 and 95/5.
+        (0.0003, 900_000, 100_000, 0.0003),
+        (0.0003, 950_000, 50_000, 0.0003),
+        (0.05, 90_000, 10_000, 0.05),
+        # Pure pooled SE exceeded alpha (~6-10%) on 95/5 and 99/1 due to small-arm right skew.
+        (0.0003, 950_000, 50_000, 0.003),
+        (0.0003, 990_000, 10_000, 0.003),
+    ],
+)
+def test_uneven_split_explicit_tau_controls_type_one_error(rate, n_control, n_treatment, tau):
+    """Issue #119: Type I error stays <= alpha at uneven splits for explicit fixed tau."""
+    rejected = _first_look_rejections(
+        lambda c, t: np.full_like(c, tau),
+        rate=rate,
+        n_max=n_control,
+        n_treatment_max=n_treatment,
+        looks=200,
+        reps=20_000,
+        seed=119,
+    )
+    assert rejected.mean() < 0.05
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("p_control", "p_treatment", "n_control", "n_treatment"),
+    [
+        # Small arm has a much higher true rate: pure pooled SE underestimates variance and
+        # miscovers ~22% and ~65% of runs; max(pooled, unpooled) keeps miscoverage <= alpha.
+        (0.001, 0.005, 90_000, 10_000),
+        (0.01, 0.10, 90_000, 10_000),
+    ],
+)
+def test_uneven_split_always_valid_ci_covers_true_lift_under_h1(
+    p_control, p_treatment, n_control, n_treatment
+):
+    """Issue #119: taking max(pooled, unpooled) preserves always-valid CI coverage under H1."""
+    tau = default_guardrail_sequential_tau("conversion_rate", p_control, p_treatment)
+    miscovered = _first_look_rejections(
+        lambda c, t: np.full_like(c, tau),
+        rate=p_control,
+        rate_treatment=p_treatment,
+        center=p_treatment - p_control,
+        n_max=n_control,
+        n_treatment_max=n_treatment,
+        looks=200,
+        reps=20_000,
+        seed=119,
+    )
+    assert miscovered.mean() < 0.05
