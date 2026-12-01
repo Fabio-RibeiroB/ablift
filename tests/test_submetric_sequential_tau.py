@@ -16,11 +16,11 @@ from click.testing import CliRunner
 
 from ablift.cli import cli
 from ablift.engine import (
-    adjusted_difference_se,
     always_valid_ci_margin,
     analyze,
     msprt_statistic,
     parse_payload,
+    sequential_conversion_se,
 )
 from ablift.reporting import build_markdown_report
 from ablift.schemas import get_schema
@@ -78,7 +78,7 @@ def test_issue_106_repro_fails_with_the_rare_event_guardrail_default():
     avg = 0.5 * (3 + 40) / N
     assert comp.sequential_tau == pytest.approx(0.01 * math.sqrt(avg * (1 - avg)))
     # The old default, 10% of the average rate, let it pass (p = 0.25).
-    se = adjusted_difference_se(3, N, 40, N)
+    se = sequential_conversion_se(3, N, 40, N)
     old_tau = default_sequential_tau("conversion_rate", 3 / N, 40 / N)
     assert 1 / msprt_statistic(37 / N, se, old_tau) == pytest.approx(0.25, abs=0.01)
 
@@ -114,7 +114,7 @@ def test_issue_106_repro_fails_with_a_tuned_per_guardrail_tau():
     comp = guardrail.comparison
     assert comp is not None and comp.sequential_tau == TUNED_TAU
     # The closed-form mSPRT at the given tau (one treatment, so no Bonferroni split).
-    se = adjusted_difference_se(3, N, 40, N)
+    se = sequential_conversion_se(3, N, 40, N)
     diff = 37 / N
     assert comp.e_value == pytest.approx(msprt_statistic(diff, se, TUNED_TAU), rel=1e-12)
     margin = always_valid_ci_margin(se, TUNED_TAU, 0.05)
@@ -130,7 +130,7 @@ def test_secondary_metric_uses_its_own_tau():
         ]
     )
     default, tuned = (s.comparisons[0] for s in analyze(parse_payload(payload)).secondary_metrics)
-    se = adjusted_difference_se(400, N, 480, N)
+    se = sequential_conversion_se(400, N, 480, N)
     assert tuned.sequential_tau == 0.015
     assert tuned.e_value == pytest.approx(msprt_statistic(80 / N, se, 0.015), rel=1e-12)
     expected_default = default_sequential_tau("conversion_rate", 400 / N, 480 / N)

@@ -18,7 +18,7 @@ from statsmodels.stats.proportion import proportions_ztest
 from test_schema import validate_json_schema
 
 from ablift.cli import cli
-from ablift.engine import msprt_statistic, two_proportion_test
+from ablift.engine import msprt_statistic, sequential_conversion_se
 from ablift.planning import (
     bayesian_duration_arpu,
     bayesian_duration_conversion,
@@ -190,9 +190,10 @@ def test_arpu_fixed_matches_statsmodels_normal_ind_power(
         assert plan.n_total / equal.n_total == pytest.approx(25 / 9, rel=1e-3)
 
 
-def test_sequential_conversion_with_split_achieves_target_power() -> None:
+@pytest.mark.parametrize("mde", [0.2, -0.2])
+def test_sequential_conversion_with_split_achieves_target_power(mde: float) -> None:
     """Sequential plan with a 90/10 split achieves target power in Monte Carlo simulation."""
-    baseline, mde, power = 0.05, 0.2, 0.8
+    baseline, power = 0.05, 0.8
     plan = sequential_duration_conversion(
         baseline, mde, 10_000, power=power, expected_split=[0.9, 0.1]
     )
@@ -208,7 +209,7 @@ def test_sequential_conversion_with_split_achieves_target_power() -> None:
     t = rng.binomial(n_t, baseline * (1 + mde), size=sims)
     hits = 0
     for ci, ti in zip(c, t, strict=True):
-        _, _, se = two_proportion_test(int(ci), n_c, int(ti), n_t)
+        se = sequential_conversion_se(int(ci), n_c, int(ti), n_t)
         hits += msprt_statistic(ti / n_t - ci / n_c, se, tau) >= 20
     # Seeded; Monte Carlo SE = sqrt(0.8 * 0.2 / 2000) ~= 0.009, so 0.04 is ~4.5 SE.
     assert hits / sims == pytest.approx(power, abs=0.04)

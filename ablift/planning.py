@@ -135,31 +135,59 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
         raise ValueError("power must be in (0, 1).")
 
 
-def _msprt_power_for_variance(v: float, delta: float, tau: float, alpha_adj: float) -> float:
-    """Probability the mSPRT has rejected when the difference estimator has variance ``v``.
+def _msprt_conversion_variances(p1: float, p2: float, w1: float, w2: float) -> tuple[float, float]:
+    """``(v_test, v_true)`` for the sequential conversion test at rates ``p1, p2``.
 
-    Evaluated at the final sample size only, which lower-bounds the probability of having
-    crossed at any earlier look, so the resulting duration is slightly conservative.
+    ``v_true`` is the asymptotic variance of ``p2_hat - p1_hat``; ``v_test`` is the larger of
+    the pooled null variance and ``v_true``, matching ``sequential_conversion_se``. When
+    ``w1, w2`` are arm sample sizes these are variances; when they are split proportions (or
+    ``1, 1`` for equal arms) these are unit variances to divide by ``n_total`` (or ``n``).
+    """
+    v_true = p1 * (1.0 - p1) / w1 + p2 * (1.0 - p2) / w2
+    p_bar = (w1 * p1 + w2 * p2) / (w1 + w2)
+    v_pool = p_bar * (1.0 - p_bar) * (1.0 / w1 + 1.0 / w2)
+    return max(v_pool, v_true), v_true
+
+
+def _msprt_power_for_variance(
+    v: float, delta: float, tau: float, alpha_adj: float, *, v_true: float | None = None
+) -> float:
+    """Probability the mSPRT has rejected when the test uses variance ``v``.
+
+    ``v_true`` is the true variance of the difference estimator under the alternative (equal
+    to ``v`` when omitted). Evaluated at the final sample size only, which lower-bounds the
+    probability of having crossed at any earlier look, so the resulting duration is slightly
+    conservative.
     """
     t2 = tau * tau
     # Lambda(delta_hat) >= 1/alpha  <=>  |delta_hat| >= c
     c = math.sqrt(2 * v * (v + t2) / t2 * (math.log(1 / alpha_adj) + 0.5 * math.log((v + t2) / v)))
-    sd = math.sqrt(v)
+    sd = math.sqrt(v if v_true is None else v_true)
     nd = NormalDist()
     return (1 - nd.cdf((c - delta) / sd)) + nd.cdf((-c - delta) / sd)
 
 
 def _search_msprt_n(
-    unit_variance: float, delta: float, tau: float, alpha_adj: float, power: float
+    unit_variance: float,
+    delta: float,
+    tau: float,
+    alpha_adj: float,
+    power: float,
+    *,
+    unit_true_variance: float | None = None,
 ) -> int:
+    def pwr(n: int) -> float:
+        v_true = None if unit_true_variance is None else unit_true_variance / n
+        return _msprt_power_for_variance(unit_variance / n, delta, tau, alpha_adj, v_true=v_true)
+
     lo, hi = 2, 2
-    while _msprt_power_for_variance(unit_variance / hi, delta, tau, alpha_adj) < power:
+    while pwr(hi) < power:
         hi *= 2
         if hi > 10**12:
             raise ValueError("Effect is too small to detect with any realistic sample size.")
     while lo < hi:
         mid = (lo + hi) // 2
-        if _msprt_power_for_variance(unit_variance / mid, delta, tau, alpha_adj) >= power:
+        if pwr(mid) >= power:
             hi = mid
         else:
             lo = mid + 1
@@ -270,18 +298,24 @@ def sequential_duration_conversion(
         raise ValueError("sequential_tau must be positive.")
 
     if proportions is None:
-        unit_variance = p1 * (1 - p1) + p2 * (1 - p2)
-        n_per_variant = _search_msprt_n(unit_variance, p2 - p1, tau, alpha_adj, power)
+        unit_test_var, unit_true_var = _msprt_conversion_variances(p1, p2, 1.0, 1.0)
+        n_per_variant = _search_msprt_n(
+            unit_test_var,
+            p2 - p1,
+            tau,
+            alpha_adj,
+            power,
+            unit_true_variance=unit_true_var,
+        )
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
     else:
         p_c = proportions[0]
-        v_c = p1 * (1 - p1)
-        v_t = p2 * (1 - p2)
         n_total_required = max(
-            _search_msprt_n(v_c / p_c + v_t / p_j, p2 - p1, tau, alpha_adj, power)
+            _search_msprt_n(u_test, p2 - p1, tau, alpha_adj, power, unit_true_variance=u_true)
             for p_j in proportions[1:]
+            for u_test, u_true in (_msprt_conversion_variances(p1, p2, p_c, p_j),)
         )
         n_by_variant = allocate_split(n_total_required, proportions)
         n_total = sum(n_by_variant)
