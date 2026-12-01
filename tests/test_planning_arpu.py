@@ -220,6 +220,65 @@ class ArpuPlanningTests(unittest.TestCase):
         )
         self.assertIsNone(zero_days.estimated_days)
 
+    def test_bayesian_arpu_plan_is_unit_invariant_across_scales(self):
+        # Issue #118: mean=12.5/sd=25 vs mean=0.000125/sd=0.00025 (and across 1e-6..1e6)
+        # must return the exact same estimated_days under both relative and scaled absolute cutoffs.
+        ref_rel = bayesian_duration_arpu(
+            baseline_mean=12.5,
+            baseline_sd=25.0,
+            relative_mde=0.05,
+            daily_total_traffic=5_000,
+            max_relative_expected_loss=0.005,
+            max_days=60,
+            sims=120,
+            posterior_draws=600,
+            seed=7,
+        )
+        self.assertIsNotNone(ref_rel.estimated_days)
+        for scale in (1e-6, 1e-5, 1e-4, 1e-2, 1e2, 1e6):
+            with self.subTest(kind="relative", scale=scale):
+                scaled = bayesian_duration_arpu(
+                    baseline_mean=12.5 * scale,
+                    baseline_sd=25.0 * scale,
+                    relative_mde=0.05,
+                    daily_total_traffic=5_000,
+                    max_relative_expected_loss=0.005,
+                    max_days=60,
+                    sims=120,
+                    posterior_draws=600,
+                    seed=7,
+                )
+                self.assertEqual(scaled.estimated_days, ref_rel.estimated_days)
+                self.assertEqual(scaled.n_per_variant, ref_rel.n_per_variant)
+
+        ref_abs = bayesian_duration_arpu(
+            baseline_mean=12.5,
+            baseline_sd=25.0,
+            relative_mde=0.05,
+            daily_total_traffic=5_000,
+            max_expected_loss=0.05,
+            max_days=60,
+            sims=120,
+            posterior_draws=600,
+            seed=7,
+        )
+        self.assertIsNotNone(ref_abs.estimated_days)
+        for scale in (1e-6, 1e-5, 1e-4, 1e6):
+            with self.subTest(kind="absolute", scale=scale):
+                scaled = bayesian_duration_arpu(
+                    baseline_mean=12.5 * scale,
+                    baseline_sd=25.0 * scale,
+                    relative_mde=0.05,
+                    daily_total_traffic=5_000,
+                    max_expected_loss=0.05 * scale,
+                    max_days=60,
+                    sims=120,
+                    posterior_draws=600,
+                    seed=7,
+                )
+                self.assertEqual(scaled.estimated_days, ref_abs.estimated_days)
+                self.assertEqual(scaled.n_per_variant, ref_abs.n_per_variant)
+
     def test_conversion_plans_include_metric_assumption(self):
         self.assertEqual(
             fixed_horizon_duration_conversion(0.04, 0.05, 50_000).assumptions["metric"],

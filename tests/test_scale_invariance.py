@@ -192,3 +192,300 @@ def test_sequential_arpu_finds_a_real_effect_at_a_billion_users_per_arm() -> Non
     assert fixed.p_value is not None and fixed.p_value < 1e-60
     assert sequential.significant
     assert sequential.p_value is not None and sequential.p_value < 1e-50
+
+
+# --- Bayesian ARPU and CUPED unit invariance (issue #118) ----------------------------------
+
+BAYESIAN_SCALES = (1e-9, 1e-6, 1e-4, 1e-3, 1e-2, 1.0, 1e3, 1e6, 1e9)
+
+
+def _assert_bayesian_scaled(base, scaled, scale: float, *, rel: float = 1e-9) -> None:
+    assert scaled.recommendation is not None and base.recommendation is not None
+    assert scaled.recommendation.action == base.recommendation.action
+    assert scaled.analysis_settings.priors["beta0"] == pytest.approx(
+        base.analysis_settings.priors["beta0"] * scale * scale, rel=rel, abs=0.0
+    )
+    assert scaled.bayesian_arms is not None and base.bayesian_arms is not None
+    for a_arm, b_arm in zip(base.bayesian_arms, scaled.bayesian_arms, strict=True):
+        assert b_arm.probability_best == pytest.approx(a_arm.probability_best, abs=1e-12)
+        assert b_arm.multi_arm_expected_loss == pytest.approx(
+            a_arm.multi_arm_expected_loss * scale, rel=rel, abs=1e-15 * scale
+        )
+    for a, b in zip(base.comparisons, scaled.comparisons, strict=True):
+        assert b.probability_beats_control == pytest.approx(a.probability_beats_control, abs=1e-12)
+        assert b.probability_best == pytest.approx(a.probability_best, abs=1e-12)
+        assert b.absolute_lift == pytest.approx(a.absolute_lift * scale, rel=rel, abs=0.0)
+        assert b.ci_low == pytest.approx(a.ci_low * scale, rel=rel, abs=1e-15 * scale)
+        assert b.ci_high == pytest.approx(a.ci_high * scale, rel=rel, abs=1e-15 * scale)
+        assert b.expected_loss == pytest.approx(a.expected_loss * scale, rel=rel, abs=1e-15 * scale)
+        assert b.multi_arm_expected_loss == pytest.approx(
+            a.multi_arm_expected_loss * scale, rel=rel, abs=1e-15 * scale
+        )
+        if a.relative_lift is None:
+            assert b.relative_lift is None
+        else:
+            assert b.relative_lift == pytest.approx(a.relative_lift, rel=rel)
+        if a.relative_ci_low is None:
+            assert b.relative_ci_low is None and b.relative_ci_high is None
+        else:
+            assert b.relative_ci_low == pytest.approx(a.relative_ci_low, rel=rel)
+            assert b.relative_ci_high == pytest.approx(a.relative_ci_high, rel=rel)
+
+
+def _bayesian_arpu_payload(variants: list[dict], scale: float) -> dict:
+    return {
+        "method": "bayesian",
+        "primary_metric": "arpu",
+        "samples": 20_000,
+        "random_seed": 7,
+        "decision_policy": {"enabled": True, "max_relative_expected_loss": 0.01},
+        "variants": [
+            {
+                **v,
+                "revenue_sum": v["revenue_sum"] * scale,
+                "revenue_sum_squares": v["revenue_sum_squares"] * scale * scale,
+            }
+            for v in variants
+        ],
+    }
+
+
+_ISSUE_118_DATASETS = {
+    "examples_arpu_bayesian": [
+        {
+            "name": "control",
+            "is_control": True,
+            "visitors": 10_000,
+            "revenue_sum": 22_000.0,
+            "revenue_sum_squares": 150_000.0,
+        },
+        {
+            "name": "v1",
+            "is_control": False,
+            "visitors": 10_000,
+            "revenue_sum": 23_500.0,
+            "revenue_sum_squares": 170_000.0,
+        },
+        {
+            "name": "v2",
+            "is_control": False,
+            "visitors": 10_000,
+            "revenue_sum": 23_100.0,
+            "revenue_sum_squares": 166_000.0,
+        },
+    ],
+    "arpu_120": [
+        {
+            "name": "control",
+            "is_control": True,
+            "visitors": 20_000,
+            "revenue_sum": 20_000 * 120.0,
+            "revenue_sum_squares": 19_999 * 150.0**2 + 20_000 * 120.0**2,
+        },
+        {
+            "name": "v1",
+            "is_control": False,
+            "visitors": 20_000,
+            "revenue_sum": 20_000 * 122.7,
+            "revenue_sum_squares": 19_999 * 150.0**2 + 20_000 * 122.7**2,
+        },
+    ],
+    "low_variance_arpu": [
+        {
+            "name": "control",
+            "is_control": True,
+            "visitors": 1_000,
+            "revenue_sum": 1_000 * 1.0,
+            "revenue_sum_squares": 999 * 0.01**2 + 1_000 * 1.0**2,
+        },
+        {
+            "name": "v1",
+            "is_control": False,
+            "visitors": 1_000,
+            "revenue_sum": 1_000 * 1.001,
+            "revenue_sum_squares": 999 * 0.01**2 + 1_000 * 1.001**2,
+        },
+    ],
+}
+
+
+@pytest.mark.parametrize("dataset", sorted(_ISSUE_118_DATASETS))
+@pytest.mark.parametrize("scale", BAYESIAN_SCALES)
+def test_bayesian_arpu_is_unit_invariant(dataset: str, scale: float) -> None:
+    variants = _ISSUE_118_DATASETS[dataset]
+    base = analyze(parse_payload(_bayesian_arpu_payload(variants, 1.0)))
+    scaled = analyze(parse_payload(_bayesian_arpu_payload(variants, scale)))
+    assert base.recommendation is not None and base.recommendation.action == "ship_v1"
+    assert base.analysis_settings.priors["beta0_scale"] == "pooled_sample_variance"
+    _assert_bayesian_scaled(base, scaled, scale)
+
+
+@pytest.mark.parametrize("cy", SCALES)
+@pytest.mark.parametrize("cx", SCALES)
+def test_bayesian_cuped_is_unit_invariant(cy: float, cx: float) -> None:
+    arms = _arms(200, (2.0, 2.2), y_sd=1.0, x_sd=0.001, rho=0.9)
+    policy = {"enabled": True, "max_relative_expected_loss": 0.01}
+    base = analyze(
+        parse_payload(
+            {**_cuped("bayesian", arms, 1.0, 1.0), "samples": 20_000, "decision_policy": policy}
+        )
+    )
+    scaled = analyze(
+        parse_payload(
+            {**_cuped("bayesian", arms, cy, cx), "samples": 20_000, "decision_policy": policy}
+        )
+    )
+    assert scaled.analysis_settings.priors["family"] == "cuped_normal_inverse_gamma"
+    assert scaled.analysis_settings.priors["beta0_scale"] == "pooled_sample_variance"
+    # x_sd=0.001 with x_mean=1.5 has condition number ~2e6 on sum(x^2) - sum(x)^2 / n,
+    # matching the rel=1e-6 tolerance in test_cuped_verdict_does_not_depend_on_units.
+    _assert_bayesian_scaled(base, scaled, cy, rel=1e-6)
+
+
+@pytest.mark.parametrize("scale", BAYESIAN_SCALES)
+def test_bayesian_constant_arms_are_unit_invariant(scale: float) -> None:
+    # Different constant arms: decisive ship_treatment at every scale, including 1e-9.
+    diff_base = analyze(
+        parse_payload(
+            {
+                **_constant_arms(2.0, 3.0),
+                "method": "bayesian",
+                "samples": 10_000,
+                "decision_policy": {"enabled": True, "max_relative_expected_loss": 0.01},
+            }
+        )
+    )
+    diff_scaled = analyze(
+        parse_payload(
+            {
+                **_constant_arms(2.0 * scale, 3.0 * scale),
+                "method": "bayesian",
+                "samples": 10_000,
+                "decision_policy": {"enabled": True, "max_relative_expected_loss": 0.01},
+            }
+        )
+    )
+    assert diff_scaled.analysis_settings.priors["beta0"] == 0.0
+    assert diff_scaled.comparisons[0].probability_beats_control == 1.0
+    _assert_bayesian_scaled(diff_base, diff_scaled, scale)
+
+    # Identical constant non-zero arms: no evidence at every scale.
+    same_base = analyze(
+        parse_payload(
+            {
+                **_constant_arms(2.0, 2.0),
+                "method": "bayesian",
+                "samples": 10_000,
+                "decision_policy": {"enabled": True, "max_relative_expected_loss": 0.01},
+            }
+        )
+    )
+    same_scaled = analyze(
+        parse_payload(
+            {
+                **_constant_arms(2.0 * scale, 2.0 * scale),
+                "method": "bayesian",
+                "samples": 10_000,
+                "decision_policy": {"enabled": True, "max_relative_expected_loss": 0.01},
+            }
+        )
+    )
+    assert same_scaled.recommendation is not None
+    assert same_scaled.recommendation.action == "continue_collecting_data"
+    _assert_bayesian_scaled(same_base, same_scaled, scale)
+
+
+def test_bayesian_all_zero_arpu_arms_are_clean_and_continue() -> None:
+    res = analyze(
+        parse_payload(
+            {
+                **_constant_arms(0.0, 0.0),
+                "method": "bayesian",
+                "samples": 5_000,
+                "decision_policy": {"enabled": True, "max_relative_expected_loss": 0.01},
+            }
+        )
+    )
+    comp = res.comparisons[0]
+    assert res.analysis_settings.priors["beta0"] == 0.0
+    assert comp.absolute_lift == 0.0
+    assert comp.expected_loss == 0.0
+    assert comp.ci_low == 0.0 and comp.ci_high == 0.0
+    assert comp.relative_lift is None
+    assert res.recommendation is not None
+    assert res.recommendation.action == "continue_collecting_data"
+
+
+@pytest.mark.parametrize("scale", (1e-6, 1.0, 1e6))
+def test_bayesian_mixed_constant_and_noisy_arms_is_unit_invariant(scale: float) -> None:
+    # Constant control (ss = 0) vs noisy treatment (ss > 0): constant arm stays tight and
+    # the posterior rescales cleanly across units.
+    n = 100
+    variants = [
+        {
+            "name": "control",
+            "is_control": True,
+            "visitors": n,
+            "revenue_sum": n * 10.0,
+            "revenue_sum_squares": n * 10.0**2,
+        },
+        {
+            "name": "v1",
+            "is_control": False,
+            "visitors": n,
+            "revenue_sum": n * 12.0,
+            "revenue_sum_squares": (n - 1) * 5.0**2 + n * 12.0**2,
+        },
+    ]
+    base = analyze(parse_payload(_bayesian_arpu_payload(variants, 1.0)))
+    scaled = analyze(parse_payload(_bayesian_arpu_payload(variants, scale)))
+    assert base.comparisons[0].probability_beats_control is not None
+    assert base.comparisons[0].probability_beats_control > 0.99
+    _assert_bayesian_scaled(base, scaled, scale)
+
+
+@pytest.mark.parametrize("scale", (1e-6, 1e6))
+def test_bayesian_secondary_and_guardrail_arpu_are_unit_invariant(scale: float) -> None:
+    def payload(s: float) -> dict:
+        arms = [
+            {
+                "name": "control",
+                "revenue_sum": 1_000 * 10.0 * s,
+                "revenue_sum_squares": (999 * 4.0**2 + 1_000 * 10.0**2) * s * s,
+            },
+            {
+                "name": "v1",
+                "revenue_sum": 1_000 * 10.6 * s,
+                "revenue_sum_squares": (999 * 4.0**2 + 1_000 * 10.6**2) * s * s,
+            },
+        ]
+        return {
+            "method": "bayesian",
+            "primary_metric": "conversion_rate",
+            "samples": 10_000,
+            "random_seed": 7,
+            "variants": [
+                {"name": "control", "is_control": True, "visitors": 1_000, "conversions": 100},
+                {"name": "v1", "is_control": False, "visitors": 1_000, "conversions": 120},
+            ],
+            "secondary_metrics": [{"name": "rev", "metric": "arpu", "variants": arms}],
+            "guardrails": [
+                {
+                    "name": "refund_cost",
+                    "metric": "arpu",
+                    "direction": "decrease",
+                    "max_relative_change": 0.02,
+                    "variants": arms,
+                }
+            ],
+        }
+
+    base = analyze(parse_payload(payload(1.0)))
+    scaled = analyze(parse_payload(payload(scale)))
+    sec_a = base.secondary_metrics[0].comparisons[0]
+    sec_b = scaled.secondary_metrics[0].comparisons[0]
+    assert sec_b.probability_beats_control == pytest.approx(
+        sec_a.probability_beats_control, abs=1e-12
+    )
+    assert scaled.guardrails[0].passed == base.guardrails[0].passed
+    assert scaled.guardrails[0].passed is False

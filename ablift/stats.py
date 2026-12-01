@@ -25,7 +25,7 @@ def check_aggregate_magnitude(value: float, what: str) -> None:
         raise ValueError(
             f"{what} is {_describe_number(value)}, beyond the supported magnitude of "
             f"{MAX_AGGREGATE_MAGNITUDE:.0e}. Rescale the values (for example to thousands of "
-            "the unit); sequential and fixed-horizon results do not depend on the unit."
+            "the unit); statistical results do not depend on the unit."
         )
 
 

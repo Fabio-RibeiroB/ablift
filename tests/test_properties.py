@@ -327,6 +327,22 @@ def test_fixed_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c: f
     check_scale_invariance(payload, c)
 
 
+@example(dict(_TINY_SPREAD_ARMS, method="bayesian", samples=4_000, random_seed=1), 1e-6)
+@given(_arpu_experiment("bayesian"), SCALES)
+def test_bayesian_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c: float) -> None:
+    assume(_scaling_is_exact_enough(payload))
+    original, scaled = run(payload), run(_rescale_revenue(payload, c))
+    for a, b in zip(original.comparisons, scaled.comparisons, strict=True):
+        assert a.probability_beats_control is not None and b.probability_beats_control is not None
+        assert math.isclose(
+            a.probability_beats_control, b.probability_beats_control, rel_tol=1e-6, abs_tol=1e-6
+        ), (a, b)
+        assert a.expected_loss is not None and b.expected_loss is not None
+        assert math.isclose(
+            b.expected_loss, a.expected_loss * c, rel_tol=1e-5, abs_tol=1e-12 * c
+        ), (a, b)
+
+
 FINITE = st.floats(min_value=-1e100, max_value=1e100)
 
 

@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from .engine import sample_mean_posterior_from_moments
+from .engine import nig_prior_beta0, sample_mean_posterior_from_moments
 from .models import DEFAULT_MAX_EXPECTED_LOSS
 from .stats import default_sequential_tau
 
@@ -754,9 +754,10 @@ def bayesian_duration_arpu(
         t_mean = rng.normal(mu_treatment, sd / math.sqrt(n_t), size=(sims, 1))
         c_ss = var * rng.chisquare(n_c - 1, size=(sims, 1)) if n_c > 1 else np.zeros((sims, 1))
         t_ss = var * rng.chisquare(n_t - 1, size=(sims, 1)) if n_t > 1 else np.zeros((sims, 1))
+        beta0 = nig_prior_beta0(c_ss + t_ss, (n_c - 1) + (n_t - 1))
         shape = (sims, posterior_draws)
-        c_draws = sample_mean_posterior_from_moments(n_c, c_mean, c_ss, shape, rng)
-        t_draws = sample_mean_posterior_from_moments(n_t, t_mean, t_ss, shape, rng)
+        c_draws = sample_mean_posterior_from_moments(n_c, c_mean, c_ss, shape, rng, beta0=beta0)
+        t_draws = sample_mean_posterior_from_moments(n_t, t_mean, t_ss, shape, rng, beta0=beta0)
         return _decision_rate(
             c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff
         )
