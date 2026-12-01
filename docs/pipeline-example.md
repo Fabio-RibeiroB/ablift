@@ -16,16 +16,16 @@ s3://experiments/<experiment_id>/<date>.csv
 LangGraph workflow
   ├─ 1. ingest          Download CSV from S3, validate schema & control arm
   ├─ 2. validate        Run `ablift srm` on visitor counts; halt lift readout on SRM
-  ├─ 3. analyze         Run `ablift analyze --method sequential --recommend --output ... --report ...`
+  ├─ 3. analyze         Download state from S3; run `ablift analyze --method sequential --state ... --recommend --output ... --report ...`
   ├─ 4. interpret       Read structured JSON (not Markdown), check risk_flags & intervals
-  ├─ 5. report          Write JSON, Markdown report & look history to S3; post summary
+  ├─ 5. report          Write JSON, Markdown report & updated `--state` file to S3; post summary
   └─ 6. human_approval  If action is ship_* or stop_and_rollback, interrupt() for human sign-off
 ```
 
 Why this split works well:
 
 - **dbt stays focused on clean SQL aggregation** — deduplicating exposures, excluding mixed-variant users, and rolling up per-unit sums of squares without trying to express mSPRT or CUPED in SQL.
-- **`ablift` runs as a fast, stateless CLI** via `subprocess` inside a small container or Lambda — JSON in, JSON and Markdown out, no extra service to host.
+- **`ablift` runs as a fast, standalone CLI** via `subprocess` inside a small container or Lambda — JSON in, JSON and Markdown out, with built-in `--state` JSON persistence across looks and no extra service to host.
 - **LangGraph handles orchestration** — checkpointing state between nodes, retrying transient S3 or webhook errors, and pausing cleanly with `interrupt()` when human approval is required.
 
 ## 1. dbt model and S3 export
@@ -154,6 +154,7 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 import boto3
+from botocore.exceptions import ClientError
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
@@ -176,6 +177,7 @@ class PipelineState(TypedDict, total=False):
     expected_split: str | None  # e.g. "control=0.5,treatment=0.5" or None for equal split
     use_cuped_and_guardrails: bool
     local_csv: str
+    local_state: str
     rows: list[dict[str, str]]
     srm_result: dict[str, Any]
     result_json: dict[str, Any]
@@ -317,16 +319,28 @@ def route_after_validate(state: PipelineState) -> Literal["analyze", "report"]:
 
 # --- Node 3: analyze ---
 def analyze(state: PipelineState) -> PipelineState:
-    """Run ablift analyze in sequential mode and capture both JSON and Markdown artifacts."""
+    """Download sequential state from S3, run ablift analyze --state, and capture JSON + Markdown."""
+    s3 = boto3.client("s3")
     work_dir = Path(state["local_csv"]).parent
+    state_key = f"state/{state['experiment_id']}.state.json"
+    state_path = work_dir / f"{state['experiment_id']}.state.json"
     result_path = work_dir / "result.json"
     report_path = work_dir / "report.md"
+
+    # Fetch the existing state file from prior looks (404 / NoSuchKey is expected on look 1).
+    try:
+        s3.download_file(state["s3_bucket"], state_key, str(state_path))
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") not in {"404", "NoSuchKey"}:
+            raise
 
     common_flags = [
         "--method",
         "sequential",
         "--experiment-name",
         state["experiment_id"],
+        "--state",
+        str(state_path),
         "--recommend",
         "--no-config",
         "--output",
@@ -352,6 +366,7 @@ def analyze(state: PipelineState) -> PipelineState:
     rec_action = (result_json.get("recommendation") or {}).get("action", "continue_collecting_data")
 
     return {
+        "local_state": str(state_path),
         "result_json": result_json,
         "report_md": report_md,
         "recommendation": rec_action,
@@ -388,11 +403,20 @@ def interpret(state: PipelineState) -> PipelineState:
 
 # --- Node 5: report ---
 def report(state: PipelineState) -> PipelineState:
-    """Persist JSON, Markdown report, and append-only look history to S3, then notify Slack/tickets."""
+    """Persist JSON, Markdown report, and updated --state file to S3, then notify Slack/tickets."""
     s3 = boto3.client("s3")
     bucket = state["s3_bucket"]
     prefix = f"reports/{state['experiment_id']}/{state['snapshot_date']}"
 
+    if state.get("local_state"):
+        # Persist the updated sequential state file for the next scheduled look.
+        # SRM-halted runs skip `analyze`, so they never modify the stored state file.
+        s3.put_object(
+            Bucket=bucket,
+            Key=f"state/{state['experiment_id']}.state.json",
+            Body=Path(state["local_state"]).read_bytes(),
+            ContentType="application/json",
+        )
     if state.get("result_json"):
         s3.put_object(
             Bucket=bucket,
@@ -408,7 +432,7 @@ def report(state: PipelineState) -> PipelineState:
             ContentType="text/markdown",
         )
 
-    # Append a look-history snapshot (see "Tracking look history across runs" below).
+    # Optional per-date index for dashboards and SRM-halted runs alongside the canonical `--state` file.
     history_entry = {
         "experiment_id": state["experiment_id"],
         "snapshot_date": state["snapshot_date"],
@@ -479,7 +503,8 @@ def build_graph():
 ### Reading the JSON in `interpret`
 
 - Always parse the JSON output (contract available via `ablift schema analyze-output`), not the rendered Markdown report.
-- Inspect `srm.passed`, `guardrails_passed`, and top-level `risk_flags` before presenting lifts. For example, `heavy_tailed_revenue` means aggregated ARPU has CV $> 3.0$ and may need row-level winsorization (`--winsorize 0.99`; see [Choosing the metric model](inputs.md#choosing-the-metric-model)).
+- Inspect `srm.passed`, `guardrails_passed`, and top-level `risk_flags` before presenting lifts. For example, `heavy_tailed_revenue` means aggregated ARPU has CV $> 3.0$ and may need row-level winsorization (`--winsorize 0.99`; see [Choosing the metric model](inputs.md#choosing-the-metric-model)), `stale_sequential_tau` means the pinned default tau is more than 10x off the current data, and `state_mismatch` means a prior look was forced past a count or config mismatch.
+- When `--state` is used, `analysis_settings.sequential_state` carries `look_number`, `stopping_rule`, `decision_e_values`, `running_max_look_numbers`, and `running_intervals` alongside this look's own `e_value` and `ci_low`/`ci_high`.
 - When running in `--method bayesian` instead of `--method sequential`, `interpret` reads `probability_best`, `probability_beats_control`, `expected_loss`, and `multi_arm_expected_loss` from `comparisons` and `bayesian_arms` (see [Agent output contract](agents.md#agent-output-contract)).
 - Passing `--no-config` ensures a `pyproject.toml` in the container working directory cannot silently alter inference settings or column mappings.
 
@@ -491,11 +516,12 @@ You can test the exact `ablift srm` and `ablift analyze` steps from the workflow
 # 1. Standalone SRM check on the exposed user counts
 ablift srm --visitors control=24000,new_checkout=24150,express_pay=23890
 
-# 2. Sequential ARPU analysis on the wide export with named columns, JSON output, and Markdown audit report
+# 2. Sequential ARPU analysis on the wide export with named columns, state file, JSON output, and Markdown audit report
 ablift analyze examples/warehouse_export.csv \
   --columns variant=variant_name,visitors=exposed_users,conversions=converters,revenue_sum=revenue_sum,revenue_sum_squares=revenue_sum_squares,is_control=is_control \
   --method sequential \
   --experiment-name exp_checkout_42 \
+  --state exp_checkout_42.state.json \
   --recommend \
   --no-config \
   --output pipeline-result.json \
@@ -506,16 +532,21 @@ To run the same export for `conversion_rate` instead of `arpu`, drop the two rev
 
 ## 4. Tracking look history across scheduled runs
 
-`ablift` is currently **stateless between looks**: every invocation evaluates only the file you pass in. Keep two things in mind when scheduling daily sequential runs:
+Use `ablift analyze --method sequential --state <experiment_id>.state.json` and persist that state file in S3 (as in `s3://<bucket>/state/<experiment_id>.state.json` above) between daily scheduled runs: download it before calling `ablift analyze` (ignoring `404`/`NoSuchKey` on look 1) and upload the updated file back in `report` after a successful run.
 
-1. **Always pass cumulative data from experiment start.** mSPRT always-valid confidence intervals and e-values stay valid under repeated daily peeking only when each snapshot contains cumulative counts and sums since the experiment launched, not day-only increments.
-2. **Persist look history outside `ablift`.** Store a per-date record (as in `history/<experiment_id>/<date>.json` above, or a table in your warehouse/database) containing the date, total visitors, per-variant lifts/intervals/e-values, `risk_flags`, `recommendation.action`, and the S3 URI of the Markdown audit report. That gives reviewers the full trajectory over time and lets the orchestrator avoid re-opening an experiment after a human has already approved a ship or stop decision.
+Keep these rules in mind when scheduling daily sequential runs:
 
-Built-in sequential state tracking across looks is tracked in [issue #11](https://github.com/Fabio-RibeiroB/ablift/issues/11).
+1. **Always pass cumulative data from experiment start.** mSPRT always-valid confidence intervals and e-values hold under repeated daily peeking only on cumulative counts and sums since launch. `--state` enforces this automatically: if any arm's count decreases relative to any earlier look, or if `experiment_name`, `primary_metric`, `alpha`, `correction`, CUPED usage, arms, or `sequential_tau` change, `ablift` exits `1` without modifying the state file.
+2. **Keep `--experiment-name` stable across daily exports.** CSV and XLSX inputs default their experiment name to the filename, so date-stamped files like `2026-05-01.csv` and `2026-05-02.csv` must pass `--experiment-name <experiment_id>` to match the stored state.
+3. **First-look `sequential_tau` pinning and running stopping rules.** Look 1 pins the default `sequential_tau` (once counts are non-sparse) so subsequent looks run a fixed test, and under stopping rules that support repeated looks (`bonferroni`, `holm`, `none`, or 1-treatment `bh`/`ebh`), `significant`, `p_value`, and the running confidence interval carry forward via the running maximum e-value.
+4. **Never pass `--force` by default in automated pipelines.** `--force` records a mismatched look anyway and permanently adds `state_mismatch` to `risk_flags` for that look and every subsequent look. Treat a non-zero exit from `--state` as a data-pipeline alert for a human to inspect.
+5. **Pair with orchestrator state for lifecycle control.** Keep a lightweight per-date record (such as `history/<experiment_id>/<date>.json` or a warehouse table) if you also want to log SRM-halted runs and prevent the scheduler from re-opening an experiment after a human has already approved a ship or stop decision.
+
+See [Sequential looks (`--state`)](methods.md#sequential-looks---state) for full semantics and `ablift schema sequential-state` for the state file's JSON Schema.
 
 ## Related docs
 
 - [Reference SQL](sql.md) — ANSI SQL patterns and common aggregation traps
 - [Inputs](inputs.md) — JSON contract, `--columns` for wide exports, CUPED, and statistical guardrails
 - [Agents and automation](agents.md) — JSON Schemas, exit codes, and full output field reference
-- [Statistical methods](methods.md) — sequential mSPRT, multiple-comparison corrections, and standalone SRM checks
+- [Statistical methods](methods.md) — sequential mSPRT, `--state` look tracking, multiple-comparison corrections, and standalone SRM checks

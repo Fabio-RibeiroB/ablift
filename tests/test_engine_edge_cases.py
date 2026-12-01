@@ -632,9 +632,8 @@ class SrmExpectedSplitTests(unittest.TestCase):
             [0.5, None],
             [True, False],
         ):
-            with self.subTest(bad=bad):
-                with self.assertRaises(ValueError):
-                    run(two_arm(40, 45, 1000), expected_split=bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run(two_arm(40, 45, 1000), expected_split=bad)
 
     def test_rejects_invalid_expected_split_dict(self):
         for bad, pattern in (
@@ -649,15 +648,16 @@ class SrmExpectedSplitTests(unittest.TestCase):
             ({"control": 0.5, "v1": "0.5"}, "positive number"),
             ({"control": 0.5, "v1": True}, "positive number"),
         ):
-            with self.subTest(bad=bad):
-                with self.assertRaisesRegex(ValueError, pattern):
-                    run(two_arm(40, 45, 1000), expected_split=bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, pattern):
+                run(two_arm(40, 45, 1000), expected_split=bad)
 
     def test_rejects_non_list_non_dict_expected_split(self):
         for bad in ("0.5,0.5", 0.5, True):
-            with self.subTest(bad=bad):
-                with self.assertRaisesRegex(ValueError, "list of positive weights or a mapping"):
-                    run(two_arm(40, 45, 1000), expected_split=bad)
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(ValueError, "list of positive weights or a mapping"),
+            ):
+                run(two_arm(40, 45, 1000), expected_split=bad)
 
     def test_rejects_overflowing_or_underflowing_weight_ratios(self):
         with self.assertRaisesRegex(ValueError, "finite and positive"):
@@ -1116,9 +1116,11 @@ class PlanningEdgeCases(unittest.TestCase):
 
     def test_n_variants_one_errors_everywhere(self):
         for fn in (fixed_horizon_duration_conversion, sequential_duration_conversion):
-            with self.subTest(fn=fn.__name__):
-                with self.assertRaisesRegex(ValueError, "n_variants must be at least 2"):
-                    fn(0.04, 0.1, 1000, n_variants=1)
+            with (
+                self.subTest(fn=fn.__name__),
+                self.assertRaisesRegex(ValueError, "n_variants must be at least 2"),
+            ):
+                fn(0.04, 0.1, 1000, n_variants=1)
         with self.assertRaisesRegex(ValueError, "n_variants must be at least 2"):
             bayesian_duration_conversion(0.04, 0.1, 1000, n_variants=1)
 
@@ -1131,9 +1133,11 @@ class PlanningEdgeCases(unittest.TestCase):
         )
         for fn in (fixed_horizon_duration_conversion, sequential_duration_conversion):
             for kw, msg in cases:
-                with self.subTest(fn=fn.__name__, kw=kw):
-                    with self.assertRaisesRegex(ValueError, msg):
-                        fn(0.04, 0.1, 1000, **kw)
+                with (
+                    self.subTest(fn=fn.__name__, kw=kw),
+                    self.assertRaisesRegex(ValueError, msg),
+                ):
+                    fn(0.04, 0.1, 1000, **kw)
 
     def test_traffic_and_baseline_validation(self):
         with self.assertRaisesRegex(ValueError, "daily_total_traffic"):
@@ -1141,9 +1145,11 @@ class PlanningEdgeCases(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "daily_total_traffic"):
             bayesian_duration_conversion(0.04, 0.1, -5)
         for b in (0.0, 1.0, -0.1):
-            with self.subTest(baseline=b):
-                with self.assertRaisesRegex(ValueError, "baseline_rate"):
-                    fixed_horizon_duration_conversion(b, 0.1, 1000)
+            with (
+                self.subTest(baseline=b),
+                self.assertRaisesRegex(ValueError, "baseline_rate"),
+            ):
+                fixed_horizon_duration_conversion(b, 0.1, 1000)
 
     def test_sequential_tau_override_changes_n(self):
         default = sequential_duration_conversion(0.04, 0.10, 20_000)

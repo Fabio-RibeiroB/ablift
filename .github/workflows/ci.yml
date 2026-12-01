@@ -7,6 +7,10 @@ on:
     # Defaults plus label changes, so adding or removing no-changelog re-runs the gate.
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   lint:
     runs-on: ubuntu-latest

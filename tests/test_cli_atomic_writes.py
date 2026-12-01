@@ -68,7 +68,7 @@ def full_disk(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every file ablift.cli opens for writing runs out of space halfway through."""
 
     def fake_open(file, mode="r", *args, **kwargs):
-        handle = builtins.open(file, mode, *args, **kwargs)
+        handle = builtins.open(file, mode, *args, **kwargs)  # noqa: SIM115
         return _FullDisk(handle) if any(flag in mode for flag in "wxa") else handle
 
     monkeypatch.setattr(cli_module, "open", fake_open, raising=False)

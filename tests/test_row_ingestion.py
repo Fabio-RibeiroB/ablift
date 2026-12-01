@@ -131,9 +131,11 @@ class SameResultsAsPerRowReading(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.csv"
             path.write_bytes(b"a,b\n" + b"x,1\n" * 5000 + b"\xff,1\n")
-            with path.open(encoding="utf-8-sig", newline="") as f:
-                with self.assertRaises(UnicodeDecodeError) as expected:
-                    list(csv.DictReader(f))
+            with (
+                path.open(encoding="utf-8-sig", newline="") as f,
+                self.assertRaises(UnicodeDecodeError) as expected,
+            ):
+                list(csv.DictReader(f))
             with self.assertRaises(UnicodeDecodeError) as actual:
                 read_table(str(path))
             self.assertEqual(str(actual.exception), str(expected.exception))

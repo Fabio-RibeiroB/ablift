@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, Any
 
-__all__ = ["analyze", "parse_payload", "build_markdown_report", "__version__"]
+__all__ = ["__version__", "analyze", "build_markdown_report", "parse_payload"]
 
 if TYPE_CHECKING:
     __version__: str

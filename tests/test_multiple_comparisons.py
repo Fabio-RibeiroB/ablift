@@ -122,7 +122,7 @@ def test_e_value_threshold_rejects_a_nan_e_value_never() -> None:
     for correction in ("none", "bonferroni", "holm", "bh", "ebh"):
         threshold = e_value_threshold([math.nan, 1e6], ALPHA, correction)
         assert not math.nan >= threshold
-        assert 1e6 >= threshold
+        assert threshold <= 1e6
 
 
 def test_e_bh_matches_hand_computation() -> None:
