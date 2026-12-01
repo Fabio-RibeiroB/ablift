@@ -64,7 +64,7 @@ Output JSON starts with `"schema_version": "1"` (for `analyze`, `duration`, `pow
 
 `srm` includes `passed`, `p_value`, `observed`, `expected`, `expected_proportions` (normalized to sum to `1.0`), and `reason`.
 
-`risk_flags` is a top-level list of strings that is **always present** (empty when nothing was flagged), even when `recommendation` is `null` (e.g. `srm_detected`, `guardrail_failure`, `some_variants_guardrail_failure`, `covariate_imbalance`, `heavy_tailed_revenue`, `sparse_conversions`, `state_mismatch`, `stale_sequential_tau`; `relative_expected_loss_undefined` appears only in an opted-in recommendation).
+`risk_flags` is a top-level list of strings that is **always present** (empty when nothing was flagged), even when `recommendation` is `null` (e.g. `srm_detected`, `guardrail_failure`, `some_variants_guardrail_failure`, `covariate_imbalance`, `heavy_tailed_revenue`, `insufficient_arpu_variance`, `sparse_conversions`, `state_mismatch`, `stale_sequential_tau`; `relative_expected_loss_undefined` appears only in an opted-in recommendation).
 
 Each entry in `comparisons` has:
 - `control_rate`, `treatment_rate`, `absolute_lift`, `relative_lift` (`absolute_lift / |control_rate|`, using the unadjusted control mean under CUPED). `relative_lift`, `relative_ci_low` and `relative_ci_high` are `null` when the control mean is 0 (or within summation rounding of 0), since a change relative to 0 is undefined; use `absolute_lift` and `ci_low`/`ci_high` then

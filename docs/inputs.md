@@ -55,13 +55,13 @@ For analysis inputs:
 - `alpha` must be in `(0, 1)`; `sequential_tau` (top-level, per secondary metric or per statistical guardrail) must be a positive finite number, and is only valid for `sequential`
 - for `arpu`, each variant must also include `revenue_sum` and `revenue_sum_squares`
 - for `ratio`, each variant must include `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, and `numerator_denominator_sum`
-- every sum and sum of squares (ARPU, ratio and CUPED fields) must be a finite number no larger than `1e150` in magnitude, so that squaring it cannot overflow; rescale larger values (for example to thousands of the unit), which leaves sequential and fixed-horizon results unchanged. Counts (`visitors`, `conversions`) above `1e150` are rejected too, in `ablift analyze` and `ablift srm`. An analysis whose inputs are still too extreme to compute exits `1` with an `Error:` naming the problem rather than emitting `NaN` or `Infinity`
+- every sum and sum of squares (ARPU, ratio and CUPED fields) must be a finite number no larger than `1e150` in magnitude, so that squaring it cannot overflow; rescale larger values (for example to thousands of the unit), which leaves statistical results unchanged (for Bayesian decisions, use `max_relative_expected_loss` or rescale `max_expected_loss`). Counts (`visitors`, `conversions`) above `1e150` are rejected too, in `ablift analyze` and `ablift srm`. An analysis whose inputs are still too extreme to compute exits `1` with an `Error:` naming the problem rather than emitting `NaN` or `Infinity`
 
 Bayesian defaults:
 - posterior sample count defaults to `50000`, and `samples × variants` may not exceed 20,000,000 (about 160 MB per array); larger values are rejected with the maximum for your variant count
 - random seed defaults to `7`
 - conversion-rate prior is `Beta(1, 1)`
-- ARPU prior is a weak `Normal-Inverse-Gamma` prior with `mu0=0`, `kappa0=1e-6`, `alpha0=1`, `beta0=1`
+- ARPU (and CUPED) prior is a weakly informative, scale-invariant `Normal-Inverse-Gamma` prior with `mu0=0`, `kappa0=1e-6`, `alpha0=1e-6`, and `beta0 = alpha0 * s2_pool` (where `s2_pool` is the pooled within-arm sample variance across arms, or `0` when all arms have zero variance or a single visitor)
 - ratio posterior uses an asymptotic normal approximation parameterized by the Delta-method variance (`delta_normal_asymptotic`)
 
 Opt-in recommendations (all methods):

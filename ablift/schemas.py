@@ -874,7 +874,15 @@ def build_analyze_output_schema() -> dict[str, Any]:
                             "when neither ran."
                         ),
                     },
-                    "priors": {"type": "object"},
+                    "priors": {
+                        "type": "object",
+                        "description": (
+                            "Prior family and resolved parameters used for Bayesian inference "
+                            "(for ARPU and CUPED, a weakly informative scale-invariant "
+                            "Normal-Inverse-Gamma prior with beta0 scaled to the pooled "
+                            "within-arm sample variance)."
+                        ),
+                    },
                     "decision_policy": {
                         "type": "object",
                         "properties": {

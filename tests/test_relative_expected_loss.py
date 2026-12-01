@@ -118,7 +118,7 @@ def test_rare_funnel_absolute_default_is_a_no_op_relative_threshold_binds():
 # --- unit invariance -----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("scale", [1e-3, 1.0, 1e3, 1e6])
+@pytest.mark.parametrize("scale", [1e-9, 1e-6, 1e-4, 1e-3, 1.0, 1e3, 1e6, 1e9])
 def test_relative_decision_is_unit_invariant(scale):
     base = _run(
         _arpu_variants(20_000, (120.0, 122.7), 150.0), "arpu", max_relative_expected_loss=0.01
@@ -130,6 +130,9 @@ def test_relative_decision_is_unit_invariant(scale):
     )
     assert _action(scaled) == _action(base) == "ship_v1"
     assert _thresholds(scaled)["max_expected_loss"] == pytest.approx(1.2 * scale)
+    assert scaled["comparisons"][0]["probability_beats_control"] == pytest.approx(
+        base["comparisons"][0]["probability_beats_control"], abs=1e-12
+    )
 
 
 @pytest.mark.parametrize("scale", [1e-2, 1e2])
@@ -470,7 +473,7 @@ def test_conversion_plan_applies_relative_threshold_to_planned_baseline():
     assert absolute.assumptions["max_relative_expected_loss"] is None
 
 
-@pytest.mark.parametrize("scale", [1e-2, 1.0, 1e2])
+@pytest.mark.parametrize("scale", [1e-6, 1e-4, 1e-2, 1.0, 1e2, 1e6])
 def test_arpu_plan_is_unit_invariant_under_relative_threshold(scale):
     plan = bayesian_duration_arpu(
         baseline_mean=120.0 * scale,
