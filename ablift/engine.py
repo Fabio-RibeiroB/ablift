@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from statistics import NormalDist
 from typing import TYPE_CHECKING, Any, TypeGuard, overload
 
 import numpy as np
 
 from .models import (
+    SCHEMA_VERSION,
     AnalysisInput,
     AnalysisResult,
     AnalysisSettings,
@@ -250,8 +253,17 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "samples",
         "random_seed",
         "input_interpretation",
+        "look_id",
     }
 )
+
+
+def _validate_look_id(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("look_id must be a non-empty string.")
+    return value.strip()
 
 
 DEFAULT_SAMPLES = 50000
@@ -380,6 +392,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
 
     samples = payload.get("samples")
     random_seed = payload.get("random_seed")
+    look_id = _validate_look_id(payload.get("look_id"))
     return AnalysisInput(
         experiment_name=payload.get("experiment_name") or "experiment",
         method=method,
@@ -395,6 +408,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         samples=DEFAULT_SAMPLES if samples is None else samples,
         input_interpretation=input_interpretation,
         expected_split=payload.get("expected_split"),
+        look_id=look_id,
     )
 
 
@@ -596,6 +610,39 @@ def validate_input(inp: AnalysisInput) -> None:
         _validate_sequential_tau(sec.sequential_tau, inp.method, label)
         _resolve_submetric_variants(inp.variants, sec.variants, sec.metric, label)
 
+    _validate_look_id(inp.look_id)
+
+
+def compute_input_hash(inp: AnalysisInput) -> str:
+    """Deterministic SHA-256 hash of the canonicalized statistical input payload.
+
+    Excludes ``look_id`` and ``input_interpretation`` so identical data with different
+    look identifiers or source paths produces the same hash.
+    """
+    canonical_payload = {
+        "experiment_name": inp.experiment_name,
+        "method": inp.method,
+        "primary_metric": inp.primary_metric,
+        "alpha": inp.alpha,
+        "sequential_tau": inp.sequential_tau,
+        "correction": inp.correction,
+        "variants": [asdict(v) for v in inp.variants],
+        "guardrails": [asdict(g) for g in inp.guardrails],
+        "secondary_metrics": [asdict(s) for s in inp.secondary_metrics],
+        "expected_split": inp.expected_split,
+        "decision_policy": asdict(inp.decision_policy),
+        "samples": inp.samples,
+        "random_seed": inp.random_seed,
+    }
+    canonical_json = json.dumps(
+        canonical_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    return "sha256:" + hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
 
 def _validate_correction(method: str, correction: str | None) -> None:
     if correction is None:
@@ -621,19 +668,190 @@ def effective_correction(inp: AnalysisInput) -> str:
     return "none" if inp.method == "bayesian" else "bonferroni"
 
 
-def analyze(inp: AnalysisInput, *, history: LookHistory | None = None) -> AnalysisResult:
+def _resolve_arpu_tail_diagnostics(
+    inp: AnalysisInput,
+    input_interpretation: dict[str, Any],
+) -> dict[str, Any] | None:
+    if inp.primary_metric != "arpu":
+        return None
+    tail_diag = input_interpretation.get("arpu_tail_diagnostics")
+    if isinstance(tail_diag, dict):
+        return tail_diag
+    return aggregated_arpu_tail_diagnostics(
+        [
+            (
+                v.name,
+                v.visitors,
+                float(v.revenue_sum or 0.0),
+                float(v.revenue_sum_squares or 0.0),
+            )
+            for v in inp.variants
+        ]
+    )
+
+
+def _is_bayesian_aa_flagged(comp: ComparisonResult, alpha: float) -> bool:
+    if comp.probability_beats_control is None:
+        return False
+    # Exact zero-difference zero-width intervals (e.g. identical zero-variance arms where
+    # P(treatment > control) == 0.0) represent exact null equality, not an A/A failure.
+    if comp.absolute_lift == 0.0 and comp.ci_low == 0.0 and comp.ci_high == 0.0:
+        return False
+    half_alpha = alpha / 2.0
+    return (
+        comp.probability_beats_control >= 1.0 - half_alpha
+        or comp.probability_beats_control <= half_alpha
+    )
+
+
+def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, Any]:
+    """Evaluate A/A pre-period validation checks on a completed analysis result."""
+    srm_passed = bool(result.srm.passed)
+    cuped = result.analysis_settings.input_interpretation.get("cuped")
+    covariate_balanced: bool | None = (
+        not bool(cuped.get("covariate_imbalanced")) if isinstance(cuped, dict) else None
+    )
+    if inp.method in {"fixed", "sequential"}:
+        flagged_variants = [c.treatment for c in result.comparisons if c.significant]
+    else:
+        flagged_variants = [
+            c.treatment for c in result.comparisons if _is_bayesian_aa_flagged(c, inp.alpha)
+        ]
+    null_preserved = len(flagged_variants) == 0
+    passed = srm_passed and null_preserved and (covariate_balanced is not False)
+    if passed:
+        if covariate_balanced is True:
+            reason = (
+                "A/A validation passed: no SRM, pre-experiment covariate is balanced, and no "
+                "variant showed a false-positive difference from control."
+            )
+        else:
+            reason = (
+                "A/A validation passed: no SRM and no variant showed a false-positive difference "
+                "from control."
+            )
+    else:
+        failures: list[str] = []
+        if not srm_passed:
+            failures.append(f"SRM detected (p={result.srm.p_value:.6g})")
+        if covariate_balanced is False:
+            failures.append("CUPED pre-experiment covariate imbalance detected")
+        if not null_preserved:
+            failures.append(
+                f"false-positive difference detected for variant(s): {', '.join(flagged_variants)}"
+            )
+        reason = f"A/A validation failed: {'; '.join(failures)}."
+    return {
+        "srm_passed": srm_passed,
+        "covariate_balanced": covariate_balanced,
+        "flagged_variants": flagged_variants,
+        "null_preserved": null_preserved,
+        "passed": passed,
+        "reason": reason,
+    }
+
+
+def validate_analysis_input(
+    inp: AnalysisInput, *, history: LookHistory | None = None
+) -> dict[str, Any]:
+    """Run input validation and data-quality checks without statistical inference."""
+    try:
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            out = _validate_analysis_input(inp, history=history)
+    except OverflowError as exc:
+        raise ValueError(
+            "The input values are too large to validate without numerical overflow. Rescale "
+            "them (for example to thousands of the unit)."
+        ) from exc
+    _reject_non_finite(out, path="validation")
+    return out
+
+
+def _validate_analysis_input(
+    inp: AnalysisInput, *, history: LookHistory | None = None
+) -> dict[str, Any]:
+    validate_input(inp)
+    if history is not None and inp.method != "sequential":
+        raise ValueError("A sequential state file only applies when method is 'sequential'.")
+    control, treatments = _split_arms(inp.variants)
+
+    cuped_arms: dict[str, CupedArm] | None = None
+    cuped_diag: dict[str, Any] | None = None
+    if _has_cuped(inp.variants):
+        cuped_arms, cuped_diag = _compute_cuped_for_input(inp)
+
+    srm_result = evaluate_srm(inp.variants, expected_split=inp.expected_split)
+    tail_diag = _resolve_arpu_tail_diagnostics(inp, inp.input_interpretation)
+
+    risk_flags: list[str] = []
+    if not srm_result.passed:
+        risk_flags.append("srm_detected")
+    if cuped_diag is not None and cuped_diag.get("covariate_imbalanced"):
+        risk_flags.append("covariate_imbalance")
+    if tail_diag is not None and tail_diag.get("heavy_tailed"):
+        risk_flags.append("heavy_tailed_revenue")
+    if (
+        inp.method == "fixed"
+        and inp.primary_metric == "conversion_rate"
+        and cuped_arms is None
+        and any(_is_sparse_table(control, t) for t in treatments)
+    ):
+        risk_flags.append("sparse_conversions")
+    if (
+        inp.method == "bayesian"
+        and inp.primary_metric == "arpu"
+        and cuped_arms is None
+        and any(v.visitors < 2 for v in (control, *treatments))
+    ):
+        risk_flags.append("insufficient_arpu_variance")
+    if inp.method == "fixed" and inp.look_id is not None:
+        risk_flags.append("fixed_horizon_peeking")
+    if history is not None and history.compromised:
+        risk_flags.append("state_mismatch")
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "valid": True,
+        "experiment_name": inp.experiment_name,
+        "method": inp.method,
+        "primary_metric": inp.primary_metric,
+        "control_variant": control.name,
+        "variants": [
+            {"name": v.name, "visitors": v.visitors, "is_control": v.is_control}
+            for v in inp.variants
+        ],
+        "input_hash": compute_input_hash(inp),
+        "look_id": _validate_look_id(inp.look_id),
+        "run_at": None,
+        "config_source": None,
+        "srm": asdict(srm_result),
+        "cuped": cuped_diag,
+        "arpu_tail_diagnostics": tail_diag,
+        "risk_flags": risk_flags,
+    }
+
+
+def analyze(
+    inp: AnalysisInput,
+    *,
+    history: LookHistory | None = None,
+    aa_mode: bool = False,
+) -> AnalysisResult:
     """Analyze an experiment; inputs too extreme to compute with raise ``ValueError``.
 
     ``history`` (sequential only) holds the earlier looks of the same experiment, from a
     ``--state`` file: tau stays as it was at the first look, and the verdict is decided on the
     running maximum e-value when the correction allows it (see ``ablift.state``).
 
+    When ``aa_mode`` is True, recommendations are disabled and ``result.aa_check`` reports
+    SRM, CUPED covariate balance, and null-preservation checks across arms.
+
     numpy's overflow and invalid-value warnings are silenced: any NaN or infinity they would
     warn about that reaches the result is rejected below with a clear message instead.
     """
     try:
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            result = _analyze(inp, history)
+            result = _analyze(inp, history, aa_mode=aa_mode)
     except OverflowError as exc:
         raise ValueError(
             "The input values are too large to analyze without numerical overflow. Rescale "
@@ -658,7 +876,18 @@ def _reject_non_finite(value: Any, path: str = "result") -> None:
             _reject_non_finite(item, f"{path}[{i}]")
 
 
-def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> AnalysisResult:
+def _analyze(
+    inp: AnalysisInput,
+    history: LookHistory | None = None,
+    *,
+    aa_mode: bool = False,
+) -> AnalysisResult:
+    if aa_mode and history is not None:
+        raise ValueError("A/A mode cannot be combined with a sequential state file.")
+    if aa_mode and inp.decision_policy.enabled:
+        inp = replace(
+            inp, decision_policy=DecisionPolicy(enabled=False, thresholds=None, source="none")
+        )
     validate_input(inp)
     if history is not None and inp.method != "sequential":
         raise ValueError("A sequential state file only applies when method is 'sequential'.")
@@ -688,13 +917,17 @@ def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> Analysis
         )
     secondary_results = evaluate_secondary_metrics(inp)
 
-    recommendation = recommend(
-        inp,
-        comparisons,
-        guardrails_passed,
-        srm_result,
-        guardrails=guardrail_results,
-        decision_e_values=decision_e_values,
+    recommendation = (
+        None
+        if aa_mode
+        else recommend(
+            inp,
+            comparisons,
+            guardrails_passed,
+            srm_result,
+            guardrails=guardrail_results,
+            decision_e_values=decision_e_values,
+        )
     )
 
     input_interpretation = dict(inp.input_interpretation)
@@ -715,21 +948,9 @@ def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> Analysis
         if cuped_diag.get("covariate_imbalanced"):
             data_risk_flags.append("covariate_imbalance")
 
-    if inp.primary_metric == "arpu":
-        tail_diag = input_interpretation.get("arpu_tail_diagnostics")
-        if not isinstance(tail_diag, dict):
-            tail_diag = aggregated_arpu_tail_diagnostics(
-                [
-                    (
-                        v.name,
-                        v.visitors,
-                        float(v.revenue_sum or 0.0),
-                        float(v.revenue_sum_squares or 0.0),
-                    )
-                    for v in inp.variants
-                ]
-            )
-            input_interpretation["arpu_tail_diagnostics"] = tail_diag
+    tail_diag = _resolve_arpu_tail_diagnostics(inp, input_interpretation)
+    if tail_diag is not None:
+        input_interpretation["arpu_tail_diagnostics"] = tail_diag
         if tail_diag.get("heavy_tailed"):
             data_risk_flags.append("heavy_tailed_revenue")
 
@@ -748,6 +969,9 @@ def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> Analysis
         and any(v.visitors < 2 for v in (control, *treatments))
     ):
         data_risk_flags.append("insufficient_arpu_variance")
+
+    if inp.method == "fixed" and inp.look_id is not None:
+        data_risk_flags.append("fixed_horizon_peeking")
 
     if history is not None and history.compromised:
         data_risk_flags.append("state_mismatch")
@@ -771,7 +995,7 @@ def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> Analysis
         inp, input_interpretation=input_interpretation, cuped_arms=cuped_arms
     )
     analysis_settings.sequential_state = sequential_state
-    return AnalysisResult(
+    result = AnalysisResult(
         experiment_name=inp.experiment_name,
         method=inp.method,
         analysis_settings=analysis_settings,
@@ -785,6 +1009,12 @@ def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> Analysis
         secondary_metrics=secondary_results,
         risk_flags=top_risk_flags,
     )
+    if aa_mode:
+        aa_check = evaluate_aa_check(result, inp)
+        result.aa_check = aa_check
+        if not aa_check["passed"] and "aa_validation_failed" not in result.risk_flags:
+            result.risk_flags.append("aa_validation_failed")
+    return result
 
 
 def _validate_weight(value: object, label: str) -> float:
@@ -1582,6 +1812,9 @@ def build_analysis_settings(
         priors=priors,
         decision_policy=policy,
         input_interpretation=interpretation,
+        input_hash=compute_input_hash(inp),
+        look_id=_validate_look_id(inp.look_id),
+        run_at=None,
     )
 
 

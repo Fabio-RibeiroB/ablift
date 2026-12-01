@@ -57,6 +57,13 @@ class StdinCliTests(unittest.TestCase):
         self.assertNotIn("Traceback", result.output)
         self.assertIsInstance(result.exception, SystemExit, repr(result.exception))
 
+    @staticmethod
+    def _without_run_at(raw: str) -> dict:
+        data = json.loads(raw)
+        if isinstance(data.get("analysis_settings"), dict):
+            data["analysis_settings"].pop("run_at", None)
+        return data
+
     def test_analyze_stdin_json_matches_file(self):
         raw = json.dumps(JSON_PAYLOAD)
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,7 +74,9 @@ class StdinCliTests(unittest.TestCase):
 
         self.assertEqual(from_file.exit_code, 0, from_file.output)
         self.assertEqual(from_stdin.exit_code, 0, from_stdin.output)
-        self.assertEqual(json.loads(from_stdin.output), json.loads(from_file.output))
+        self.assertEqual(
+            self._without_run_at(from_stdin.output), self._without_run_at(from_file.output)
+        )
 
     def test_analyze_stdin_json_explicit_format_and_bom(self):
         raw = "\ufeff" + json.dumps(JSON_PAYLOAD)
@@ -108,9 +117,9 @@ class StdinCliTests(unittest.TestCase):
 
         self.assertEqual(from_file.exit_code, 0, from_file.output)
         self.assertEqual(from_stdin.exit_code, 0, from_stdin.output)
-        data = json.loads(from_stdin.output)
+        data = self._without_run_at(from_stdin.output)
         self.assertEqual(data["experiment_name"], "stdin")
-        self.assertEqual(data, json.loads(from_file.output))
+        self.assertEqual(data, self._without_run_at(from_file.output))
 
     def test_analyze_stdin_csv_experiment_name_override(self):
         result = self.runner.invoke(
@@ -379,8 +388,10 @@ class StdinCliTests(unittest.TestCase):
 
         for res in (pos_csv, opt_csv, pos_json, opt_json):
             self.assertEqual(res.exit_code, 0, res.output)
-        self.assertEqual(json.loads(pos_csv.output), json.loads(opt_csv.output))
-        self.assertEqual(json.loads(pos_json.output), json.loads(opt_json.output))
+        self.assertEqual(self._without_run_at(pos_csv.output), self._without_run_at(opt_csv.output))
+        self.assertEqual(
+            self._without_run_at(pos_json.output), self._without_run_at(opt_json.output)
+        )
 
     def test_analyze_both_positional_and_flag_is_usage_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -405,7 +416,7 @@ class StdinCliTests(unittest.TestCase):
             cli, ["analyze", "-", "--samples", "2000"], input="\ufeff" + CSV_AGGREGATED
         )
         self.assertEqual(res_csv.exit_code, 0, res_csv.output)
-        csv_data = json.loads(res_csv.output)
+        csv_data = self._without_run_at(res_csv.output)
         self.assertEqual(csv_data["experiment_name"], "stdin")
         self.assertEqual(csv_data["analysis_settings"]["primary_metric"], "conversion_rate")
 
@@ -424,7 +435,7 @@ class StdinCliTests(unittest.TestCase):
             cli, ["analyze", "--input", "-", "--samples", "2000"], input=CSV_AGGREGATED
         )
         self.assertEqual(res_opt_dash_csv.exit_code, 0, res_opt_dash_csv.output)
-        self.assertEqual(json.loads(res_opt_dash_csv.output), csv_data)
+        self.assertEqual(self._without_run_at(res_opt_dash_csv.output), csv_data)
 
     def test_analyze_dash_detects_a_json_array_as_json(self):
         res = self.runner.invoke(cli, ["analyze", "-"], input="[1, 2]")

@@ -61,7 +61,7 @@ Bayesian defaults:
 - posterior sample count defaults to `50000`, and `samples × variants` may not exceed 20,000,000 (about 160 MB per array); larger values are rejected with the maximum for your variant count
 - random seed defaults to `7`
 - conversion-rate prior is `Beta(1, 1)`
-- ARPU (and CUPED) prior is a weakly informative, scale-invariant `Normal-Inverse-Gamma` prior with `mu0=0`, `kappa0=1e-6`, `alpha0=1e-6`, and `beta0 = alpha0 * s2_pool` (where `s2_pool` is the pooled within-arm sample variance across arms, or `0` when all arms have zero variance or a single visitor)
+- ARPU (and CUPED) prior is a weakly informative, scale-invariant `Normal-Inverse-Gamma` prior with `mu0=0`, `kappa0=1e-6`, `alpha0=1e-6`, and `beta0 = alpha0 * s2_pool` (where `s2_pool` is the pooled within-arm sample variance across arms, or `0` when all arms have zero variance or a single visitor; single-visitor ARPU arms with `visitors < 2` use a unit-information variance prior `alpha0 = 0.5`)
 - ratio posterior uses an asymptotic normal approximation parameterized by the Delta-method variance (`delta_normal_asymptotic`)
 
 Opt-in recommendations (all methods):
@@ -76,7 +76,7 @@ Sequential defaults:
 
 Fixed-horizon defaults (`--method fixed`):
 - `alpha` defaults to `0.05` (Bonferroni-adjusted across `n_variants - 1` comparisons, matching `ablift duration --method fixed`; pick another [correction](methods.md#multiple-comparisons) with `--correction`).
-- **Single-look assumption:** fixed-horizon p-values and confidence intervals are only valid when evaluated **once** at the planned end of the test. Do not peek repeatedly with `--method fixed`; use `--method sequential` for ongoing monitoring.
+- **Single-look assumption:** fixed-horizon p-values and confidence intervals are only valid when evaluated **once** at the planned end of the test. Do not peek repeatedly with `--method fixed`; supplying `--look-id` (or JSON `look_id`) with `--method fixed` adds `fixed_horizon_peeking` to `risk_flags`. Use `--method sequential --state` for ongoing monitoring.
 
 Method-scoped CLI flag validation:
 - `--sequential-tau` is rejected with exit code 2 unless `--method sequential` is active.
@@ -93,6 +93,7 @@ Internal field meanings:
 
 Top-level fields:
 - `experiment_name` (str)
+- `look_id` (optional non-empty str; CLI `--look-id`): caller-supplied identifier for this look, echoed in `analysis_settings.look_id` and excluded from `analysis_settings.input_hash`. With `method: "fixed"`, adds `fixed_horizon_peeking` to `risk_flags`
 - `method` (`"bayesian"`, `"sequential"`, or `"fixed"`)
 - `primary_metric` (`"conversion_rate"`, `"arpu"`, or `"ratio"`)
 - `alpha` (float, default `0.05`)

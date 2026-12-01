@@ -150,7 +150,11 @@ class OutputFileTests(TmpDirCase):
                 dash_exists = (self.dir / "-").exists()
             self.assertEqual(dashed.exit_code, 0, dashed.output)
             self.assertFalse(dash_exists, "must not create a literal '-' file")
-            self.assertEqual(json.loads(dashed.output), json.loads(plain.output))
+            got, want = json.loads(dashed.output), json.loads(plain.output)
+            for payload in (got, want):
+                if isinstance(payload.get("analysis_settings"), dict):
+                    payload["analysis_settings"].pop("run_at", None)
+            self.assertEqual(got, want)
 
     def test_duration_output_creates_nested_dirs(self):
         out = self.dir / "x" / "y" / "plan.json"

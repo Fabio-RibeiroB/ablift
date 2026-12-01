@@ -91,6 +91,7 @@ class AnalysisInput:
     samples: int = 50000
     input_interpretation: dict[str, Any] = field(default_factory=dict)
     expected_split: list[float] | dict[str, float] | None = None
+    look_id: str | None = None
 
 
 @dataclass
@@ -105,10 +106,15 @@ class AnalysisSettings:
     priors: dict[str, Any]
     decision_policy: dict[str, Any]
     input_interpretation: dict[str, Any]
+    input_hash: str
     # The look's place in a --state history (sequential only); None without --state.
     sequential_state: dict[str, Any] | None = None
     # Absolute path of the pyproject.toml whose [tool.ablift] was applied; set by the CLI.
     config_source: str | None = None
+    # Caller-supplied identifier for this look (from JSON look_id or --look-id).
+    look_id: str | None = None
+    # UTC ISO-8601 timestamp (YYYY-MM-DDTHH:MM:SSZ) set by the CLI; None in pure-Python analyze().
+    run_at: str | None = None
 
 
 @dataclass
@@ -207,6 +213,7 @@ class AnalysisResult:
     bayesian_arms: list[BayesianArmSummary] | None = None
     secondary_metrics: list[SecondaryMetricResult] = field(default_factory=list)
     risk_flags: list[str] = field(default_factory=list)
+    aa_check: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, **asdict(self)}

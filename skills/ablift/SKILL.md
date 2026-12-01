@@ -7,11 +7,13 @@ description: Analyze A/B or A/B/n experiments, check sample ratio mismatch (SRM)
 
 ## Workflow
 
-### 1. Check SRM first
+### 1. Check SRM, validate inputs, and run A/A checks first
 
 Verify randomization health before trusting any lift estimate.
 
 - Visitor counts only: run `ablift srm --visitors 50000,48500` (pass `--expected-split 90,10` or `control=0.9,v1=0.1` for unequal allocations).
+- Pre-flight dry run: pass `--validate-only` on `ablift analyze` to validate inputs and surface SRM, CUPED, and ARPU tail diagnostics without running inference or mutating `--state` (matches `ablift schema validate-output`).
+- Pre-period A/A test: run `ablift analyze <file> --aa` to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
 - Full analysis: inspect `srm.passed` and top-level `risk_flags` in `ablift analyze` JSON first.
 - **Gate:** if `srm.passed` is `false`, or `srm_detected` or `covariate_imbalance` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first.
 
@@ -39,13 +41,15 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
 ### 4. Emit JSON for decisions, Markdown for humans
 
 - Write structured JSON (`--output result.json` or stdout) for programmatic checks and pair it with `--report report.md` (or `--report - --output result.json`) for a human audit trail (PR comments, tickets, stakeholder summaries).
-- Decide from the JSON fields: `srm.passed`, `guardrails_passed`, top-level `risk_flags`, and `comparisons` (plus `bayesian_arms` in Bayesian mode).
+- Decide from the JSON fields: `srm.passed`, `guardrails_passed`, top-level `risk_flags`, and `comparisons` (plus `bayesian_arms` in Bayesian mode, or `aa_check` under `--aa`).
+- Tag scheduled looks with `--look-id <id>` (echoed in `analysis_settings.look_id` alongside deterministic `analysis_settings.input_hash` and CLI `analysis_settings.run_at`).
 - Pass `--recommend` only when an automated verdict (`recommendation.action`) is wanted; otherwise `recommendation` is `null` by design so you evaluate against the user's own criteria.
 - Pass `--no-config` whenever you want a self-contained, reproducible run unaffected by any `./pyproject.toml` `[tool.ablift]` defaults, and check `analysis_settings.config_source`.
 
 ## Sharp edges
 
-- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, and `--samples` apply to `--method bayesian` only (all but `--samples` imply `--recommend`; pass at most one expected-loss flag); `--sequential-tau`, `--state` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`.
+- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, and `--samples` apply to `--method bayesian` only (all but `--samples` imply `--recommend`; pass at most one expected-loss flag); `--sequential-tau`, `--state` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`. `--validate-only` rejects `--report` and `--aa`; `--aa` rejects `--validate-only`, `--state`, `--force`, and recommendation flags.
+- **Fixed-horizon peeking warning:** supplying `--look-id` (or JSON `look_id`) with `--method fixed` adds `fixed_horizon_peeking` to `risk_flags` because fixed-horizon tests are valid only for a single planned look; switch to `--method sequential --state` for repeated looks.
 - **Repeated sequential looks:** pass the same `--state <experiment>.state.json` (and `--experiment-name` for per-day CSV files) on every look. A look whose cumulative counts went down or whose settings changed exits 1 naming the field; do not reach for `--force` to get past it, since it adds `state_mismatch` to every later look. `stale_sequential_tau` in `risk_flags` means the default tau pinned at an early look is more than 10x off the current data's: report it, and suggest a new state file with an explicit `--sequential-tau`.
 - **Stdout report pairing:** `--report -` requires `--output FILE` (otherwise exit 2) so Markdown and JSON never collide on stdout.
 - **Heavy-tailed revenue:** pass row-level ARPU data with `--winsorize Q` (e.g. `0.99`) when whales dominate revenue; aggregated ARPU cannot be winsorized after aggregation.
