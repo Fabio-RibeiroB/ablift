@@ -444,6 +444,47 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
                 self.schemas["analyze-output"],
             )
         )
+        self.assertTrue(
+            validate_json_schema(
+                {
+                    "look_id": "",
+                    "variants": [{"name": "a", "visitors": 10}, {"name": "b", "visitors": 10}],
+                },
+                self.schemas["analyze-input"],
+            )
+        )
+        self.assertTrue(
+            validate_json_schema(
+                {"schema_version": "1", "valid": False},
+                self.schemas["validate-output"],
+            )
+        )
+
+    def test_validate_output_and_aa_output_validate_against_schemas(self):
+        payload = {
+            "experiment_name": "schema_check",
+            "look_id": "day-1",
+            "method": "fixed",
+            "variants": [
+                {"name": "control", "visitors": 5000, "conversions": 200, "is_control": True},
+                {"name": "treatment", "visitors": 5000, "conversions": 205, "is_control": False},
+            ],
+        }
+        self._assert_valid(payload, "analyze-input")
+
+        val_res = self.runner.invoke(
+            cli, ["analyze", "-", "--no-config", "--validate-only"], input=json.dumps(payload)
+        )
+        self.assertEqual(val_res.exit_code, 0, val_res.output)
+        self._assert_valid(json.loads(val_res.output), "validate-output")
+
+        aa_res = self.runner.invoke(
+            cli, ["analyze", "-", "--no-config", "--aa"], input=json.dumps(payload)
+        )
+        self.assertEqual(aa_res.exit_code, 0, aa_res.output)
+        aa_data = json.loads(aa_res.output)
+        self.assertIsNotNone(aa_data["aa_check"])
+        self._assert_valid(aa_data, "analyze-output")
 
 
 class SchemaModelSyncTests(unittest.TestCase):

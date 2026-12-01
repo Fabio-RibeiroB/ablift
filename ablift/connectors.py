@@ -867,6 +867,7 @@ def _build_final_payload(
         "samples": defaults.get("samples"),
         "random_seed": defaults.get("random_seed"),
         "expected_split": defaults.get("expected_split"),
+        "look_id": defaults.get("look_id"),
         "variants": variants,
         "input_interpretation": interpretation,
     }

@@ -153,6 +153,10 @@ def _select_focal_comparison(result: AnalysisResult) -> tuple[ComparisonResult |
 
 
 def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
+    if result.aa_check is not None:
+        status = "Passed" if result.aa_check["passed"] else "Failed"
+        return f"- **A/A Validation**: {status} — {result.aa_check['reason']}"
+
     rec = result.recommendation
     if rec is not None:
         action = rec.action
@@ -457,6 +461,17 @@ def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None
 
 
 def _exec_next_step_bullet(result: AnalysisResult) -> str:
+    if result.aa_check is not None:
+        if result.aa_check["passed"]:
+            return (
+                "- **Next step**: Pre-period A/A checks passed; randomization and metric "
+                "instrumentation look healthy for an A/B rollout."
+            )
+        return (
+            "- **Next step**: Audit randomization, traffic splitting, metric instrumentation, "
+            "and pre-experiment covariate balance before launching an A/B test."
+        )
+
     rec = result.recommendation
     if rec is not None:
         if rec.action == "continue_collecting_data":
@@ -812,6 +827,8 @@ def build_markdown_report(result: AnalysisResult) -> str:
         f"- Primary metric: `{result.analysis_settings.primary_metric}`",
     ]
     settings = result.analysis_settings
+    if settings.look_id is not None:
+        lines.append(f"- Look ID: `{settings.look_id}`")
     if settings.config_source is not None:
         lines.append(f"- Project config: `{settings.config_source}`")
     if result.method == "bayesian":
@@ -856,6 +873,10 @@ def build_markdown_report(result: AnalysisResult) -> str:
         f"- Guardrails passed: `{result.guardrails_passed}`",
         f"- Risk flags: `{risk_flags_display}`",
     ]
+    if result.aa_check is not None:
+        lines.append(
+            f"- A/A validation passed: `{result.aa_check['passed']}` ({result.aa_check['reason']})"
+        )
     if result.recommendation is not None:
         lines += [
             f"- Recommendation: `{result.recommendation.action}`",

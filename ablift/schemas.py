@@ -11,6 +11,7 @@ JSON_SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
 SCHEMA_NAMES: tuple[str, ...] = (
     "analyze-input",
     "analyze-output",
+    "validate-output",
     "duration-input",
     "duration-output",
     "power-output",
@@ -639,6 +640,16 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "default": "experiment",
                 "description": "Human-readable experiment identifier.",
             },
+            "look_id": {
+                "type": ["string", "null"],
+                "minLength": 1,
+                "default": None,
+                "description": (
+                    "Optional caller-supplied identifier for this analysis look (e.g. 'day-2'). "
+                    "Echoed in analysis_settings.look_id and excluded from input_hash. With "
+                    "method='fixed', adds 'fixed_horizon_peeking' to risk_flags."
+                ),
+            },
             "method": {
                 "type": "string",
                 "enum": ["bayesian", "sequential", "fixed"],
@@ -933,12 +944,35 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "required": ["enabled", "source", "thresholds"],
                     },
                     "input_interpretation": {"type": "object"},
+                    "input_hash": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": (
+                            "Deterministic SHA-256 hash ('sha256:<hex>') of the canonicalized "
+                            "statistical payload, excluding look_id and input_interpretation."
+                        ),
+                    },
                     "sequential_state": _nullable(_sequential_state_settings_schema()),
                     "config_source": {
                         "type": ["string", "null"],
                         "description": (
                             "Absolute path of the pyproject.toml whose [tool.ablift] table was "
                             "applied, or null when none was found or --no-config was given."
+                        ),
+                    },
+                    "look_id": {
+                        "type": ["string", "null"],
+                        "minLength": 1,
+                        "description": (
+                            "Caller-supplied identifier for this look (from --look-id or JSON "
+                            "look_id), or null when omitted."
+                        ),
+                    },
+                    "run_at": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "UTC ISO-8601 timestamp (YYYY-MM-DDTHH:MM:SSZ) set by the CLI; null "
+                            "in pure-Python engine.analyze() calls."
                         ),
                     },
                 },
@@ -952,8 +986,11 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "priors",
                     "decision_policy",
                     "input_interpretation",
+                    "input_hash",
                     "sequential_state",
                     "config_source",
+                    "look_id",
+                    "run_at",
                 ],
                 "additionalProperties": False,
             },
@@ -1036,6 +1073,33 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 ],
                 "additionalProperties": False,
             },
+            "AaCheck": {
+                "type": "object",
+                "description": (
+                    "A/A pre-period validation summary emitted when 'ablift analyze --aa' "
+                    "(or engine.analyze(..., aa_mode=True)) is used."
+                ),
+                "properties": {
+                    "srm_passed": {"type": "boolean"},
+                    "covariate_balanced": {"type": ["boolean", "null"]},
+                    "flagged_variants": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "null_preserved": {"type": "boolean"},
+                    "passed": {"type": "boolean"},
+                    "reason": {"type": "string"},
+                },
+                "required": [
+                    "srm_passed",
+                    "covariate_balanced",
+                    "flagged_variants",
+                    "null_preserved",
+                    "passed",
+                    "reason",
+                ],
+                "additionalProperties": False,
+            },
         },
         "properties": {
             "schema_version": {"type": "string", "const": SCHEMA_VERSION},
@@ -1071,6 +1135,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "type": "array",
                 "items": {"$ref": "#/$defs/SecondaryMetricResult"},
             },
+            "aa_check": _nullable({"$ref": "#/$defs/AaCheck"}),
         },
         "required": [
             "schema_version",
@@ -1086,6 +1151,104 @@ def build_analyze_output_schema() -> dict[str, Any]:
             "recommendation",
             "bayesian_arms",
             "secondary_metrics",
+            "aa_check",
+        ],
+        "additionalProperties": False,
+    }
+
+
+def build_validate_output_schema() -> dict[str, Any]:
+    """Return the JSON Schema for ``ablift analyze --validate-only`` JSON output payloads."""
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/v{SCHEMA_VERSION}/validate-output.json",
+        "title": "ablift analyze --validate-only output",
+        "description": (
+            f"Output JSON contract for 'ablift analyze --validate-only' "
+            f"(schema_version {SCHEMA_VERSION}). Runs input validation and data-quality checks "
+            "without running statistical inference."
+        ),
+        "type": "object",
+        "$defs": {
+            "SrmResult": _srm_result_schema(),
+            "ValidatedVariant": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "visitors": {"type": "integer", "minimum": 1},
+                    "is_control": {"type": "boolean"},
+                },
+                "required": ["name", "visitors", "is_control"],
+                "additionalProperties": False,
+            },
+        },
+        "properties": {
+            "schema_version": {"type": "string", "const": SCHEMA_VERSION},
+            "valid": {"type": "boolean", "const": True},
+            "experiment_name": {"type": "string"},
+            "method": {"type": "string", "enum": ["bayesian", "sequential", "fixed"]},
+            "primary_metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+            "control_variant": {"type": "string"},
+            "variants": {
+                "type": "array",
+                "minItems": 2,
+                "items": {"$ref": "#/$defs/ValidatedVariant"},
+            },
+            "input_hash": {
+                "type": "string",
+                "minLength": 1,
+                "description": (
+                    "Deterministic SHA-256 hash ('sha256:<hex>') of the canonicalized "
+                    "statistical payload, excluding look_id and input_interpretation."
+                ),
+            },
+            "look_id": {
+                "type": ["string", "null"],
+                "minLength": 1,
+                "description": (
+                    "Caller-supplied identifier for this look (from --look-id or JSON look_id), "
+                    "or null when omitted."
+                ),
+            },
+            "run_at": {
+                "type": ["string", "null"],
+                "description": (
+                    "UTC ISO-8601 timestamp (YYYY-MM-DDTHH:MM:SSZ) set by the CLI; null in "
+                    "pure-Python validate_analysis_input() calls."
+                ),
+            },
+            "config_source": {
+                "type": ["string", "null"],
+                "description": (
+                    "Absolute path of the pyproject.toml whose [tool.ablift] table was applied, "
+                    "or null when none was found or --no-config was given."
+                ),
+            },
+            "srm": {"$ref": "#/$defs/SrmResult"},
+            "cuped": _nullable({"type": "object"}),
+            "arpu_tail_diagnostics": _nullable({"type": "object"}),
+            "risk_flags": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Data-quality and peeking risk flags detected before inference.",
+            },
+        },
+        "required": [
+            "schema_version",
+            "valid",
+            "experiment_name",
+            "method",
+            "primary_metric",
+            "control_variant",
+            "variants",
+            "input_hash",
+            "look_id",
+            "run_at",
+            "config_source",
+            "srm",
+            "cuped",
+            "arpu_tail_diagnostics",
+            "risk_flags",
         ],
         "additionalProperties": False,
     }
@@ -1496,6 +1659,7 @@ def build_sequential_state_schema() -> dict[str, Any]:
 _SCHEMA_BUILDERS = {
     "analyze-input": build_analyze_input_schema,
     "analyze-output": build_analyze_output_schema,
+    "validate-output": build_validate_output_schema,
     "duration-input": build_duration_input_schema,
     "duration-output": build_duration_output_schema,
     "power-output": build_power_output_schema,

@@ -105,7 +105,9 @@ def run(*args: object, input: str | None = None) -> Result:
 def ok(*args: object, input: str | None = None) -> str:
     result = run(*args, input=input)
     assert result.exit_code == 0, result.output
-    return result.output
+    data = json.loads(result.output)
+    data["analysis_settings"].pop("run_at", None)
+    return json.dumps(data, indent=2) + "\n"
 
 
 def fails(code: int, *args: object, input: str | None = None) -> str:
@@ -502,6 +504,8 @@ def test_config_columns_mapping_applies(tmp_path):
     data, want = json.loads(result.output), json.loads(expected.output)
     assert data["analysis_settings"].pop("config_source") == str(tmp_path / "pyproject.toml")
     want["analysis_settings"].pop("config_source")
+    data["analysis_settings"].pop("run_at", None)
+    want["analysis_settings"].pop("run_at", None)
     assert data == want
 
 

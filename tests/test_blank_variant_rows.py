@@ -6,6 +6,7 @@ all, such as trailing spreadsheet rows or blank CSV lines, are still skipped.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -34,7 +35,9 @@ def run(*args: object, input: str | None = None) -> Result:
 def ok(*args: object, input: str | None = None) -> str:
     result = run(*args, input=input)
     assert result.exit_code == 0, result.output
-    return result.output
+    data = json.loads(result.output)
+    data["analysis_settings"].pop("run_at", None)
+    return json.dumps(data, indent=2) + "\n"
 
 
 def fails(*args: object, input: str | None = None) -> str:

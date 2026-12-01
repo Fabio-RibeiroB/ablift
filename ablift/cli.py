@@ -10,6 +10,7 @@ import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,11 @@ Examples:
   ablift example-input | ablift analyze -
   cat experiment.csv | ablift analyze -
 """
+
+
+def _utc_now_iso() -> str:
+    """Return the current UTC timestamp formatted as YYYY-MM-DDTHH:MM:SSZ."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _write_text(path: str, content: str) -> None:
@@ -791,6 +797,17 @@ def cli() -> None:
     help="Optional experiment name override (applies to JSON, CSV/XLSX, and stdin inputs).",
 )
 @_option(
+    IO,
+    "--look-id",
+    type=str,
+    default=None,
+    help=(
+        "Optional caller-supplied identifier for this analysis look (e.g. 'day-2'); echoed in "
+        "analysis_settings.look_id and excluded from input_hash. With --method fixed, adds "
+        "'fixed_horizon_peeking' to risk_flags."
+    ),
+)
+@_option(
     METHOD,
     "--method",
     type=click.Choice(["bayesian", "sequential", "fixed"]),
@@ -809,6 +826,26 @@ def cli() -> None:
     help=(
         "Primary metric override (applies to JSON, CSV/XLSX, and stdin inputs). "
         "[default: conversion_rate]"
+    ),
+)
+@_option(
+    METHOD,
+    "--validate-only",
+    "validate_only",
+    is_flag=True,
+    help=(
+        "Validate input and run data-quality checks (SRM, CUPED, ARPU tail diagnostics) without "
+        "running statistical inference or writing --state."
+    ),
+)
+@_option(
+    METHOD,
+    "--aa",
+    "aa",
+    is_flag=True,
+    help=(
+        "Run A/A pre-period validation (checks SRM, CUPED covariate balance, and null preservation "
+        "across arms; disables recommendations)."
     ),
 )
 @_option(
@@ -989,8 +1026,11 @@ def analyze(
     sheet: str | None,
     columns: str | None,
     experiment_name: str | None,
+    look_id: str | None,
     method: str | None,
     primary_metric: str | None,
+    validate_only: bool,
+    aa: bool,
     winsorize: float | None,
     bootstrap_samples: int | None,
     covariate_column: str | None,
@@ -1014,6 +1054,33 @@ def analyze(
     from .connectors import UsageOptionError
     from .engine import analyze as run_analysis
     from .engine import parse_payload
+
+    if look_id is not None:
+        stripped_look_id = look_id.strip()
+        if not stripped_look_id:
+            raise click.UsageError("--look-id must be a non-empty string.")
+        look_id = stripped_look_id
+
+    if validate_only and aa:
+        raise click.UsageError("--validate-only cannot be combined with --aa.")
+    if validate_only and report_path is not None:
+        raise click.UsageError("--validate-only cannot be combined with --report.")
+    if aa:
+        aa_conflicts: list[str] = []
+        if state_path is not None:
+            aa_conflicts.append("--state")
+        if force:
+            aa_conflicts.append("--force")
+        if recommend is not None:
+            aa_conflicts.append("--recommend" if recommend else "--no-recommend")
+        if prob_threshold is not None:
+            aa_conflicts.append("--prob-threshold")
+        if max_expected_loss is not None:
+            aa_conflicts.append("--max-expected-loss")
+        if max_relative_expected_loss is not None:
+            aa_conflicts.append("--max-relative-expected-loss")
+        if aa_conflicts:
+            raise click.UsageError(f"--aa cannot be combined with {', '.join(aa_conflicts)}.")
 
     if report_path == "-" and (not output_path or output_path == "-"):
         raise click.UsageError(
@@ -1063,6 +1130,7 @@ def analyze(
 
     defaults = {
         "experiment_name": experiment_name,
+        "look_id": look_id,
         "method": method,
         "primary_metric": primary_metric,
         "winsorize": winsorize,
@@ -1110,8 +1178,24 @@ def analyze(
 
     try:
         inp = parse_payload(input_payload)
+        if validate_only:
+            from .engine import validate_analysis_input, validate_input
+
+            validate_input(inp)
+            history = None
+            if state_path is not None:
+                from .engine import effective_correction
+                from .state import LookHistory
+
+                history = LookHistory.load(state_path)
+                history.check(inp, correction=effective_correction(inp), force=force)
+            validation = validate_analysis_input(inp, history=history)
+            validation["config_source"] = config_source
+            validation["run_at"] = _utc_now_iso()
+            _write_text(output_path or "-", json.dumps(validation, indent=2) + "\n")
+            return
         if state_path is None:
-            result = run_analysis(inp)
+            result = run_analysis(inp, aa_mode=aa)
             state_write = None
         else:
             from .engine import effective_correction
@@ -1123,6 +1207,7 @@ def analyze(
             state_json = history.record(inp, result, correction=effective_correction(inp))
             state_write = (state_path, state_json)
         result.analysis_settings.config_source = config_source
+        result.analysis_settings.run_at = _utc_now_iso()
         _emit_analysis(result, output_path, report_path, state_write)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
