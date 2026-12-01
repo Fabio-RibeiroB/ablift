@@ -196,7 +196,7 @@ class SectionedCommand(click.Command):
                     formatter.write_dl(rows[title])
 
 
-_ATOMIC_MERGE_KEYS = {"expected_split", "priors"}
+_ATOMIC_MERGE_KEYS = {"expected_split", "priors", "rope"}
 
 # Mutually exclusive settings: one given at a higher-precedence layer (CLI over input over
 # config) replaces the other from lower layers. Both given in one layer stays an error.
@@ -506,23 +506,60 @@ def _payload_has_cuped(payload: Any) -> bool:
     )
 
 
+_VALID_METRICS = frozenset({"conversion_rate", "arpu", "ratio"})
+
+
 def _filter_config_priors(priors: Any, *, primary_metric: str, has_cuped: bool) -> Any:
     """Narrow ``[tool.ablift.priors]`` to the family used by this run.
 
     Allows a project's ``pyproject.toml`` to declare both ``[tool.ablift.priors.beta]``
     and ``[tool.ablift.priors.nig]`` without breaking runs of the other metric family or
-    ratio metrics. Malformed values (non-dict, empty, or unknown keys) are returned
-    unchanged so engine validation reports them clearly.
+    ratio metrics. ``priors.nig`` from project config only auto-applies to ``arpu``
+    (raw or CUPED ARPU) and never to CUPED ``conversion_rate``, because currency-scale
+    ARPU priors do not match 0-1 proportions; use explicit JSON ``priors.nig`` or
+    ``--prior-nig`` for CUPED conversion rate. Malformed values (non-dict, empty, or
+    unknown keys) are returned unchanged so engine validation reports them clearly.
     """
     if not isinstance(priors, dict) or not priors or not set(priors).issubset({"beta", "nig"}):
         return priors
-    if has_cuped or primary_metric == "arpu":
+    if primary_metric == "arpu":
         key = "nig"
-    elif primary_metric == "conversion_rate":
+    elif primary_metric == "conversion_rate" and not has_cuped:
         key = "beta"
     else:
         return None
     return {key: priors[key]} if key in priors else None
+
+
+def _filter_config_rope(
+    rope: Any, *, effective_metric: str, config_primary_metric: str | None
+) -> Any:
+    """Scope ``[tool.ablift]`` ``rope`` to the active metric's unit.
+
+    Supports either a per-metric ``[tool.ablift.rope]`` table (keys subset of
+    ``{"conversion_rate", "arpu", "ratio"}``) or a flat ``[low, high]`` list.
+    A flat list only applies when ``effective_metric`` matches the config's
+    ``primary_metric`` (defaulting to ``"conversion_rate"``), so a conversion-rate
+    ROPE never leaks into ARPU or ratio runs. Malformed table shapes (empty dict or
+    unknown metric keys) raise a clear ``ValueError`` rather than being silently dropped.
+    """
+    if isinstance(rope, dict):
+        if not rope:
+            raise ValueError(
+                "[tool.ablift.rope] cannot be empty; specify at least one metric "
+                "('conversion_rate', 'arpu', or 'ratio')."
+            )
+        unknown = sorted(str(k) for k in set(rope) - _VALID_METRICS)
+        if unknown:
+            raise ValueError(
+                f"[tool.ablift.rope] contains unknown metric key(s): {', '.join(unknown)}. "
+                "Expected 'conversion_rate', 'arpu', or 'ratio'."
+            )
+        return rope.get(effective_metric)
+    if isinstance(rope, (list, tuple)):
+        target_metric = config_primary_metric or "conversion_rate"
+        return rope if effective_metric == target_metric else None
+    return rope
 
 
 def _drop_submetric_tau(entry: Any) -> Any:
@@ -574,6 +611,11 @@ def _load_analysis_payload(
     # whole, and JSON input ignores it, as it names its fields already.
     config_columns = config_payload.get("columns")
     config_payload = {k: v for k, v in config_payload.items() if k != "columns"}
+    config_primary_metric = (
+        str(config_payload["primary_metric"])
+        if config_payload.get("primary_metric") is not None
+        else None
+    )
 
     def load_json(raw: str) -> dict[str, Any]:
         _reject_row_only_options_for_json(_deep_merge(config_payload, defaults))
@@ -587,25 +629,36 @@ def _load_analysis_payload(
             # scoped to its own method were written for a different run.
             input_payload = _drop_unused_method_settings(input_payload, method, bootstrap=bootstrap)
         scoped = _drop_unused_method_settings(config_payload, method, bootstrap=bootstrap)
-        if method == "bayesian" and "priors" in scoped:
+        if method == "bayesian":
             input_metric = (
                 input_payload.get("primary_metric") if isinstance(input_payload, dict) else None
             )
             effective_metric = str(
                 defaults.get("primary_metric")
                 or input_metric
-                or config_payload.get("primary_metric")
+                or config_primary_metric
                 or "conversion_rate"
             )
-            filtered = _filter_config_priors(
-                scoped["priors"],
-                primary_metric=effective_metric,
-                has_cuped=_payload_has_cuped(input_payload),
-            )
-            if filtered is None:
-                scoped = {k: v for k, v in scoped.items() if k != "priors"}
-            else:
-                scoped = {**scoped, "priors": filtered}
+            if "priors" in scoped:
+                filtered_priors = _filter_config_priors(
+                    scoped["priors"],
+                    primary_metric=effective_metric,
+                    has_cuped=_payload_has_cuped(input_payload),
+                )
+                if filtered_priors is None:
+                    scoped = {k: v for k, v in scoped.items() if k != "priors"}
+                else:
+                    scoped = {**scoped, "priors": filtered_priors}
+            if "rope" in scoped:
+                filtered_rope = _filter_config_rope(
+                    scoped["rope"],
+                    effective_metric=effective_metric,
+                    config_primary_metric=config_primary_metric,
+                )
+                if filtered_rope is None:
+                    scoped = {k: v for k, v in scoped.items() if k != "rope"}
+                else:
+                    scoped = {**scoped, "rope": filtered_rope}
         return _merge_json_payload(input_payload, scoped, defaults)
 
     method = defaults.get("method") or config_payload.get("method") or "bayesian"
@@ -614,21 +667,30 @@ def _load_analysis_payload(
         defaults,
     )
 
-    def _scope_tabular_config_priors(payload: dict[str, Any]) -> dict[str, Any]:
-        if (
-            str(method) == "bayesian"
-            and defaults.get("priors") is None
-            and payload.get("priors") is not None
-        ):
-            filtered = _filter_config_priors(
+    def _scope_tabular_config_settings(payload: dict[str, Any]) -> dict[str, Any]:
+        if str(method) != "bayesian":
+            return payload
+        effective_metric = str(payload.get("primary_metric") or "conversion_rate")
+        if defaults.get("priors") is None and payload.get("priors") is not None:
+            filtered_priors = _filter_config_priors(
                 payload["priors"],
-                primary_metric=str(payload.get("primary_metric") or "conversion_rate"),
+                primary_metric=effective_metric,
                 has_cuped=_payload_has_cuped(payload),
             )
-            if filtered is None:
+            if filtered_priors is None:
                 payload.pop("priors", None)
             else:
-                payload["priors"] = filtered
+                payload["priors"] = filtered_priors
+        if defaults.get("rope") is None and payload.get("rope") is not None:
+            filtered_rope = _filter_config_rope(
+                payload["rope"],
+                effective_metric=effective_metric,
+                config_primary_metric=config_primary_metric,
+            )
+            if filtered_rope is None:
+                payload.pop("rope", None)
+            else:
+                payload["rope"] = filtered_rope
         return payload
 
     def column_mapping() -> ColumnMapping | None:
@@ -644,7 +706,7 @@ def _load_analysis_payload(
             return load_json(raw)
         mapping = column_mapping()
         rows = read_csv_text(raw, mapping, variants=True)
-        payload = _scope_tabular_config_priors(
+        payload = _scope_tabular_config_settings(
             build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
         )
         if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
@@ -664,7 +726,7 @@ def _load_analysis_payload(
     else:
         raise click.ClickException("Unsupported analysis input. Use .json, .csv, .xlsx, or .xlsm.")
 
-    payload = _scope_tabular_config_priors(
+    payload = _scope_tabular_config_settings(
         build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
     )
     if payload.get("experiment_name") in {None, "", "table_input_experiment"}:

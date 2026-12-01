@@ -789,6 +789,29 @@ def compute_input_hash(inp: AnalysisInput) -> str:
     Excludes ``look_id`` and ``input_interpretation`` so identical data with different
     look identifiers or source paths produces the same hash.
     """
+    priors_canonical: dict[str, Any] | None = None
+    if inp.priors is not None:
+        priors_canonical = {
+            "beta": (
+                {
+                    "alpha_prior": float(inp.priors.beta.alpha_prior),
+                    "beta_prior": float(inp.priors.beta.beta_prior),
+                }
+                if inp.priors.beta is not None
+                else None
+            ),
+            "nig": (
+                {
+                    "mu0": float(inp.priors.nig.mu0),
+                    "kappa0": float(inp.priors.nig.kappa0),
+                    "alpha0": float(inp.priors.nig.alpha0),
+                    "beta0": float(inp.priors.nig.beta0),
+                }
+                if inp.priors.nig is not None
+                else None
+            ),
+        }
+    rope_canonical = [float(inp.rope[0]), float(inp.rope[1])] if inp.rope is not None else None
     canonical_payload = {
         "experiment_name": inp.experiment_name,
         "method": inp.method,
@@ -803,8 +826,8 @@ def compute_input_hash(inp: AnalysisInput) -> str:
         "decision_policy": asdict(inp.decision_policy),
         "samples": inp.samples,
         "random_seed": inp.random_seed,
-        "priors": asdict(inp.priors) if inp.priors is not None else None,
-        "rope": list(inp.rope) if inp.rope is not None else None,
+        "priors": priors_canonical,
+        "rope": rope_canonical,
     }
     canonical_json = json.dumps(
         canonical_payload,
@@ -2850,7 +2873,7 @@ def recommend(
             if c.treatment not in single_visitor_treatments
             and c.probability_beats_control is not None
             and c.expected_loss is not None
-            and c.absolute_lift > 0
+            and c.probability_beats_control > 0.5
             and c.probability_beats_control >= prob_threshold
             and loss_threshold is not None
             and c.expected_loss <= loss_threshold
@@ -2862,6 +2885,7 @@ def recommend(
                     x.multi_arm_expected_loss
                     if x.multi_arm_expected_loss is not None
                     else (x.expected_loss if x.expected_loss is not None else float("inf")),
+                    -(x.probability_beats_control or 0.0),
                     -x.absolute_lift,
                 ),
             )
@@ -2891,8 +2915,9 @@ def recommend(
             if c.treatment not in single_visitor_treatments
             and c.probability_beats_control is not None
             and c.expected_loss is not None
-            and c.absolute_lift < 0
+            and c.probability_beats_control < 0.5
             and c.probability_beats_control <= (1.0 - prob_threshold)
+            and c.expected_loss > 0
         ]
         if qualifying_losers and len(qualifying_losers) == len(eligible):
             if len(qualifying_losers) == 1:
@@ -2903,7 +2928,15 @@ def recommend(
                     f"expected_loss={loser.expected_loss:.6f}).{excluded_note}"
                 )
             else:
-                worst = min(qualifying_losers, key=lambda x: x.absolute_lift)
+                worst = min(
+                    qualifying_losers,
+                    key=lambda x: (
+                        x.probability_beats_control
+                        if x.probability_beats_control is not None
+                        else 1.0,
+                        -(x.expected_loss or 0.0),
+                    ),
+                )
                 rationale = (
                     f"Every treatment is unlikely to beat control "
                     f"(worst: {worst.treatment}, "

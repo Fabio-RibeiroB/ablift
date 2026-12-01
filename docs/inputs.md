@@ -380,12 +380,9 @@ Precedence is:
 
 Method-scoped config values (`samples`, `random_seed`, `priors`, `rope`, `sequential_tau`, `correction`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
 
-A project config may define both `[tool.ablift.priors.beta]` and `[tool.ablift.priors.nig]` (plus `rope`) alongside each other; `ablift` automatically selects the family that matches each Bayesian run (`beta` for unadjusted `conversion_rate`, `nig` for `arpu` or CUPED, and neither for `ratio`). Explicit `priors` in a JSON input file or `--prior-beta` / `--prior-nig` on the CLI replace the project config's `priors` whole and are strictly validated against the active metric family:
+A project config may define both `[tool.ablift.priors.beta]` and `[tool.ablift.priors.nig]` alongside per-metric `[tool.ablift.rope]` tables. `ablift` selects only the config entries that match the active Bayesian metric and unit: `[tool.ablift.priors.beta]` for unadjusted `conversion_rate`, `[tool.ablift.priors.nig]` for `arpu` (raw or CUPED ARPU), and neither for `ratio` or CUPED `conversion_rate` (because currency-scale ARPU priors do not match 0–1 proportions; pass explicit JSON `priors.nig` or `--prior-nig` for CUPED `conversion_rate`). A flat `rope = [low, high]` list in `[tool.ablift]` applies only when the active metric matches the config's `primary_metric` (defaulting to `conversion_rate`); use `[tool.ablift.rope]` keyed by `conversion_rate`, `arpu`, and/or `ratio` when a project mixes metrics. Explicit `priors` or `rope` in a JSON input file or `--prior-beta` / `--prior-nig` / `--rope` on the CLI replace the project config's values whole and are strictly validated against the active metric family:
 
 ```toml
-[tool.ablift]
-rope = [-0.005, 0.005]
-
 [tool.ablift.priors.beta]
 alpha_prior = 2.0
 beta_prior = 18.0
@@ -395,6 +392,10 @@ mu0 = 10.0
 kappa0 = 1.0
 alpha0 = 2.0
 beta0 = 50.0
+
+[tool.ablift.rope]
+conversion_rate = [-0.005, 0.005]
+arpu = [-0.5, 0.5]
 ```
 
 CLI overrides for Bayesian priors and ROPE:
