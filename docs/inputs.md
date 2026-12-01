@@ -60,9 +60,10 @@ For analysis inputs:
 Bayesian defaults:
 - posterior sample count defaults to `50000`, and `samples × variants` may not exceed 20,000,000 (about 160 MB per array); larger values are rejected with the maximum for your variant count
 - random seed defaults to `7`
-- conversion-rate prior is `Beta(1, 1)`
-- ARPU (and CUPED) prior is a weakly informative, scale-invariant `Normal-Inverse-Gamma` prior with `mu0=0`, `kappa0=1e-6`, `alpha0=1e-6`, and `beta0 = alpha0 * s2_pool` (where `s2_pool` is the pooled within-arm sample variance across arms, or `0` when all arms have zero variance or a single visitor; single-visitor ARPU arms with `visitors < 2` use a unit-information variance prior `alpha0 = 0.5`)
-- ratio posterior uses an asymptotic normal approximation parameterized by the Delta-method variance (`delta_normal_asymptotic`)
+- conversion-rate prior is `Beta(1, 1)` (configurable via JSON `priors.beta` or `--prior-beta ALPHA,BETA`)
+- ARPU (and CUPED) prior is a weakly informative, scale-invariant `Normal-Inverse-Gamma` prior with `mu0=0`, `kappa0=1e-6`, `alpha0=1e-6`, and `beta0 = alpha0 * s2_pool` (where `s2_pool` is the pooled within-arm sample variance across arms, or `0` when all arms have zero variance or a single visitor; single-visitor ARPU arms with `visitors < 2` use a unit-information variance prior `alpha0 = 0.5`). Configurable via JSON `priors.nig` or `--prior-nig MU0,KAPPA0,ALPHA0,BETA0` (which sets `beta0_scale: "fixed"` and applies directly to all arms, including single-visitor arms)
+- ratio posterior uses an asymptotic normal approximation parameterized by the Delta-method variance (`delta_normal_asymptotic`); custom priors are not supported for `ratio`
+- ROPE (Region of Practical Equivalence) is unset by default; configure via JSON `rope: [low, high]` or `--rope HALF` / `--rope=LOW,HIGH` to report `probability_below_rope`, `probability_in_rope`, and `probability_above_rope` on the absolute lift scale
 
 Opt-in recommendations (all methods):
 - `--recommend` / `--no-recommend` enables or disables automated recommendation output (works with `bayesian`, `sequential`, and `fixed`).
@@ -81,7 +82,7 @@ Fixed-horizon defaults (`--method fixed`):
 Method-scoped CLI flag validation:
 - `--sequential-tau` is rejected with exit code 2 unless `--method sequential` is active.
 - `--correction` other than `none` is rejected with exit code 2 under `--method bayesian`, and `--correction ebh` unless `--method sequential` is active.
-- `--samples`, `--prob-threshold`, `--max-expected-loss`, and `--max-relative-expected-loss` (and `--random-seed` unless `--bootstrap-samples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active.
+- `--samples`, `--prior-beta`, `--prior-nig`, `--rope`, `--prob-threshold`, `--max-expected-loss`, and `--max-relative-expected-loss` (and `--random-seed` unless `--bootstrap-samples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active. Passing both `--prior-beta` and `--prior-nig` also exits with code 2.
 
 Internal field meanings:
 - `name`: variant label
@@ -110,8 +111,13 @@ Top-level fields:
   - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1%. Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
 - `samples` (default `50000`, Bayesian mode only; rejected for `sequential` and `fixed`)
 - `random_seed` (default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI for any method.
+- `priors` (optional object, Bayesian mode only; rejected for `sequential` and `fixed`):
+  - `beta`: `{"alpha_prior": float > 0, "beta_prior": float > 0}` — for unadjusted `conversion_rate` (CLI `--prior-beta ALPHA,BETA`)
+  - `nig`: `{"mu0": float, "kappa0": float > 0, "alpha0": float > 0, "beta0": float > 0}` — for `arpu` and CUPED-adjusted metrics (CLI `--prior-nig MU0,KAPPA0,ALPHA0,BETA0`)
+  - Must match the active Bayesian model family (`beta` for unadjusted `conversion_rate`, `nig` for `arpu` or CUPED; rejected for `ratio`). Applies only to the primary metric (never leaks into secondary metrics or statistical guardrails).
+- `rope` (optional 2-element list `[low, high]` with `low < high`, Bayesian mode only; rejected for `sequential` and `fixed`): Region of Practical Equivalence on the **absolute lift** scale (CLI `--rope HALF` for `[-HALF, HALF]`, or `--rope=LOW,HIGH` for explicit bounds). Applies only to the primary metric.
 
-These method-scoped fields mirror the CLI, which rejects `--samples`, `--random-seed`, and `--sequential-tau` for methods that ignore them. When `--method` overrides the file's `method`, the file's settings for its own method are dropped instead of rejected.
+These method-scoped fields mirror the CLI, which rejects `--samples`, `--random-seed`, `--prior-beta`, `--prior-nig`, `--rope`, and `--sequential-tau` for methods that ignore them. When `--method` overrides the file's `method`, the file's settings for its own method are dropped instead of rejected.
 
 `decision_thresholds` is still accepted as a legacy alias for an enabled Bayesian `decision_policy`; use `decision_policy` in new inputs.
 
@@ -372,7 +378,32 @@ Precedence is:
 - `pyproject.toml` `[tool.ablift]`
 - built-in defaults
 
-Method-scoped config values (`samples`, `random_seed`, `sequential_tau`, `correction`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
+Method-scoped config values (`samples`, `random_seed`, `priors`, `rope`, `sequential_tau`, `correction`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
+
+A project config may define both `[tool.ablift.priors.beta]` and `[tool.ablift.priors.nig]` alongside per-metric `[tool.ablift.rope]` tables. `ablift` selects only the config entries that match the active Bayesian metric and unit: `[tool.ablift.priors.beta]` for unadjusted `conversion_rate`, `[tool.ablift.priors.nig]` for `arpu` (raw or CUPED ARPU), and neither for `ratio` or CUPED `conversion_rate` (because currency-scale ARPU priors do not match 0–1 proportions; pass explicit JSON `priors.nig` or `--prior-nig` for CUPED `conversion_rate`). A flat `rope = [low, high]` list in `[tool.ablift]` applies only when the active metric matches the config's `primary_metric` (defaulting to `conversion_rate`); use `[tool.ablift.rope]` keyed by `conversion_rate`, `arpu`, and/or `ratio` when a project mixes metrics. Explicit `priors` or `rope` in a JSON input file or `--prior-beta` / `--prior-nig` / `--rope` on the CLI replace the project config's values whole and are strictly validated against the active metric family:
+
+```toml
+[tool.ablift.priors.beta]
+alpha_prior = 2.0
+beta_prior = 18.0
+
+[tool.ablift.priors.nig]
+mu0 = 10.0
+kappa0 = 1.0
+alpha0 = 2.0
+beta0 = 50.0
+
+[tool.ablift.rope]
+conversion_rate = [-0.005, 0.005]
+arpu = [-0.5, 0.5]
+```
+
+CLI overrides for Bayesian priors and ROPE:
+
+```bash
+ablift analyze examples/checkout_test.csv --prior-beta 2,18 --rope 0.005
+ablift analyze examples/arpu_bayesian.csv --prior-nig 10,1,2,50 --rope=-0.25,0.25
+```
 
 Every `analyze` output records the file that was applied in `analysis_settings.config_source` (its absolute path, or `null` when no `[tool.ablift]` table was found). Pass `--no-config` to ignore `pyproject.toml` entirely, for example when running from a directory whose project config is not meant for this analysis:
 

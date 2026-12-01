@@ -620,6 +620,17 @@ def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
             lines.append(
                 f"  - Multi-arm expected loss: {_fmt_float(comp.multi_arm_expected_loss, 6)}"
             )
+        if (
+            comp.probability_in_rope is not None
+            and comp.probability_above_rope is not None
+            and comp.probability_below_rope is not None
+        ):
+            lines.append(
+                "  - P(< ROPE / in ROPE / > ROPE): "
+                f"{_fmt_float(comp.probability_below_rope, 4)} / "
+                f"{_fmt_float(comp.probability_in_rope, 4)} / "
+                f"{_fmt_float(comp.probability_above_rope, 4)}"
+            )
     elif method == "fixed":
         if comp.degrees_of_freedom is not None:
             lines.append(
@@ -837,9 +848,13 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 f"- Posterior samples: `{settings.samples}`",
                 f"- Random seed: `{settings.random_seed}`",
                 f"- Priors: `{settings.priors}`",
-                f"- Decision policy: `{settings.decision_policy}`",
             ]
         )
+        if settings.rope is not None:
+            lines.append(
+                f"- ROPE (absolute lift): `[{_fmt_float(settings.rope[0])}, {_fmt_float(settings.rope[1])}]`"
+            )
+        lines.append(f"- Decision policy: `{settings.decision_policy}`")
         loss_line = _expected_loss_threshold_line(settings.decision_policy.get("thresholds"))
         if loss_line is not None:
             lines.append(loss_line)

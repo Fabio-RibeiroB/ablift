@@ -23,7 +23,7 @@ Match `--method` to the look cadence and decision frame:
 
 - `sequential` (mSPRT, always-valid): use for interim looks, daily monitoring, and any running experiment re-checked on cumulative data.
 - `fixed` (z / Welch t / Fisher exact): use strictly for a single pre-committed final read after the planned sample size or runtime completes.
-- `bayesian` (posterior sampling): use when decisions rest on probability to beat control, joint multi-arm `probability_best`, or `expected_loss`.
+- `bayesian` (posterior sampling): use when decisions rest on probability to beat control, joint multi-arm `probability_best`, `expected_loss`, or ROPE probabilities (`--rope LOW,HIGH`); supports configurable conjugate priors (`--prior-beta`, `--prior-nig`).
 
 For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE (`ablift power --method <fixed|sequential>`), match `--method` to the method you will analyze with.
 
@@ -48,7 +48,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
 
 ## Sharp edges
 
-- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, and `--samples` apply to `--method bayesian` only (all but `--samples` imply `--recommend`; pass at most one expected-loss flag); `--sequential-tau`, `--state` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`. `--validate-only` rejects `--report` and `--aa`; `--aa` rejects `--validate-only`, `--state`, `--force`, and recommendation flags.
+- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, `--samples`, `--prior-beta`, `--prior-nig`, and `--rope` apply to `--method bayesian` only (`--prob-threshold` and expected-loss flags imply `--recommend`; pass at most one expected-loss flag and at most one `--prior-*` flag; use `--rope=-0.01,0.01` when the lower bound is negative); `--sequential-tau`, `--state` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`. `--validate-only` rejects `--report` and `--aa`; `--aa` rejects `--validate-only`, `--state`, `--force`, and recommendation flags.
 - **Fixed-horizon peeking warning:** supplying `--look-id` (or JSON `look_id`) with `--method fixed` adds `fixed_horizon_peeking` to `risk_flags` because fixed-horizon tests are valid only for a single planned look; switch to `--method sequential --state` for repeated looks.
 - **Repeated sequential looks:** pass the same `--state <experiment>.state.json` (and `--experiment-name` for per-day CSV files) on every look. A look whose cumulative counts went down or whose settings changed exits 1 naming the field; do not reach for `--force` to get past it, since it adds `state_mismatch` to every later look. `stale_sequential_tau` in `risk_flags` means the default tau pinned at an early look is more than 10x off the current data's: report it, and suggest a new state file with an explicit `--sequential-tau`.
 - **Stdout report pairing:** `--report -` requires `--output FILE` (otherwise exit 2) so Markdown and JSON never collide on stdout.

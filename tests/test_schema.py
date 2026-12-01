@@ -113,6 +113,8 @@ def validate_json_schema(
     if isinstance(instance, list):
         if "minItems" in schema and len(instance) < schema["minItems"]:
             errors.append(f"{path}: list length {len(instance)} < minItems {schema['minItems']}")
+        if "maxItems" in schema and len(instance) > schema["maxItems"]:
+            errors.append(f"{path}: list length {len(instance)} > maxItems {schema['maxItems']}")
         if "items" in schema:
             for idx, item in enumerate(instance):
                 errors.extend(
@@ -485,6 +487,85 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
         aa_data = json.loads(aa_res.output)
         self.assertIsNotNone(aa_data["aa_check"])
         self._assert_valid(aa_data, "analyze-output")
+
+    def test_bayesian_priors_and_rope_validate_against_schemas(self):
+        conv_payload = {
+            "experiment_name": "bayes_beta_rope_schema",
+            "method": "bayesian",
+            "primary_metric": "conversion_rate",
+            "variants": [
+                {"name": "control", "visitors": 5000, "conversions": 200, "is_control": True},
+                {"name": "treatment", "visitors": 5000, "conversions": 240, "is_control": False},
+            ],
+            "priors": {"beta": {"alpha_prior": 2.0, "beta_prior": 18.0}},
+            "rope": [-0.005, 0.005],
+            "samples": 2000,
+            "random_seed": 7,
+        }
+        self._assert_valid(conv_payload, "analyze-input")
+        conv_res = self.runner.invoke(
+            cli, ["analyze", "-", "--no-config"], input=json.dumps(conv_payload)
+        )
+        self.assertEqual(conv_res.exit_code, 0, conv_res.output)
+        self._assert_valid(json.loads(conv_res.output), "analyze-output")
+
+        arpu_payload = {
+            "experiment_name": "bayes_nig_rope_schema",
+            "method": "bayesian",
+            "primary_metric": "arpu",
+            "variants": [
+                {
+                    "name": "control",
+                    "visitors": 1000,
+                    "revenue_sum": 10000.0,
+                    "revenue_sum_squares": 150000.0,
+                    "is_control": True,
+                },
+                {
+                    "name": "treatment",
+                    "visitors": 1000,
+                    "revenue_sum": 10600.0,
+                    "revenue_sum_squares": 165000.0,
+                    "is_control": False,
+                },
+            ],
+            "priors": {"nig": {"mu0": 10.0, "kappa0": 1.0, "alpha0": 2.0, "beta0": 50.0}},
+            "rope": [-0.25, 0.25],
+            "samples": 2000,
+            "random_seed": 7,
+        }
+        self._assert_valid(arpu_payload, "analyze-input")
+        arpu_res = self.runner.invoke(
+            cli, ["analyze", "-", "--no-config"], input=json.dumps(arpu_payload)
+        )
+        self.assertEqual(arpu_res.exit_code, 0, arpu_res.output)
+        self._assert_valid(json.loads(arpu_res.output), "analyze-output")
+
+        # Invalid priors and rope shapes rejected by analyze-input schema
+        base_variants = [
+            {"name": "a", "visitors": 10, "conversions": 1, "is_control": True},
+            {"name": "b", "visitors": 10, "conversions": 2, "is_control": False},
+        ]
+        for bad in (
+            {"method": "bayesian", "variants": base_variants, "priors": {}},
+            {"method": "bayesian", "variants": base_variants, "priors": {"unknown": {}}},
+            {
+                "method": "bayesian",
+                "variants": base_variants,
+                "priors": {"beta": {"alpha_prior": 0, "beta_prior": 1}},
+            },
+            {
+                "method": "bayesian",
+                "variants": base_variants,
+                "priors": {"nig": {"mu0": 0, "kappa0": 1, "alpha0": 1}},
+            },
+            {"method": "bayesian", "variants": base_variants, "rope": [0.01]},
+            {"method": "bayesian", "variants": base_variants, "rope": [-0.01, 0.0, 0.01]},
+        ):
+            self.assertTrue(
+                validate_json_schema(bad, self.schemas["analyze-input"]),
+                f"Expected schema rejection for {bad!r}",
+            )
 
 
 class SchemaModelSyncTests(unittest.TestCase):

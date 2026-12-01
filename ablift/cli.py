@@ -196,7 +196,7 @@ class SectionedCommand(click.Command):
                     formatter.write_dl(rows[title])
 
 
-_ATOMIC_MERGE_KEYS = {"expected_split"}
+_ATOMIC_MERGE_KEYS = {"expected_split", "priors", "rope"}
 
 # Mutually exclusive settings: one given at a higher-precedence layer (CLI over input over
 # config) replaces the other from lower layers. Both given in one layer stays an error.
@@ -221,6 +221,75 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
             if other is not None and override.get(other) is None:
                 merged.pop(other, None)
     return merged
+
+
+def _parse_finite_cli_float(raw: str, label: str, *, positive: bool = False) -> float:
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"Invalid {label} {raw!r}: must be numeric.") from None
+    if not math.isfinite(value) or (positive and value <= 0.0):
+        qual = "positive finite" if positive else "finite"
+        raise ValueError(f"Invalid {label} {raw!r}: must be a {qual} number.")
+    return value
+
+
+def _parse_prior_beta_option(raw: str) -> dict[str, dict[str, float]]:
+    """Parse --prior-beta 'ALPHA,BETA' into {'beta': {'alpha_prior': ..., 'beta_prior': ...}}."""
+    text = raw.strip()
+    if not text:
+        raise ValueError("--prior-beta cannot be empty; expected 'ALPHA,BETA' (e.g. '2,18').")
+    parts = [part.strip() for part in text.split(",")]
+    if len(parts) != 2 or any(not part for part in parts):
+        raise ValueError(
+            f"Malformed --prior-beta {raw!r}: expected 'ALPHA,BETA' with 2 positive numbers."
+        )
+    alpha_prior = _parse_finite_cli_float(parts[0], "alpha_prior in --prior-beta", positive=True)
+    beta_prior = _parse_finite_cli_float(parts[1], "beta_prior in --prior-beta", positive=True)
+    return {"beta": {"alpha_prior": alpha_prior, "beta_prior": beta_prior}}
+
+
+def _parse_prior_nig_option(raw: str) -> dict[str, dict[str, float]]:
+    """Parse --prior-nig 'MU0,KAPPA0,ALPHA0,BETA0' into {'nig': {...}}."""
+    text = raw.strip()
+    if not text:
+        raise ValueError(
+            "--prior-nig cannot be empty; expected 'MU0,KAPPA0,ALPHA0,BETA0' (e.g. '10,1,2,50')."
+        )
+    parts = [part.strip() for part in text.split(",")]
+    if len(parts) != 4 or any(not part for part in parts):
+        raise ValueError(
+            f"Malformed --prior-nig {raw!r}: expected 'MU0,KAPPA0,ALPHA0,BETA0' with 4 numbers."
+        )
+    mu0 = _parse_finite_cli_float(parts[0], "mu0 in --prior-nig")
+    kappa0 = _parse_finite_cli_float(parts[1], "kappa0 in --prior-nig", positive=True)
+    alpha0 = _parse_finite_cli_float(parts[2], "alpha0 in --prior-nig", positive=True)
+    beta0 = _parse_finite_cli_float(parts[3], "beta0 in --prior-nig", positive=True)
+    return {"nig": {"mu0": mu0, "kappa0": kappa0, "alpha0": alpha0, "beta0": beta0}}
+
+
+def _parse_rope_option(raw: str) -> list[float]:
+    """Parse --rope 'HALF' -> [-HALF, HALF] or 'LOW,HIGH' -> [LOW, HIGH]."""
+    text = raw.strip()
+    if not text:
+        raise ValueError(
+            "--rope cannot be empty; expected 'HALF' (e.g. '0.005') or 'LOW,HIGH' (e.g. '-0.005,0.005')."
+        )
+    parts = [part.strip() for part in text.split(",")]
+    if any(not part for part in parts):
+        raise ValueError(
+            f"Malformed --rope {raw!r}: expected 'HALF' or 'LOW,HIGH' with finite numbers."
+        )
+    if len(parts) == 1:
+        half = _parse_finite_cli_float(parts[0], "--rope half-width", positive=True)
+        return [-half, half]
+    if len(parts) == 2:
+        low = _parse_finite_cli_float(parts[0], "low bound in --rope")
+        high = _parse_finite_cli_float(parts[1], "high bound in --rope")
+        if low >= high:
+            raise ValueError(f"--rope requires LOW < HIGH, got [{low}, {high}].")
+        return [low, high]
+    raise ValueError(f"Malformed --rope {raw!r}: expected 'HALF' or 'LOW,HIGH'.")
 
 
 def _parse_expected_split_option(raw: str) -> list[float] | dict[str, float]:
@@ -402,7 +471,7 @@ def _drop_unused_method_settings(
     """
     unused: set[str] = set()
     if method != "bayesian":
-        unused.add("samples")
+        unused.update({"samples", "priors", "rope"})
         if not bootstrap:
             unused.add("random_seed")
     if method != "sequential":
@@ -418,6 +487,79 @@ def _drop_unused_method_settings(
             if isinstance(kept.get(key), list):
                 kept[key] = [_drop_submetric_tau(entry) for entry in kept[key]]
     return kept
+
+
+def _payload_has_cuped(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    variants = payload.get("variants")
+    if not isinstance(variants, list):
+        return False
+    return any(
+        isinstance(v, dict)
+        and (
+            v.get("covariate_sum") is not None
+            or v.get("covariate_sum_squares") is not None
+            or v.get("outcome_covariate_sum") is not None
+        )
+        for v in variants
+    )
+
+
+_VALID_METRICS = frozenset({"conversion_rate", "arpu", "ratio"})
+
+
+def _filter_config_priors(priors: Any, *, primary_metric: str, has_cuped: bool) -> Any:
+    """Narrow ``[tool.ablift.priors]`` to the family used by this run.
+
+    Allows a project's ``pyproject.toml`` to declare both ``[tool.ablift.priors.beta]``
+    and ``[tool.ablift.priors.nig]`` without breaking runs of the other metric family or
+    ratio metrics. ``priors.nig`` from project config only auto-applies to ``arpu``
+    (raw or CUPED ARPU) and never to CUPED ``conversion_rate``, because currency-scale
+    ARPU priors do not match 0-1 proportions; use explicit JSON ``priors.nig`` or
+    ``--prior-nig`` for CUPED conversion rate. Malformed values (non-dict, empty, or
+    unknown keys) are returned unchanged so engine validation reports them clearly.
+    """
+    if not isinstance(priors, dict) or not priors or not set(priors).issubset({"beta", "nig"}):
+        return priors
+    if primary_metric == "arpu":
+        key = "nig"
+    elif primary_metric == "conversion_rate" and not has_cuped:
+        key = "beta"
+    else:
+        return None
+    return {key: priors[key]} if key in priors else None
+
+
+def _filter_config_rope(
+    rope: Any, *, effective_metric: str, config_primary_metric: str | None
+) -> Any:
+    """Scope ``[tool.ablift]`` ``rope`` to the active metric's unit.
+
+    Supports either a per-metric ``[tool.ablift.rope]`` table (keys subset of
+    ``{"conversion_rate", "arpu", "ratio"}``) or a flat ``[low, high]`` list.
+    A flat list only applies when ``effective_metric`` matches the config's
+    ``primary_metric`` (defaulting to ``"conversion_rate"``), so a conversion-rate
+    ROPE never leaks into ARPU or ratio runs. Malformed table shapes (empty dict or
+    unknown metric keys) raise a clear ``ValueError`` rather than being silently dropped.
+    """
+    if isinstance(rope, dict):
+        if not rope:
+            raise ValueError(
+                "[tool.ablift.rope] cannot be empty; specify at least one metric "
+                "('conversion_rate', 'arpu', or 'ratio')."
+            )
+        unknown = sorted(str(k) for k in set(rope) - _VALID_METRICS)
+        if unknown:
+            raise ValueError(
+                f"[tool.ablift.rope] contains unknown metric key(s): {', '.join(unknown)}. "
+                "Expected 'conversion_rate', 'arpu', or 'ratio'."
+            )
+        return rope.get(effective_metric)
+    if isinstance(rope, (list, tuple)):
+        target_metric = config_primary_metric or "conversion_rate"
+        return rope if effective_metric == target_metric else None
+    return rope
 
 
 def _drop_submetric_tau(entry: Any) -> Any:
@@ -469,6 +611,11 @@ def _load_analysis_payload(
     # whole, and JSON input ignores it, as it names its fields already.
     config_columns = config_payload.get("columns")
     config_payload = {k: v for k, v in config_payload.items() if k != "columns"}
+    config_primary_metric = (
+        str(config_payload["primary_metric"])
+        if config_payload.get("primary_metric") is not None
+        else None
+    )
 
     def load_json(raw: str) -> dict[str, Any]:
         _reject_row_only_options_for_json(_deep_merge(config_payload, defaults))
@@ -482,6 +629,36 @@ def _load_analysis_payload(
             # scoped to its own method were written for a different run.
             input_payload = _drop_unused_method_settings(input_payload, method, bootstrap=bootstrap)
         scoped = _drop_unused_method_settings(config_payload, method, bootstrap=bootstrap)
+        if method == "bayesian":
+            input_metric = (
+                input_payload.get("primary_metric") if isinstance(input_payload, dict) else None
+            )
+            effective_metric = str(
+                defaults.get("primary_metric")
+                or input_metric
+                or config_primary_metric
+                or "conversion_rate"
+            )
+            if "priors" in scoped:
+                filtered_priors = _filter_config_priors(
+                    scoped["priors"],
+                    primary_metric=effective_metric,
+                    has_cuped=_payload_has_cuped(input_payload),
+                )
+                if filtered_priors is None:
+                    scoped = {k: v for k, v in scoped.items() if k != "priors"}
+                else:
+                    scoped = {**scoped, "priors": filtered_priors}
+            if "rope" in scoped:
+                filtered_rope = _filter_config_rope(
+                    scoped["rope"],
+                    effective_metric=effective_metric,
+                    config_primary_metric=config_primary_metric,
+                )
+                if filtered_rope is None:
+                    scoped = {k: v for k, v in scoped.items() if k != "rope"}
+                else:
+                    scoped = {**scoped, "rope": filtered_rope}
         return _merge_json_payload(input_payload, scoped, defaults)
 
     method = defaults.get("method") or config_payload.get("method") or "bayesian"
@@ -489,6 +666,32 @@ def _load_analysis_payload(
         _drop_unused_method_settings(config_payload, str(method), bootstrap=bootstrap),
         defaults,
     )
+
+    def _scope_tabular_config_settings(payload: dict[str, Any]) -> dict[str, Any]:
+        if str(method) != "bayesian":
+            return payload
+        effective_metric = str(payload.get("primary_metric") or "conversion_rate")
+        if defaults.get("priors") is None and payload.get("priors") is not None:
+            filtered_priors = _filter_config_priors(
+                payload["priors"],
+                primary_metric=effective_metric,
+                has_cuped=_payload_has_cuped(payload),
+            )
+            if filtered_priors is None:
+                payload.pop("priors", None)
+            else:
+                payload["priors"] = filtered_priors
+        if defaults.get("rope") is None and payload.get("rope") is not None:
+            filtered_rope = _filter_config_rope(
+                payload["rope"],
+                effective_metric=effective_metric,
+                config_primary_metric=config_primary_metric,
+            )
+            if filtered_rope is None:
+                payload.pop("rope", None)
+            else:
+                payload["rope"] = filtered_rope
+        return payload
 
     def column_mapping() -> ColumnMapping | None:
         """The table's column mapping: --columns, else the [tool.ablift] one, if any."""
@@ -503,7 +706,9 @@ def _load_analysis_payload(
             return load_json(raw)
         mapping = column_mapping()
         rows = read_csv_text(raw, mapping, variants=True)
-        payload = build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
+        payload = _scope_tabular_config_settings(
+            build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
+        )
         if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
             payload["experiment_name"] = "stdin"
         return payload
@@ -521,7 +726,9 @@ def _load_analysis_payload(
     else:
         raise click.ClickException("Unsupported analysis input. Use .json, .csv, .xlsx, or .xlsm.")
 
-    payload = build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
+    payload = _scope_tabular_config_settings(
+        build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
+    )
     if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
         payload["experiment_name"] = Path(input_path).stem
     return payload
@@ -701,6 +908,9 @@ def _validate_analyze_method_flags(
     max_relative_expected_loss: float | None = None,
     correction: str | None = None,
     state_path: str | None = None,
+    prior_beta: str | None = None,
+    prior_nig: str | None = None,
+    rope: str | None = None,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
@@ -734,6 +944,12 @@ def _validate_analyze_method_flags(
             bayesian_flags.append("--samples")
         if random_seed is not None and bootstrap_samples is None:
             bayesian_flags.append("--random-seed")
+        if prior_beta is not None:
+            bayesian_flags.append("--prior-beta")
+        if prior_nig is not None:
+            bayesian_flags.append("--prior-nig")
+        if rope is not None:
+            bayesian_flags.append("--rope")
         if bayesian_flags:
             joined = ", ".join(bayesian_flags)
             raise click.UsageError(
@@ -981,6 +1197,37 @@ def cli() -> None:
     help="Random seed override for Bayesian sampling or ARPU bootstrap. [default: 7]",
 )
 @_option(
+    BAYES,
+    "--prior-beta",
+    type=str,
+    default=None,
+    help=(
+        "Custom Beta(alpha, beta) prior for Bayesian conversion_rate as 'ALPHA,BETA' "
+        "(e.g. '2,18'; default: '1,1')."
+    ),
+)
+@_option(
+    BAYES,
+    "--prior-nig",
+    type=str,
+    default=None,
+    help=(
+        "Custom Normal-Inverse-Gamma prior for Bayesian ARPU or CUPED as "
+        "'MU0,KAPPA0,ALPHA0,BETA0' (e.g. '10,1,2,50')."
+    ),
+)
+@_option(
+    BAYES,
+    "--rope",
+    type=str,
+    default=None,
+    help=(
+        "Region of Practical Equivalence (ROPE) on absolute lift: a single positive half-width "
+        "'HALF' for [-HALF, HALF] (e.g. '0.005') or explicit 'LOW,HIGH' with LOW < HIGH "
+        "(e.g. '--rope=-0.005,0.005')."
+    ),
+)
+@_option(
     METHOD,
     "--expected-split",
     type=str,
@@ -1045,6 +1292,9 @@ def analyze(
     force: bool,
     samples: int | None,
     random_seed: int | None,
+    prior_beta: str | None,
+    prior_nig: str | None,
+    rope: str | None,
     expected_split: str | None,
     no_config: bool,
     output_path: str | None,
@@ -1107,6 +1357,28 @@ def analyze(
         raise click.UsageError(
             "Specify either --max-expected-loss or --max-relative-expected-loss, not both."
         )
+    if prior_beta is not None and prior_nig is not None:
+        raise click.UsageError("Specify either --prior-beta or --prior-nig, not both.")
+
+    parsed_priors = None
+    if prior_beta is not None:
+        try:
+            parsed_priors = _parse_prior_beta_option(prior_beta)
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
+    elif prior_nig is not None:
+        try:
+            parsed_priors = _parse_prior_nig_option(prior_nig)
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
+
+    parsed_rope = None
+    if rope is not None:
+        try:
+            parsed_rope = _parse_rope_option(rope)
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
+
     decision_policy = None
     if (
         recommend is not None
@@ -1143,6 +1415,8 @@ def analyze(
         "sequential_tau": sequential_tau,
         "samples": samples,
         "random_seed": random_seed,
+        "priors": parsed_priors,
+        "rope": parsed_rope,
         "expected_split": parsed_expected_split,
     }
     config_payload, config_source = _load_project_config(use_config=not no_config)
@@ -1174,6 +1448,9 @@ def analyze(
         bootstrap_samples=bootstrap_samples,
         correction=correction,
         state_path=state_path,
+        prior_beta=prior_beta,
+        prior_nig=prior_nig,
+        rope=rope,
     )
 
     try:

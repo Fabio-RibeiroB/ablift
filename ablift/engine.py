@@ -17,11 +17,14 @@ from .models import (
     AnalysisResult,
     AnalysisSettings,
     BayesianArmSummary,
+    BayesianPriors,
+    BetaPrior,
     ComparisonResult,
     DecisionPolicy,
     DecisionThresholds,
     GuardrailInput,
     GuardrailResult,
+    NigPrior,
     Recommendation,
     SecondaryMetricInput,
     SecondaryMetricResult,
@@ -252,6 +255,8 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "decision_thresholds",
         "samples",
         "random_seed",
+        "priors",
+        "rope",
         "input_interpretation",
         "look_id",
     }
@@ -264,6 +269,99 @@ def _validate_look_id(value: object) -> str | None:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("look_id must be a non-empty string.")
     return value.strip()
+
+
+_BETA_PRIOR_KEYS = frozenset({"alpha_prior", "beta_prior"})
+_NIG_PRIOR_KEYS = frozenset({"mu0", "kappa0", "alpha0", "beta0"})
+
+
+def _require_finite_float(value: object, label: str, *, positive: bool = False) -> float:
+    if not _is_finite_number(value):
+        qual = "positive finite" if positive else "finite"
+        raise ValueError(f"{label} must be a {qual} number, got {value!r}.")
+    out = float(value)
+    if positive and out <= 0.0:
+        raise ValueError(f"{label} must be a positive finite number, got {value!r}.")
+    return out
+
+
+def _parse_priors(raw: Any) -> BayesianPriors | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("'priors' must be a JSON object.")
+    if not raw:
+        raise ValueError("'priors' cannot be empty; specify 'beta' or 'nig'.")
+    unknown = sorted(str(k) for k in set(raw) - {"beta", "nig"})
+    if unknown:
+        raise ValueError(
+            f"'priors' contains unknown key(s): {', '.join(unknown)}. Expected 'beta' or 'nig'."
+        )
+
+    beta: BetaPrior | None = None
+    if "beta" in raw:
+        raw_beta = raw["beta"]
+        if not isinstance(raw_beta, dict):
+            raise ValueError("'priors.beta' must be a JSON object.")
+        beta_keys = set(raw_beta)
+        if beta_keys != _BETA_PRIOR_KEYS:
+            missing = sorted(_BETA_PRIOR_KEYS - beta_keys)
+            extra = sorted(str(k) for k in beta_keys - _BETA_PRIOR_KEYS)
+            parts: list[str] = []
+            if missing:
+                parts.append(f"missing {', '.join(missing)}")
+            if extra:
+                parts.append(f"unexpected {', '.join(extra)}")
+            raise ValueError(
+                f"'priors.beta' must have exact keys alpha_prior and beta_prior ({'; '.join(parts)})."
+            )
+        beta = BetaPrior(
+            alpha_prior=_require_finite_float(
+                raw_beta["alpha_prior"], "priors.beta.alpha_prior", positive=True
+            ),
+            beta_prior=_require_finite_float(
+                raw_beta["beta_prior"], "priors.beta.beta_prior", positive=True
+            ),
+        )
+
+    nig: NigPrior | None = None
+    if "nig" in raw:
+        raw_nig = raw["nig"]
+        if not isinstance(raw_nig, dict):
+            raise ValueError("'priors.nig' must be a JSON object.")
+        nig_keys = set(raw_nig)
+        if nig_keys != _NIG_PRIOR_KEYS:
+            missing = sorted(_NIG_PRIOR_KEYS - nig_keys)
+            extra = sorted(str(k) for k in nig_keys - _NIG_PRIOR_KEYS)
+            parts = []
+            if missing:
+                parts.append(f"missing {', '.join(missing)}")
+            if extra:
+                parts.append(f"unexpected {', '.join(extra)}")
+            raise ValueError(
+                "'priors.nig' must have exact keys mu0, kappa0, alpha0, and beta0 "
+                f"({'; '.join(parts)})."
+            )
+        nig = NigPrior(
+            mu0=_require_finite_float(raw_nig["mu0"], "priors.nig.mu0"),
+            kappa0=_require_finite_float(raw_nig["kappa0"], "priors.nig.kappa0", positive=True),
+            alpha0=_require_finite_float(raw_nig["alpha0"], "priors.nig.alpha0", positive=True),
+            beta0=_require_finite_float(raw_nig["beta0"], "priors.nig.beta0", positive=True),
+        )
+
+    return BayesianPriors(beta=beta, nig=nig)
+
+
+def _parse_rope(raw: object) -> tuple[float, float] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError("'rope' must be a 2-element list [low, high] with low < high.")
+    low = _require_finite_float(raw[0], "rope[0]")
+    high = _require_finite_float(raw[1], "rope[1]")
+    if low >= high:
+        raise ValueError(f"'rope' requires low < high, got [{low}, {high}].")
+    return (low, high)
 
 
 DEFAULT_SAMPLES = 50000
@@ -393,6 +491,8 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     samples = payload.get("samples")
     random_seed = payload.get("random_seed")
     look_id = _validate_look_id(payload.get("look_id"))
+    priors = _parse_priors(payload.get("priors"))
+    rope = _parse_rope(payload.get("rope"))
     return AnalysisInput(
         experiment_name=payload.get("experiment_name") or "experiment",
         method=method,
@@ -409,6 +509,8 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         input_interpretation=input_interpretation,
         expected_split=payload.get("expected_split"),
         look_id=look_id,
+        priors=priors,
+        rope=rope,
     )
 
 
@@ -527,6 +629,72 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
                 raise ValueError(f"{label}: {field_name} must be a finite number.")
 
 
+def _validate_priors(inp: AnalysisInput) -> None:
+    if inp.priors is None:
+        return
+    if inp.method != "bayesian":
+        raise ValueError(
+            f"priors only apply when method is 'bayesian'; remove them for method '{inp.method}'."
+        )
+    if not isinstance(inp.priors, BayesianPriors):
+        raise ValueError("'priors' must be a BayesianPriors instance.")
+    if inp.priors.beta is None and inp.priors.nig is None:
+        raise ValueError("'priors' cannot be empty; specify 'beta' or 'nig'.")
+
+    if inp.priors.beta is not None:
+        if not isinstance(inp.priors.beta, BetaPrior):
+            raise ValueError("'priors.beta' must be a BetaPrior instance.")
+        _require_finite_float(inp.priors.beta.alpha_prior, "priors.beta.alpha_prior", positive=True)
+        _require_finite_float(inp.priors.beta.beta_prior, "priors.beta.beta_prior", positive=True)
+
+    if inp.priors.nig is not None:
+        if not isinstance(inp.priors.nig, NigPrior):
+            raise ValueError("'priors.nig' must be a NigPrior instance.")
+        _require_finite_float(inp.priors.nig.mu0, "priors.nig.mu0")
+        _require_finite_float(inp.priors.nig.kappa0, "priors.nig.kappa0", positive=True)
+        _require_finite_float(inp.priors.nig.alpha0, "priors.nig.alpha0", positive=True)
+        _require_finite_float(inp.priors.nig.beta0, "priors.nig.beta0", positive=True)
+
+    if _has_cuped(inp.variants):
+        if inp.priors.beta is not None:
+            raise ValueError(
+                "CUPED-adjusted Bayesian analysis uses a Normal-Inverse-Gamma model "
+                "('priors.nig'), not a Beta prior ('priors.beta')."
+            )
+    elif inp.primary_metric == "conversion_rate":
+        if inp.priors.nig is not None:
+            raise ValueError(
+                "Bayesian conversion_rate analysis uses a Beta prior ('priors.beta'), "
+                "not a Normal-Inverse-Gamma prior ('priors.nig')."
+            )
+    elif inp.primary_metric == "arpu":
+        if inp.priors.beta is not None:
+            raise ValueError(
+                "Bayesian ARPU analysis uses a Normal-Inverse-Gamma prior ('priors.nig'), "
+                "not a Beta prior ('priors.beta')."
+            )
+    else:
+        raise ValueError(
+            "Custom Bayesian priors are not supported for 'ratio' metrics because Bayesian "
+            "ratio mode uses an asymptotic Delta-method normal approximation."
+        )
+
+
+def _validate_rope(inp: AnalysisInput) -> None:
+    if inp.rope is None:
+        return
+    if inp.method != "bayesian":
+        raise ValueError(
+            f"rope only applies when method is 'bayesian'; remove it for method '{inp.method}'."
+        )
+    if not isinstance(inp.rope, (tuple, list)) or len(inp.rope) != 2:
+        raise ValueError("'rope' must be a 2-element (low, high) pair with low < high.")
+    low = _require_finite_float(inp.rope[0], "rope[0]")
+    high = _require_finite_float(inp.rope[1], "rope[1]")
+    if low >= high:
+        raise ValueError(f"'rope' requires low < high, got [{low}, {high}].")
+
+
 def validate_input(inp: AnalysisInput) -> None:
     if not inp.variants or len(inp.variants) < 2:
         raise ValueError("At least 2 variants are required.")
@@ -569,6 +737,8 @@ def validate_input(inp: AnalysisInput) -> None:
     _validate_correction(inp.method, inp.correction)
     if inp.primary_metric not in SUPPORTED_METRICS:
         raise ValueError("primary_metric must be 'conversion_rate', 'arpu', or 'ratio'.")
+    _validate_priors(inp)
+    _validate_rope(inp)
 
     if inp.method == "bayesian" and inp.decision_policy.enabled:
         if inp.decision_policy.thresholds is None:
@@ -619,6 +789,29 @@ def compute_input_hash(inp: AnalysisInput) -> str:
     Excludes ``look_id`` and ``input_interpretation`` so identical data with different
     look identifiers or source paths produces the same hash.
     """
+    priors_canonical: dict[str, Any] | None = None
+    if inp.priors is not None:
+        priors_canonical = {
+            "beta": (
+                {
+                    "alpha_prior": float(inp.priors.beta.alpha_prior),
+                    "beta_prior": float(inp.priors.beta.beta_prior),
+                }
+                if inp.priors.beta is not None
+                else None
+            ),
+            "nig": (
+                {
+                    "mu0": float(inp.priors.nig.mu0),
+                    "kappa0": float(inp.priors.nig.kappa0),
+                    "alpha0": float(inp.priors.nig.alpha0),
+                    "beta0": float(inp.priors.nig.beta0),
+                }
+                if inp.priors.nig is not None
+                else None
+            ),
+        }
+    rope_canonical = [float(inp.rope[0]), float(inp.rope[1])] if inp.rope is not None else None
     canonical_payload = {
         "experiment_name": inp.experiment_name,
         "method": inp.method,
@@ -633,6 +826,8 @@ def compute_input_hash(inp: AnalysisInput) -> str:
         "decision_policy": asdict(inp.decision_policy),
         "samples": inp.samples,
         "random_seed": inp.random_seed,
+        "priors": priors_canonical,
+        "rope": rope_canonical,
     }
     canonical_json = json.dumps(
         canonical_payload,
@@ -1167,6 +1362,7 @@ def _run_metric_comparisons(
             rates,
             draws,
             control_denom_draws=control_denom_draws,
+            rope=inp.rope,
         )
     return (
         _frequentist_comparisons(
@@ -1197,12 +1393,14 @@ def _submetric_analysis_input(
         primary_metric=metric,
         alpha=inp.alpha,
         # A sub-metric has its own scale and unit: its own tau or its own default, never the
-        # primary metric's.
+        # primary metric's. Likewise primary priors and ROPE never leak into sub-metrics.
         sequential_tau=sequential_tau,
         correction=correction if correction is not None else inp.correction,
         decision_policy=inp.decision_policy,
         random_seed=inp.random_seed,
         samples=inp.samples,
+        priors=None,
+        rope=None,
     )
 
 
@@ -1512,6 +1710,7 @@ def _summarize_bayesian_draws(
     draws: list[np.ndarray],
     *,
     control_denom_draws: np.ndarray | None = None,
+    rope: tuple[float, float] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary]]:
     """Pairwise and joint multi-arm Bayesian summaries from posterior draws.
 
@@ -1574,6 +1773,17 @@ def _summarize_bayesian_draws(
         p_win = float(np.count_nonzero(np.greater(t, c, out=mask)) / n)
         expected_loss = float(np.mean(np.maximum(np.subtract(c, t, out=diff), 0.0, out=diff)))
         np.subtract(t, c, out=diff)
+        p_in_rope: float | None = None
+        p_above_rope: float | None = None
+        p_below_rope: float | None = None
+        if rope is not None:
+            rope_low, rope_high = rope
+            n_below = int(np.count_nonzero(np.less(diff, rope_low, out=mask)))
+            n_above = int(np.count_nonzero(np.greater(diff, rope_high, out=mask)))
+            n_in = n - n_below - n_above
+            p_below_rope = n_below / n
+            p_above_rope = n_above / n
+            p_in_rope = n_in / n
         rel_ci_low = rel_ci_high = None
         if relative_defined:
             np.divide(diff, np.abs(denom_draws, out=rel_buf), out=rel_buf)
@@ -1592,6 +1802,9 @@ def _summarize_bayesian_draws(
                 expected_loss=expected_loss,
                 probability_best=float(prob_best[i]),
                 multi_arm_expected_loss=losses[i],
+                probability_in_rope=p_in_rope,
+                probability_above_rope=p_above_rope,
+                probability_below_rope=p_below_rope,
                 ci_low=float(ci_low),
                 ci_high=float(ci_high),
                 relative_ci_low=rel_ci_low,
@@ -1636,6 +1849,17 @@ def _nig_prior_dict(family: str, beta0: float) -> dict[str, Any]:
     }
 
 
+def _custom_nig_prior_dict(family: str, nig: NigPrior) -> dict[str, Any]:
+    return {
+        "family": family,
+        "mu0": nig.mu0,
+        "kappa0": nig.kappa0,
+        "alpha0": nig.alpha0,
+        "beta0": nig.beta0,
+        "beta0_scale": "fixed",
+    }
+
+
 def _draw_bayesian_samples(
     inp: AnalysisInput,
     arms: list[VariantInput],
@@ -1654,46 +1878,69 @@ def _draw_bayesian_samples(
     size = inp.samples
     rates: list[float] = []
     draws: list[np.ndarray] = []
+    custom_beta = inp.priors.beta if inp.priors is not None else None
+    custom_nig = inp.priors.nig if inp.priors is not None else None
     nig_beta0: float | None = None
     arpu_moments: list[tuple[float, float]] | None = None
     single_visitor_beta0 = 0.0
     single_visitor_mu0 = _NIG_MU0
     if cuped_arms is not None:
-        nig_beta0 = _pooled_nig_beta0(arms, cuped_arms=cuped_arms)
+        if custom_nig is None:
+            nig_beta0 = _pooled_nig_beta0(arms, cuped_arms=cuped_arms)
     elif inp.primary_metric == "arpu":
         arpu_moments = [_arpu_mean_and_ss(v) for v in arms]
-        total_ss = sum(ss for _, ss in arpu_moments)
-        total_dof = sum(max(v.visitors - 1, 0) for v in arms)
-        nig_beta0 = nig_prior_beta0(total_ss, total_dof)
-        if any(v.visitors < 2 for v in arms):
-            s2_pool = max(total_ss, 0.0) / total_dof if total_dof > 0 else 0.0
-            arm_means = [m for m, _ in arpu_moments]
-            single_visitor_mu0 = sum(arm_means) / len(arm_means)
-            if s2_pool > 0.0:
-                s2_single = s2_pool
-            else:
-                devs = [m - single_visitor_mu0 for m in arm_means]
-                max_dev = max((abs(d) for d in devs), default=0.0)
-                if max_dev > 0.0 and len(arm_means) > 1:
-                    s2_single = (
-                        (max_dev * max_dev)
-                        * sum((d / max_dev) ** 2 for d in devs)
-                        / (len(arm_means) - 1)
-                    )
+        if custom_nig is None:
+            total_ss = sum(ss for _, ss in arpu_moments)
+            total_dof = sum(max(v.visitors - 1, 0) for v in arms)
+            nig_beta0 = nig_prior_beta0(total_ss, total_dof)
+            if any(v.visitors < 2 for v in arms):
+                s2_pool = max(total_ss, 0.0) / total_dof if total_dof > 0 else 0.0
+                arm_means = [m for m, _ in arpu_moments]
+                single_visitor_mu0 = sum(arm_means) / len(arm_means)
+                if s2_pool > 0.0:
+                    s2_single = s2_pool
                 else:
-                    s2_single = 0.0
-            single_visitor_beta0 = _NIG_SINGLE_VISITOR_ALPHA0 * s2_single
+                    devs = [m - single_visitor_mu0 for m in arm_means]
+                    max_dev = max((abs(d) for d in devs), default=0.0)
+                    if max_dev > 0.0 and len(arm_means) > 1:
+                        s2_single = (
+                            (max_dev * max_dev)
+                            * sum((d / max_dev) ** 2 for d in devs)
+                            / (len(arm_means) - 1)
+                        )
+                    else:
+                        s2_single = 0.0
+                single_visitor_beta0 = _NIG_SINGLE_VISITOR_ALPHA0 * s2_single
 
     for idx, v in enumerate(arms):
         if cuped_arms is not None:
             arm = cuped_arms[v.name]
             rate = arm.mean
-            draw = sample_mean_posterior_from_moments(
-                arm.n, arm.mean, arm.ss, size, rng, beta0=nig_beta0
-            )
+            if custom_nig is not None:
+                draw = sample_mean_posterior_from_moments(
+                    arm.n,
+                    arm.mean,
+                    arm.ss,
+                    size,
+                    rng,
+                    mu0=custom_nig.mu0,
+                    kappa0=custom_nig.kappa0,
+                    alpha0=custom_nig.alpha0,
+                    beta0=custom_nig.beta0,
+                )
+            else:
+                draw = sample_mean_posterior_from_moments(
+                    arm.n, arm.mean, arm.ss, size, rng, beta0=nig_beta0
+                )
         elif inp.primary_metric == "conversion_rate":
             rate = v.conversions / v.visitors
-            draw = rng.beta(1.0 + v.conversions, 1.0 + (v.visitors - v.conversions), size=size)
+            alpha_prior = custom_beta.alpha_prior if custom_beta is not None else 1.0
+            beta_prior = custom_beta.beta_prior if custom_beta is not None else 1.0
+            draw = rng.beta(
+                alpha_prior + v.conversions,
+                beta_prior + (v.visitors - v.conversions),
+                size=size,
+            )
         elif inp.primary_metric == "ratio":
             rate, var = _ratio_mean_and_var(v)
             draw = (
@@ -1704,7 +1951,19 @@ def _draw_bayesian_samples(
         else:
             assert arpu_moments is not None
             rate, ss = arpu_moments[idx]
-            if v.visitors < 2:
+            if custom_nig is not None:
+                draw = sample_mean_posterior_from_moments(
+                    v.visitors,
+                    rate,
+                    ss,
+                    size,
+                    rng,
+                    mu0=custom_nig.mu0,
+                    kappa0=custom_nig.kappa0,
+                    alpha0=custom_nig.alpha0,
+                    beta0=custom_nig.beta0,
+                )
+            elif v.visitors < 2:
                 draw = sample_mean_posterior_from_moments(
                     v.visitors,
                     rate,
@@ -1746,22 +2005,36 @@ def build_analysis_settings(
     cuped_arms: dict[str, CupedArm] | None = None,
 ) -> AnalysisSettings:
     priors: dict[str, Any]
+    custom_beta = inp.priors.beta if inp.priors is not None else None
+    custom_nig = inp.priors.nig if inp.priors is not None else None
     if inp.method != "bayesian":
         priors = {"family": "not_applicable"}
     elif _has_cuped(inp.variants):
-        resolved_cuped = cuped_arms
-        if resolved_cuped is None:
-            resolved_cuped, _ = _compute_cuped_for_input(inp)
-        control, treatments = _split_arms(inp.variants)
-        priors = _nig_prior_dict(
-            "cuped_normal_inverse_gamma",
-            _pooled_nig_beta0([control, *treatments], cuped_arms=resolved_cuped),
-        )
+        if custom_nig is not None:
+            priors = _custom_nig_prior_dict("cuped_normal_inverse_gamma", custom_nig)
+        else:
+            resolved_cuped = cuped_arms
+            if resolved_cuped is None:
+                resolved_cuped, _ = _compute_cuped_for_input(inp)
+            control, treatments = _split_arms(inp.variants)
+            priors = _nig_prior_dict(
+                "cuped_normal_inverse_gamma",
+                _pooled_nig_beta0([control, *treatments], cuped_arms=resolved_cuped),
+            )
     elif inp.primary_metric == "conversion_rate":
-        priors = {"family": "beta_binomial", "alpha_prior": 1.0, "beta_prior": 1.0}
+        priors = {
+            "family": "beta_binomial",
+            "alpha_prior": custom_beta.alpha_prior if custom_beta is not None else 1.0,
+            "beta_prior": custom_beta.beta_prior if custom_beta is not None else 1.0,
+        }
     elif inp.primary_metric == "arpu":
-        control, treatments = _split_arms(inp.variants)
-        priors = _nig_prior_dict("normal_inverse_gamma", _pooled_nig_beta0([control, *treatments]))
+        if custom_nig is not None:
+            priors = _custom_nig_prior_dict("normal_inverse_gamma", custom_nig)
+        else:
+            control, treatments = _split_arms(inp.variants)
+            priors = _nig_prior_dict(
+                "normal_inverse_gamma", _pooled_nig_beta0([control, *treatments])
+            )
     elif inp.primary_metric == "ratio":
         priors = {"family": "delta_normal_asymptotic"}
     else:
@@ -1815,6 +2088,7 @@ def build_analysis_settings(
         input_hash=compute_input_hash(inp),
         look_id=_validate_look_id(inp.look_id),
         run_at=None,
+        rope=list(inp.rope) if (inp.method == "bayesian" and inp.rope is not None) else None,
     )
 
 
@@ -2465,6 +2739,7 @@ def sample_mean_posterior_from_moments(
     beta0: float | np.ndarray | None = None,
     alpha0: float | None = None,
     mu0: float | None = None,
+    kappa0: float | None = None,
 ) -> np.ndarray:
     """Normal-Inverse-Gamma posterior mean draws from sample size, mean, and centered SS.
 
@@ -2473,16 +2748,16 @@ def sample_mean_posterior_from_moments(
     When ``beta0`` is omitted, defaults to ``alpha0 * ss / (n - 1)`` (or ``0.0`` for ``n <= 1``).
     """
     resolved_mu0 = _NIG_MU0 if mu0 is None else mu0
-    kappa0 = _NIG_KAPPA0
+    resolved_kappa0 = _NIG_KAPPA0 if kappa0 is None else kappa0
     resolved_alpha0 = _NIG_ALPHA0 if alpha0 is None else alpha0
     resolved_beta0 = nig_prior_beta0(ss, n - 1) if beta0 is None else np.maximum(beta0, 0.0)
-    kappa_n = kappa0 + n
-    mu_n = (kappa0 * resolved_mu0 + n * mean) / kappa_n
+    kappa_n = resolved_kappa0 + n
+    mu_n = (resolved_kappa0 * resolved_mu0 + n * mean) / kappa_n
     alpha_n = resolved_alpha0 + 0.5 * n
     beta_n = (
         resolved_beta0
         + 0.5 * np.maximum(ss, 0.0)
-        + ((kappa0 * n) / (2.0 * kappa_n)) * ((mean - resolved_mu0) ** 2)
+        + ((resolved_kappa0 * n) / (2.0 * kappa_n)) * ((mean - resolved_mu0) ** 2)
     )
 
     # sd of the mean = sqrt(beta_n / kappa_n) / sqrt(max(gamma, 1e-18)), in one buffer.
@@ -2598,7 +2873,7 @@ def recommend(
             if c.treatment not in single_visitor_treatments
             and c.probability_beats_control is not None
             and c.expected_loss is not None
-            and c.absolute_lift > 0
+            and c.probability_beats_control > 0.5
             and c.probability_beats_control >= prob_threshold
             and loss_threshold is not None
             and c.expected_loss <= loss_threshold
@@ -2610,6 +2885,7 @@ def recommend(
                     x.multi_arm_expected_loss
                     if x.multi_arm_expected_loss is not None
                     else (x.expected_loss if x.expected_loss is not None else float("inf")),
+                    -(x.probability_beats_control or 0.0),
                     -x.absolute_lift,
                 ),
             )
@@ -2639,8 +2915,9 @@ def recommend(
             if c.treatment not in single_visitor_treatments
             and c.probability_beats_control is not None
             and c.expected_loss is not None
-            and c.absolute_lift < 0
+            and c.probability_beats_control < 0.5
             and c.probability_beats_control <= (1.0 - prob_threshold)
+            and c.expected_loss > 0
         ]
         if qualifying_losers and len(qualifying_losers) == len(eligible):
             if len(qualifying_losers) == 1:
@@ -2651,7 +2928,15 @@ def recommend(
                     f"expected_loss={loser.expected_loss:.6f}).{excluded_note}"
                 )
             else:
-                worst = min(qualifying_losers, key=lambda x: x.absolute_lift)
+                worst = min(
+                    qualifying_losers,
+                    key=lambda x: (
+                        x.probability_beats_control
+                        if x.probability_beats_control is not None
+                        else 1.0,
+                        -(x.expected_loss or 0.0),
+                    ),
+                )
                 rationale = (
                     f"Every treatment is unlikely to beat control "
                     f"(worst: {worst.treatment}, "
