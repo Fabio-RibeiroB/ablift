@@ -415,6 +415,33 @@ def _comparison_result_schema() -> dict[str, Any]:
             "expected_loss": {"type": ["number", "null"]},
             "probability_best": {"type": ["number", "null"]},
             "multi_arm_expected_loss": {"type": ["number", "null"]},
+            "probability_in_rope": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "maximum": 1,
+                "description": (
+                    "Bayesian only when rope is set: posterior probability that absolute lift "
+                    "falls within [rope[0], rope[1]]."
+                ),
+            },
+            "probability_above_rope": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "maximum": 1,
+                "description": (
+                    "Bayesian only when rope is set: posterior probability that absolute lift "
+                    "exceeds rope[1]."
+                ),
+            },
+            "probability_below_rope": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "maximum": 1,
+                "description": (
+                    "Bayesian only when rope is set: posterior probability that absolute lift "
+                    "is below rope[0]."
+                ),
+            },
             "ci_low": {"type": ["number", "null"]},
             "ci_high": {"type": ["number", "null"]},
             "relative_ci_low": {
@@ -460,6 +487,9 @@ def _comparison_result_schema() -> dict[str, Any]:
             "expected_loss",
             "probability_best",
             "multi_arm_expected_loss",
+            "probability_in_rope",
+            "probability_above_rope",
+            "probability_below_rope",
             "ci_low",
             "ci_high",
             "relative_ci_low",
@@ -633,6 +663,48 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 },
                 "additionalProperties": False,
             },
+            "BetaPriorInput": {
+                "type": "object",
+                "description": (
+                    "Conjugate Beta(alpha_prior, beta_prior) prior for Bayesian conversion_rate "
+                    "(without CUPED)."
+                ),
+                "properties": {
+                    "alpha_prior": {"type": "number", "exclusiveMinimum": 0},
+                    "beta_prior": {"type": "number", "exclusiveMinimum": 0},
+                },
+                "required": ["alpha_prior", "beta_prior"],
+                "additionalProperties": False,
+            },
+            "NigPriorInput": {
+                "type": "object",
+                "description": (
+                    "Conjugate Normal-Inverse-Gamma(mu0, kappa0, alpha0, beta0) prior for "
+                    "Bayesian ARPU or CUPED-adjusted metrics."
+                ),
+                "properties": {
+                    "mu0": {"type": "number"},
+                    "kappa0": {"type": "number", "exclusiveMinimum": 0},
+                    "alpha0": {"type": "number", "exclusiveMinimum": 0},
+                    "beta0": {"type": "number", "exclusiveMinimum": 0},
+                },
+                "required": ["mu0", "kappa0", "alpha0", "beta0"],
+                "additionalProperties": False,
+            },
+            "BayesianPriorsInput": {
+                "type": "object",
+                "description": (
+                    "Optional custom conjugate priors for Bayesian mode. Use 'beta' for "
+                    "unadjusted conversion_rate and 'nig' for ARPU or CUPED-adjusted metrics "
+                    "(not supported for ratio)."
+                ),
+                "properties": {
+                    "beta": {"$ref": "#/$defs/BetaPriorInput"},
+                    "nig": {"$ref": "#/$defs/NigPriorInput"},
+                },
+                "minProperties": 1,
+                "additionalProperties": False,
+            },
         },
         "properties": {
             "experiment_name": {
@@ -780,6 +852,31 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "method='bayesian'; rejected for sequential and fixed."
                 ),
             },
+            "priors": {
+                **_nullable({"$ref": "#/$defs/BayesianPriorsInput"}),
+                "default": None,
+                "description": (
+                    "Optional custom conjugate priors for Bayesian mode (beta for unadjusted "
+                    "conversion_rate; nig for ARPU or CUPED). Only applies when method='bayesian'."
+                ),
+            },
+            "rope": {
+                "anyOf": [
+                    {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": {"type": "number"},
+                    },
+                    {"type": "null"},
+                ],
+                "default": None,
+                "description": (
+                    "Optional Region of Practical Equivalence [low, high] (low < high) on "
+                    "absolute lift. Only applies when method='bayesian'; rejected for "
+                    "sequential and fixed."
+                ),
+            },
             "input_interpretation": {
                 "type": "object",
                 "description": "Optional metadata describing how tabular inputs were parsed.",
@@ -886,13 +983,65 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         ),
                     },
                     "priors": {
-                        "type": "object",
                         "description": (
                             "Prior family and resolved parameters used for Bayesian inference "
-                            "(for ARPU and CUPED, a weakly informative scale-invariant "
-                            "Normal-Inverse-Gamma prior with beta0 scaled to the pooled "
-                            "within-arm sample variance)."
+                            "(Beta(alpha_prior, beta_prior) for conversion_rate, "
+                            "Normal-Inverse-Gamma with pooled_sample_variance or fixed beta0 for "
+                            "ARPU/CUPED, delta_normal_asymptotic for ratio, or not_applicable for "
+                            "non-Bayesian methods)."
                         ),
+                        "oneOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "family": {
+                                        "type": "string",
+                                        "enum": ["not_applicable", "delta_normal_asymptotic"],
+                                    }
+                                },
+                                "required": ["family"],
+                                "additionalProperties": False,
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "family": {"type": "string", "const": "beta_binomial"},
+                                    "alpha_prior": {"type": "number", "exclusiveMinimum": 0},
+                                    "beta_prior": {"type": "number", "exclusiveMinimum": 0},
+                                },
+                                "required": ["family", "alpha_prior", "beta_prior"],
+                                "additionalProperties": False,
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "family": {
+                                        "type": "string",
+                                        "enum": [
+                                            "normal_inverse_gamma",
+                                            "cuped_normal_inverse_gamma",
+                                        ],
+                                    },
+                                    "mu0": {"type": "number"},
+                                    "kappa0": {"type": "number", "exclusiveMinimum": 0},
+                                    "alpha0": {"type": "number", "exclusiveMinimum": 0},
+                                    "beta0": {"type": "number", "minimum": 0},
+                                    "beta0_scale": {
+                                        "type": "string",
+                                        "enum": ["pooled_sample_variance", "fixed"],
+                                    },
+                                },
+                                "required": [
+                                    "family",
+                                    "mu0",
+                                    "kappa0",
+                                    "alpha0",
+                                    "beta0",
+                                    "beta0_scale",
+                                ],
+                                "additionalProperties": False,
+                            },
+                        ],
                     },
                     "decision_policy": {
                         "type": "object",
@@ -975,6 +1124,21 @@ def build_analyze_output_schema() -> dict[str, Any]:
                             "in pure-Python engine.analyze() calls."
                         ),
                     },
+                    "rope": {
+                        "anyOf": [
+                            {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": {"type": "number"},
+                            },
+                            {"type": "null"},
+                        ],
+                        "description": (
+                            "Configured Region of Practical Equivalence [low, high] on absolute "
+                            "lift in Bayesian mode, or null when unset or for non-Bayesian methods."
+                        ),
+                    },
                 },
                 "required": [
                     "primary_metric",
@@ -991,6 +1155,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "config_source",
                     "look_id",
                     "run_at",
+                    "rope",
                 ],
                 "additionalProperties": False,
             },

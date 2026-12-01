@@ -75,6 +75,26 @@ class DecisionPolicy:
 
 
 @dataclass
+class BetaPrior:
+    alpha_prior: float
+    beta_prior: float
+
+
+@dataclass
+class NigPrior:
+    mu0: float
+    kappa0: float
+    alpha0: float
+    beta0: float
+
+
+@dataclass
+class BayesianPriors:
+    beta: BetaPrior | None = None
+    nig: NigPrior | None = None
+
+
+@dataclass
 class AnalysisInput:
     experiment_name: str
     method: str
@@ -92,6 +112,8 @@ class AnalysisInput:
     input_interpretation: dict[str, Any] = field(default_factory=dict)
     expected_split: list[float] | dict[str, float] | None = None
     look_id: str | None = None
+    priors: BayesianPriors | None = None
+    rope: tuple[float, float] | None = None
 
 
 @dataclass
@@ -115,6 +137,8 @@ class AnalysisSettings:
     look_id: str | None = None
     # UTC ISO-8601 timestamp (YYYY-MM-DDTHH:MM:SSZ) set by the CLI; None in pure-Python analyze().
     run_at: str | None = None
+    # Configured Region of Practical Equivalence [low, high] on absolute lift (Bayesian only).
+    rope: list[float] | None = None
 
 
 @dataclass
@@ -136,6 +160,9 @@ class ComparisonResult:
     significant: bool | None = None
     probability_beats_control: float | None = None
     expected_loss: float | None = None
+    probability_in_rope: float | None = None
+    probability_above_rope: float | None = None
+    probability_below_rope: float | None = None
     probability_best: float | None = None
     multi_arm_expected_loss: float | None = None
     ci_low: float | None = None
