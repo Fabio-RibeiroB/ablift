@@ -748,6 +748,8 @@ def bayesian_duration_arpu(
         ns = n_by_variant_on(day)
         n_c = ns[0]
         n_t = min(ns[1:])
+        if n_c < 2 or n_t < 2:
+            return 0.0
         # Exact sufficient statistics for normal data in O(1) regardless of n:
         # x_bar ~ N(mu, sd^2 / n) independently of centered SS ~ sd^2 * chi2(n - 1).
         c_mean = rng.normal(mu_control, sd / math.sqrt(n_c), size=(sims, 1))

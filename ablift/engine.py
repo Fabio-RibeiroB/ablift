@@ -64,6 +64,9 @@ MAX_POSTERIOR_DRAWS = 20_000_000
 _NIG_MU0 = 0.0
 _NIG_KAPPA0 = 1e-6
 _NIG_ALPHA0 = 1e-6
+# Unit-information variance weight (1 pseudo-observation) for single-visitor ARPU arms
+# that have no within-arm degrees of freedom to estimate variance.
+_NIG_SINGLE_VISITOR_ALPHA0 = 0.5
 
 
 @overload
@@ -737,6 +740,14 @@ def _analyze(inp: AnalysisInput, history: LookHistory | None = None) -> Analysis
         and any(_is_sparse_table(control, t) for t in treatments)
     ):
         data_risk_flags.append("sparse_conversions")
+
+    if (
+        inp.method == "bayesian"
+        and inp.primary_metric == "arpu"
+        and cuped_arms is None
+        and any(v.visitors < 2 for v in (control, *treatments))
+    ):
+        data_risk_flags.append("insufficient_arpu_variance")
 
     if history is not None and history.compromised:
         data_risk_flags.append("state_mismatch")
@@ -1415,6 +1426,8 @@ def _draw_bayesian_samples(
     draws: list[np.ndarray] = []
     nig_beta0: float | None = None
     arpu_moments: list[tuple[float, float]] | None = None
+    single_visitor_beta0 = 0.0
+    single_visitor_mu0 = _NIG_MU0
     if cuped_arms is not None:
         nig_beta0 = _pooled_nig_beta0(arms, cuped_arms=cuped_arms)
     elif inp.primary_metric == "arpu":
@@ -1422,6 +1435,24 @@ def _draw_bayesian_samples(
         total_ss = sum(ss for _, ss in arpu_moments)
         total_dof = sum(max(v.visitors - 1, 0) for v in arms)
         nig_beta0 = nig_prior_beta0(total_ss, total_dof)
+        if any(v.visitors < 2 for v in arms):
+            s2_pool = max(total_ss, 0.0) / total_dof if total_dof > 0 else 0.0
+            arm_means = [m for m, _ in arpu_moments]
+            single_visitor_mu0 = sum(arm_means) / len(arm_means)
+            if s2_pool > 0.0:
+                s2_single = s2_pool
+            else:
+                devs = [m - single_visitor_mu0 for m in arm_means]
+                max_dev = max((abs(d) for d in devs), default=0.0)
+                if max_dev > 0.0 and len(arm_means) > 1:
+                    s2_single = (
+                        (max_dev * max_dev)
+                        * sum((d / max_dev) ** 2 for d in devs)
+                        / (len(arm_means) - 1)
+                    )
+                else:
+                    s2_single = 0.0
+            single_visitor_beta0 = _NIG_SINGLE_VISITOR_ALPHA0 * s2_single
 
     for idx, v in enumerate(arms):
         if cuped_arms is not None:
@@ -1443,9 +1474,21 @@ def _draw_bayesian_samples(
         else:
             assert arpu_moments is not None
             rate, ss = arpu_moments[idx]
-            draw = sample_mean_posterior_from_moments(
-                v.visitors, rate, ss, size, rng, beta0=nig_beta0
-            )
+            if v.visitors < 2:
+                draw = sample_mean_posterior_from_moments(
+                    v.visitors,
+                    rate,
+                    ss,
+                    size,
+                    rng,
+                    beta0=single_visitor_beta0,
+                    alpha0=_NIG_SINGLE_VISITOR_ALPHA0,
+                    mu0=single_visitor_mu0,
+                )
+            else:
+                draw = sample_mean_posterior_from_moments(
+                    v.visitors, rate, ss, size, rng, beta0=nig_beta0
+                )
         rates.append(rate)
         draws.append(draw)
 
@@ -2187,6 +2230,8 @@ def sample_mean_posterior_from_moments(
     rng: np.random.Generator,
     *,
     beta0: float | np.ndarray | None = None,
+    alpha0: float | None = None,
+    mu0: float | None = None,
 ) -> np.ndarray:
     """Normal-Inverse-Gamma posterior mean draws from sample size, mean, and centered SS.
 
@@ -2194,15 +2239,17 @@ def sample_mean_posterior_from_moments(
     shape ``(sims, 1)`` with ``num_samples=(sims, draws)``) to draw many posteriors at once.
     When ``beta0`` is omitted, defaults to ``alpha0 * ss / (n - 1)`` (or ``0.0`` for ``n <= 1``).
     """
-    mu0, kappa0, alpha0 = _NIG_MU0, _NIG_KAPPA0, _NIG_ALPHA0
+    resolved_mu0 = _NIG_MU0 if mu0 is None else mu0
+    kappa0 = _NIG_KAPPA0
+    resolved_alpha0 = _NIG_ALPHA0 if alpha0 is None else alpha0
     resolved_beta0 = nig_prior_beta0(ss, n - 1) if beta0 is None else np.maximum(beta0, 0.0)
     kappa_n = kappa0 + n
-    mu_n = (kappa0 * mu0 + n * mean) / kappa_n
-    alpha_n = alpha0 + 0.5 * n
+    mu_n = (kappa0 * resolved_mu0 + n * mean) / kappa_n
+    alpha_n = resolved_alpha0 + 0.5 * n
     beta_n = (
         resolved_beta0
         + 0.5 * np.maximum(ss, 0.0)
-        + ((kappa0 * n) / (2.0 * kappa_n)) * ((mean - mu0) ** 2)
+        + ((kappa0 * n) / (2.0 * kappa_n)) * ((mean - resolved_mu0) ** 2)
     )
 
     # sd of the mean = sqrt(beta_n / kappa_n) / sqrt(max(gamma, 1e-18)), in one buffer.
@@ -2285,12 +2332,38 @@ def recommend(
     if inp.method == "bayesian":
         assert inp.decision_policy.thresholds is not None
         prob_threshold = inp.decision_policy.thresholds.bayes_prob_beats_control
-        loss_threshold = expected_loss_cutoff(inp, _split_arms(inp.variants)[0])
+        control_arm, treatment_arms = _split_arms(inp.variants)
+        loss_threshold = expected_loss_cutoff(inp, control_arm)
+        arpu_no_cuped = inp.primary_metric == "arpu" and not _has_cuped(inp.variants)
+        single_visitor_treatments = {
+            t.name for t in treatment_arms if arpu_no_cuped and t.visitors < 2
+        }
+        if arpu_no_cuped and control_arm.visitors < 2:
+            leading_prob = max(
+                (
+                    c.probability_beats_control
+                    for c in eligible
+                    if c.probability_beats_control is not None
+                ),
+                default=0.5,
+            )
+            risk_flags = ["some_variants_guardrail_failure"] if excluded else []
+            return Recommendation(
+                action="continue_collecting_data",
+                rationale=(
+                    "Control arm has fewer than 2 visitors, so ARPU variance cannot be "
+                    f"estimated for a ship decision.{excluded_note}"
+                ),
+                decision_confidence=float(leading_prob),
+                next_best_action="Collect at least 2 visitors per arm before making a decision.",
+                risk_flags=[*risk_flags, "insufficient_arpu_variance"],
+            )
 
         qualifying_winners = [
             c
             for c in eligible
-            if c.probability_beats_control is not None
+            if c.treatment not in single_visitor_treatments
+            and c.probability_beats_control is not None
             and c.expected_loss is not None
             and c.absolute_lift > 0
             and c.probability_beats_control >= prob_threshold
@@ -2330,7 +2403,8 @@ def recommend(
         qualifying_losers = [
             c
             for c in eligible
-            if c.probability_beats_control is not None
+            if c.treatment not in single_visitor_treatments
+            and c.probability_beats_control is not None
             and c.expected_loss is not None
             and c.absolute_lift < 0
             and c.probability_beats_control <= (1.0 - prob_threshold)
@@ -2369,6 +2443,8 @@ def recommend(
             default=0.5,
         )
         risk_flags = ["some_variants_guardrail_failure"] if excluded else []
+        if single_visitor_treatments:
+            risk_flags.append("insufficient_arpu_variance")
         if loss_threshold is None:
             return Recommendation(
                 action="continue_collecting_data",

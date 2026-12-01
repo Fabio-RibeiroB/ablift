@@ -489,3 +489,216 @@ def test_bayesian_secondary_and_guardrail_arpu_are_unit_invariant(scale: float) 
     )
     assert scaled.guardrails[0].passed == base.guardrails[0].passed
     assert scaled.guardrails[0].passed is False
+
+
+def test_bayesian_arpu_single_visitor_arms_never_ship_and_are_shift_and_scale_invariant() -> None:
+    """Issue #118 review: two single-visitor arms must never ship or depend on the data level."""
+
+    def make_payload(c_val: float, t_val: float) -> dict:
+        return {
+            "method": "bayesian",
+            "primary_metric": "arpu",
+            "samples": 20_000,
+            "random_seed": 42,
+            "decision_policy": {
+                "enabled": True,
+                "thresholds": {
+                    "bayes_prob_beats_control": 0.95,
+                    "max_relative_expected_loss": 0.01,
+                },
+            },
+            "variants": [
+                {
+                    "name": "control",
+                    "is_control": True,
+                    "visitors": 1,
+                    "revenue_sum": c_val,
+                    "revenue_sum_squares": c_val * c_val,
+                },
+                {
+                    "name": "a",
+                    "is_control": False,
+                    "visitors": 1,
+                    "revenue_sum": t_val,
+                    "revenue_sum_squares": t_val * t_val,
+                },
+            ],
+        }
+
+    base = analyze(parse_payload(make_payload(7.0, 8.0)))
+    shifted = analyze(parse_payload(make_payload(1007.0, 1008.0)))
+    small = analyze(parse_payload(make_payload(7e-6, 8e-6)))
+    large = analyze(parse_payload(make_payload(7e6, 8e6)))
+
+    for res in (base, shifted, small, large):
+        assert res.recommendation is not None
+        assert res.recommendation.action == "continue_collecting_data"
+        assert "insufficient_arpu_variance" in res.risk_flags
+        assert "insufficient_arpu_variance" in res.recommendation.risk_flags
+        prob = res.comparisons[0].probability_beats_control
+        assert prob is not None
+        assert 0.5 < prob < 0.85
+
+    p_base = base.comparisons[0].probability_beats_control
+    assert p_base is not None
+    assert shifted.comparisons[0].probability_beats_control == pytest.approx(p_base, abs=1e-12)
+    assert small.comparisons[0].probability_beats_control == pytest.approx(p_base, abs=1e-12)
+    assert large.comparisons[0].probability_beats_control == pytest.approx(p_base, abs=1e-12)
+
+
+@pytest.mark.parametrize("scale", (1e-6, 1.0, 1e6))
+def test_bayesian_arpu_single_visitor_control_uses_pooled_unit_information_prior(
+    scale: float,
+) -> None:
+    """A 1-visitor control next to a 30-visitor treatment (sd=2) must not be overconfident."""
+    n_t = 30
+    t_mean = 8.0 * scale
+    t_sd = 2.0 * scale
+    c_val = 7.0 * scale
+    payload = {
+        "method": "bayesian",
+        "primary_metric": "arpu",
+        "expected_split": [1, n_t],
+        "samples": 20_000,
+        "random_seed": 19,
+        "decision_policy": {
+            "enabled": True,
+            "thresholds": {
+                "bayes_prob_beats_control": 0.95,
+                "max_relative_expected_loss": 0.01,
+            },
+        },
+        "variants": [
+            {
+                "name": "control",
+                "is_control": True,
+                "visitors": 1,
+                "revenue_sum": c_val,
+                "revenue_sum_squares": c_val * c_val,
+            },
+            {
+                "name": "treatment",
+                "is_control": False,
+                "visitors": n_t,
+                "revenue_sum": n_t * t_mean,
+                "revenue_sum_squares": (n_t - 1) * t_sd**2 + n_t * t_mean**2,
+            },
+        ],
+    }
+    res = analyze(parse_payload(payload))
+    assert res.recommendation is not None
+    assert res.recommendation.action == "continue_collecting_data"
+    assert "insufficient_arpu_variance" in res.risk_flags
+    prob = res.comparisons[0].probability_beats_control
+    assert prob is not None
+    assert 0.5 < prob < 0.85
+
+
+def test_bayesian_arpu_single_visitor_treatment_cannot_ship_even_with_large_lift() -> None:
+    """A treatment with only 1 visitor must never ship, while another valid arm still can."""
+    n = 100
+    c_mean, c_sd = 10.0, 2.0
+    v1_mean, v1_sd = 12.0, 2.0
+    only_single = analyze(
+        parse_payload(
+            {
+                "method": "bayesian",
+                "primary_metric": "arpu",
+                "expected_split": [n, 1],
+                "samples": 10_000,
+                "random_seed": 7,
+                "decision_policy": {
+                    "enabled": True,
+                    "thresholds": {
+                        "bayes_prob_beats_control": 0.95,
+                        "max_relative_expected_loss": 0.01,
+                    },
+                },
+                "variants": [
+                    {
+                        "name": "control",
+                        "is_control": True,
+                        "visitors": n,
+                        "revenue_sum": n * c_mean,
+                        "revenue_sum_squares": (n - 1) * c_sd**2 + n * c_mean**2,
+                    },
+                    {
+                        "name": "v_single",
+                        "is_control": False,
+                        "visitors": 1,
+                        "revenue_sum": 1_000.0,
+                        "revenue_sum_squares": 1_000.0**2,
+                    },
+                ],
+            }
+        )
+    )
+    assert only_single.recommendation is not None
+    assert only_single.recommendation.action == "continue_collecting_data"
+    assert "insufficient_arpu_variance" in only_single.risk_flags
+
+    three_arm = analyze(
+        parse_payload(
+            {
+                "method": "bayesian",
+                "primary_metric": "arpu",
+                "expected_split": [n, n, 1],
+                "samples": 10_000,
+                "random_seed": 7,
+                "decision_policy": {
+                    "enabled": True,
+                    "thresholds": {
+                        "bayes_prob_beats_control": 0.95,
+                        "max_relative_expected_loss": 0.01,
+                    },
+                },
+                "variants": [
+                    {
+                        "name": "control",
+                        "is_control": True,
+                        "visitors": n,
+                        "revenue_sum": n * c_mean,
+                        "revenue_sum_squares": (n - 1) * c_sd**2 + n * c_mean**2,
+                    },
+                    {
+                        "name": "v1",
+                        "is_control": False,
+                        "visitors": n,
+                        "revenue_sum": n * v1_mean,
+                        "revenue_sum_squares": (n - 1) * v1_sd**2 + n * v1_mean**2,
+                    },
+                    {
+                        "name": "v_single",
+                        "is_control": False,
+                        "visitors": 1,
+                        "revenue_sum": 1_000.0,
+                        "revenue_sum_squares": 1_000.0**2,
+                    },
+                ],
+            }
+        )
+    )
+    assert three_arm.recommendation is not None
+    assert three_arm.recommendation.action == "ship_v1"
+    assert "insufficient_arpu_variance" in three_arm.risk_flags
+
+
+def test_bayesian_duration_arpu_never_plans_single_visitor_arms() -> None:
+    """Planning must require at least 2 visitors per arm, matching analyze/recommend."""
+    from ablift.planning import bayesian_duration_arpu
+
+    plan = bayesian_duration_arpu(
+        baseline_mean=10.0,
+        baseline_sd=1.0,
+        relative_mde=10.0,
+        daily_total_traffic=2,
+        max_relative_expected_loss=0.01,
+        max_days=14,
+        sims=200,
+        posterior_draws=500,
+        seed=7,
+    )
+    assert plan.estimated_days is not None
+    assert plan.estimated_days >= 2.0
+    assert plan.n_per_variant is not None
+    assert plan.n_per_variant >= 2
