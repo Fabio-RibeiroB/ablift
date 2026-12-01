@@ -889,9 +889,12 @@ def test_round_trip_sweep_never_underpowers(seed: int) -> None:
 
 def test_bayesian_conversion_sizes_for_smallest_treatment_arm() -> None:
     """With three arms, the smaller treatment share must drive the duration."""
-    kwargs: dict[str, Any] = dict(
-        baseline_rate=0.05, relative_mde=0.2, daily_total_traffic=5_000, n_variants=3
-    )
+    kwargs: dict[str, Any] = {
+        "baseline_rate": 0.05,
+        "relative_mde": 0.2,
+        "daily_total_traffic": 5_000,
+        "n_variants": 3,
+    }
     uneven = bayesian_duration_conversion(**kwargs, expected_split=[0.6, 0.3, 0.1], max_days=120)
     even = bayesian_duration_conversion(**kwargs, expected_split=[0.6, 0.2, 0.2], max_days=120)
     assert uneven.estimated_days is not None and even.estimated_days is not None
@@ -903,15 +906,15 @@ def test_bayesian_arpu_treatment_noise_uses_treatment_n() -> None:
 
     Holding the control share at 50% isolates the treatment arm's own sample size.
     """
-    kwargs: dict[str, Any] = dict(
-        baseline_mean=50.0,
-        baseline_sd=100.0,
-        relative_mde=0.1,
-        daily_total_traffic=10_000,
-        n_variants=3,
-        max_expected_loss=1.0,
-        max_days=120,
-    )
+    kwargs: dict[str, Any] = {
+        "baseline_mean": 50.0,
+        "baseline_sd": 100.0,
+        "relative_mde": 0.1,
+        "daily_total_traffic": 10_000,
+        "n_variants": 3,
+        "max_expected_loss": 1.0,
+        "max_days": 120,
+    }
     balanced = bayesian_duration_arpu(**kwargs, expected_split=[0.5, 0.25, 0.25])
     starved = bayesian_duration_arpu(**kwargs, expected_split=[0.5, 0.45, 0.05])
     assert balanced.estimated_days is not None and starved.estimated_days is not None

@@ -1199,7 +1199,7 @@ def _parse_duration_mapping(
     }
     unknown = sorted(k for k in row if k not in _DURATION_FIELDS)
     if unknown:
-        formatted = ", ".join(repr(k) if not k else k for k in unknown)
+        formatted = ", ".join(k if k else repr(k) for k in unknown)
         raise ValueError(
             f"Unknown duration {key_label}(s): {formatted}. "
             f"Expected any of: {', '.join(_DURATION_FIELDS)}."

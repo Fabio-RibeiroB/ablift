@@ -46,15 +46,19 @@ def run_payload(**fields):
 class EngineRejectsUnusedSettingsTests(unittest.TestCase):
     def test_samples_rejected_for_non_bayesian(self):
         for method in ("sequential", "fixed"):
-            with self.subTest(method=method):
-                with self.assertRaisesRegex(ValueError, "samples only applies.*bayesian"):
-                    run_payload(method=method, samples=1000)
+            with (
+                self.subTest(method=method),
+                self.assertRaisesRegex(ValueError, "samples only applies.*bayesian"),
+            ):
+                run_payload(method=method, samples=1000)
 
     def test_random_seed_rejected_for_non_bayesian(self):
         for method in ("sequential", "fixed"):
-            with self.subTest(method=method):
-                with self.assertRaisesRegex(ValueError, "random_seed only applies.*bayesian"):
-                    run_payload(method=method, random_seed=3)
+            with (
+                self.subTest(method=method),
+                self.assertRaisesRegex(ValueError, "random_seed only applies.*bayesian"),
+            ):
+                run_payload(method=method, random_seed=3)
 
     def test_sequential_tau_rejected_for_bayesian(self):
         with self.assertRaisesRegex(ValueError, "sequential_tau only applies.*sequential"):
