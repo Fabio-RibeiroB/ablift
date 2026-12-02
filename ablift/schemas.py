@@ -1361,6 +1361,14 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     },
                     "ci_low": {"type": ["number", "null"]},
                     "ci_high": {"type": ["number", "null"]},
+                    "sequential_tau": {
+                        "type": ["number", "null"],
+                        "minimum": 0,
+                        "description": (
+                            "Sequential only: the mSPRT mixing scale this interaction contrast "
+                            "used, given or default, in the metric's unit; null for other methods."
+                        ),
+                    },
                 },
                 "required": [
                     "stratum_a",
@@ -1379,6 +1387,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "probability_positive",
                     "ci_low",
                     "ci_high",
+                    "sequential_tau",
                 ],
                 "additionalProperties": False,
             },

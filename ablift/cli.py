@@ -741,7 +741,8 @@ def _load_analysis_payload(
         if _stdin_format(raw, input_format) == "json":
             return load_json(raw)
         mapping = column_mapping()
-        rows = read_csv_text(raw, mapping, variants=True)
+        check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
+        rows = read_csv_text(raw, mapping, variants=check_variants)
         payload = _scope_tabular_config_settings(
             build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
         )
@@ -754,11 +755,12 @@ def _load_analysis_payload(
         return load_json(Path(input_path).read_text(encoding="utf-8-sig"))
 
     mapping = column_mapping()
+    check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
     if input_format == "csv":
         text = Path(input_path).read_text(encoding="utf-8-sig")
-        rows = read_csv_text(text, mapping, variants=True)
+        rows = read_csv_text(text, mapping, variants=check_variants)
     elif suffix in {".csv", ".xlsx", ".xlsm"}:
-        rows = read_table(input_path, sheet=sheet, mapping=mapping, variants=True)
+        rows = read_table(input_path, sheet=sheet, mapping=mapping, variants=check_variants)
     else:
         raise click.ClickException("Unsupported analysis input. Use .json, .csv, .xlsx, or .xlsm.")
 

@@ -2011,6 +2011,50 @@ def _stratum_arm_mean_var_n(variant: VariantInput, metric: str) -> tuple[float, 
     return mean, (s2 / n if n >= 2 else 0.0), n
 
 
+def _combined_stratified_ratio_mean_and_var(
+    weights: list[float],
+    arm_by_stratum: list[VariantInput],
+) -> tuple[float, float]:
+    """Combined stratified ratio estimator and its bivariate Delta-method variance.
+
+    With stratum weights ``w_s = N_s / N``:
+        X_bar_strat = sum_s w_s * (numerator_sum_s / n_s)
+        D_bar_strat = sum_s w_s * (denominator_sum_s / n_s)
+        R_strat = X_bar_strat / D_bar_strat
+        Var(R_strat) = (1 / D_bar_strat^2) * sum_s (w_s^2 / n_s) *
+                       max(s^2_{X,s} - 2 R_strat s_{XD,s} + R_strat^2 s^2_{D,s}, 0)
+    """
+    x_bar_strat = 0.0
+    d_bar_strat = 0.0
+    stratum_covs: list[tuple[float, int, float, float, float]] = []
+    for w_s, v in zip(weights, arm_by_stratum, strict=True):
+        n = v.visitors
+        num_sum = float(v.numerator_sum or 0.0)
+        den_sum = float(v.denominator_sum or 0.0)
+        x_bar_strat += w_s * (num_sum / n)
+        d_bar_strat += w_s * (den_sum / n)
+        if n <= 1:
+            stratum_covs.append((w_s, n, 0.0, 0.0, 0.0))
+        else:
+            s_yy, s_xx, s_xy = validate_ratio_aggregates(
+                n,
+                num_sum,
+                float(v.numerator_sum_squares or 0.0),
+                den_sum,
+                float(v.denominator_sum_squares or 0.0),
+                float(v.numerator_denominator_sum or 0.0),
+                label=f"Variant '{v.name}'",
+            )
+            dof = n - 1
+            stratum_covs.append((w_s, n, s_yy / dof, s_xx / dof, s_xy / dof))
+    r_strat = x_bar_strat / d_bar_strat
+    var_strat = 0.0
+    for w_s, n, s2_x, s2_d, s_xd in stratum_covs:
+        spread = max(s2_x - 2.0 * r_strat * s_xd + (r_strat * r_strat) * s2_d, 0.0)
+        var_strat += ((spread / d_bar_strat) / d_bar_strat) * ((w_s * w_s) / n)
+    return float(r_strat), float(max(var_strat, 0.0))
+
+
 def _stratified_control_is_zero(
     weights: list[float],
     stratum_controls: list[VariantInput],
@@ -2032,6 +2076,12 @@ def _stratified_control_is_zero(
         if sum_sq > 0.0:
             rms = math.sqrt(sum_sq) / math.sqrt(n)
             weighted_bound += w * min((n + _CONTROL_ZERO_ULPS) * _EPS, 0.5) * rms
+    if metric == "ratio":
+        x_bar_strat = sum(
+            w * (float(c.numerator_sum or 0.0) / c.visitors)
+            for w, c in zip(weights, stratum_controls, strict=True)
+        )
+        return abs(x_bar_strat) <= weighted_bound
     return abs(control_rate) <= weighted_bound
 
 
@@ -2086,18 +2136,29 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
     # Per-stratum arm moments: list over strata of (c_mean, c_var, c_n) and per-treatment list
     c_moments: list[tuple[float, float, int]] = []
     t_moments: list[list[tuple[float, float, int]]] = []
-    # For Bayesian mode: weighted overall draws and per-stratum lift draws
+    # For Bayesian mode: weighted overall draws (non-ratio) and per-stratum lift draws
     overall_rates_bayes: list[float] = [0.0] * (1 + n_treatments)
     overall_draws_bayes: list[np.ndarray] | None = None
     stratum_lift_draws: list[list[np.ndarray]] = []
 
     bayesian_rngs: list[np.random.Generator] = []
+    overall_ratio_rng: np.random.Generator | None = None
     if inp.method == "bayesian":
-        child_seeds = np.random.SeedSequence(inp.random_seed).spawn(n_strata)
-        bayesian_rngs = [np.random.default_rng(seed) for seed in child_seeds]
+        n_seeds = n_strata + (1 if metric == "ratio" else 0)
+        child_seeds = np.random.SeedSequence(inp.random_seed).spawn(n_seeds)
+        bayesian_rngs = [np.random.default_rng(seed) for seed in child_seeds[:n_strata]]
+        if metric == "ratio":
+            overall_ratio_rng = np.random.default_rng(child_seeds[n_strata])
 
     risk_flags: list[str] = []
     any_stratum_srm_failed = False
+
+    if (
+        inp.method == "bayesian"
+        and metric == "arpu"
+        and any(v.visitors < 2 for s_vars in ordered_strata_variants for v in s_vars)
+    ):
+        risk_flags.append("insufficient_arpu_variance")
 
     for s_idx, (stratum, s_vars, n_s, w_s) in enumerate(
         zip(inp.strata, ordered_strata_variants, stratum_visitors, weights, strict=True)
@@ -2132,13 +2193,14 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
             s_comparisons, s_bayes_arms = _summarize_bayesian_draws(
                 s_vars, s_control, s_treatments, metric, s_rates, s_draws, rope=inp.rope
             )
-            if overall_draws_bayes is None:
-                overall_draws_bayes = [w_s * arr for arr in s_draws]
-            else:
-                for arm_i, arr in enumerate(s_draws):
-                    overall_draws_bayes[arm_i] += w_s * arr
-            for arm_i, rate_val in enumerate(s_rates):
-                overall_rates_bayes[arm_i] += w_s * rate_val
+            if metric != "ratio":
+                if overall_draws_bayes is None:
+                    overall_draws_bayes = [w_s * arr for arr in s_draws]
+                else:
+                    for arm_i, arr in enumerate(s_draws):
+                        overall_draws_bayes[arm_i] += w_s * arr
+                for arm_i, rate_val in enumerate(s_rates):
+                    overall_rates_bayes[arm_i] += w_s * rate_val
             stratum_lift_draws.append([t_arr - s_draws[0] for t_arr in s_draws[1:]])
         else:
             s_comparisons = _frequentist_comparisons(s_inp, s_control, s_treatments)
@@ -2162,7 +2224,20 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
         risk_flags.append("stratum_srm_detected")
 
     # 2. Stratum-weighted overall comparisons
-    overall_control_rate = sum(w * cm[0] for w, cm in zip(weights, c_moments, strict=True))
+    combined_ratio_ctrl: tuple[float, float] | None = None
+    combined_ratio_trts: list[tuple[float, float]] = []
+    if metric == "ratio":
+        combined_ratio_ctrl = _combined_stratified_ratio_mean_and_var(weights, stratum_controls)
+        combined_ratio_trts = [
+            _combined_stratified_ratio_mean_and_var(
+                weights, [st[t_idx] for st in stratum_treatments_list]
+            )
+            for t_idx in range(n_treatments)
+        ]
+        overall_control_rate = combined_ratio_ctrl[0]
+    else:
+        overall_control_rate = sum(w * cm[0] for w, cm in zip(weights, c_moments, strict=True))
+
     strat_ctrl_zero = _stratified_control_is_zero(
         weights, stratum_controls, overall_control_rate, metric
     )
@@ -2170,14 +2245,27 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
     overall_comparisons: list[ComparisonResult] = []
 
     if inp.method == "bayesian":
-        assert overall_draws_bayes is not None
+        if metric == "ratio":
+            assert combined_ratio_ctrl is not None and overall_ratio_rng is not None
+            arm_combined = [combined_ratio_ctrl, *combined_ratio_trts]
+            overall_rates_for_bayes = [r for r, _ in arm_combined]
+            overall_draws_for_bayes = [
+                overall_ratio_rng.normal(r, math.sqrt(v), size=inp.samples)
+                if v > 0.0
+                else np.full(inp.samples, r, dtype=float)
+                for r, v in arm_combined
+            ]
+        else:
+            assert overall_draws_bayes is not None
+            overall_rates_for_bayes = overall_rates_bayes
+            overall_draws_for_bayes = overall_draws_bayes
         overall_comparisons, overall_bayesian_arms = _summarize_bayesian_draws(
             inp.variants,
             control,
             treatments,
             metric,
-            overall_rates_bayes,
-            overall_draws_bayes,
+            overall_rates_for_bayes,
+            overall_draws_for_bayes,
             rope=inp.rope,
             use_rates_for_relative=True,
             control_is_zero=strat_ctrl_zero,
@@ -2185,12 +2273,18 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
     elif inp.method == "fixed":
         z_crit = NormalDist().inv_cdf(1.0 - alpha_comp / 2.0)
         for t_idx, treatment in enumerate(treatments):
-            t_rate = sum(w * tm[t_idx][0] for w, tm in zip(weights, t_moments, strict=True))
+            if metric == "ratio":
+                assert combined_ratio_ctrl is not None
+                t_rate, t_var = combined_ratio_trts[t_idx]
+                v_strat = combined_ratio_ctrl[1] + t_var
+            else:
+                t_rate = sum(w * tm[t_idx][0] for w, tm in zip(weights, t_moments, strict=True))
+                v_strat = sum(
+                    (w * w) * (c_moments[s][1] + t_moments[s][t_idx][1])
+                    for s, w in enumerate(weights)
+                )
             diff = t_rate - overall_control_rate
             rel_lift = None if strat_ctrl_zero else _relative(diff, overall_control_rate)
-            v_strat = sum(
-                (w * w) * (c_moments[s][1] + t_moments[s][t_idx][1]) for s, w in enumerate(weights)
-            )
             se_strat = math.sqrt(v_strat) if v_strat > 0.0 else 0.0
             df: float | None = None
             stat: float | None
@@ -2200,12 +2294,8 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     rounding_bound = (
                         0.0
                         if metric == "conversion_rate"
-                        else sum(
-                            w
-                            * _stratum_ratio_rounding_error(
-                                stratum_controls[s], stratum_treatments_list[s][t_idx]
-                            )
-                            for s, w in enumerate(weights)
+                        else _mean_rounding_error(
+                            control.visitors, overall_control_rate, treatment.visitors, t_rate
                         )
                     )
                     if abs(diff) <= rounding_bound:
@@ -2277,7 +2367,12 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
     else:
         # Sequential stratum-weighted overall effect
         for t_idx, treatment in enumerate(treatments):
-            t_rate = sum(w * tm[t_idx][0] for w, tm in zip(weights, t_moments, strict=True))
+            if metric == "ratio":
+                assert combined_ratio_ctrl is not None
+                t_rate, t_var = combined_ratio_trts[t_idx]
+            else:
+                t_rate = sum(w * tm[t_idx][0] for w, tm in zip(weights, t_moments, strict=True))
+                t_var = 0.0
             diff = t_rate - overall_control_rate
             rel_lift = None if strat_ctrl_zero else _relative(diff, overall_control_rate)
             exact = False
@@ -2291,9 +2386,17 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     )
                     se_sq += (w * se_s) ** 2
                 se_strat = math.sqrt(se_sq)
-            elif metric == "arpu" and any(
-                c_moments[s][2] < 2 or t_moments[s][t_idx][2] < 2 for s in range(n_strata)
-            ):
+            elif metric == "ratio":
+                assert combined_ratio_ctrl is not None
+                v_strat = combined_ratio_ctrl[1] + t_var
+                if v_strat > 0.0:
+                    se_strat = math.sqrt(v_strat)
+                else:
+                    se_strat = _mean_rounding_error(
+                        control.visitors, overall_control_rate, treatment.visitors, t_rate
+                    )
+                    exact = se_strat == 0.0
+            elif any(c_moments[s][2] < 2 or t_moments[s][t_idx][2] < 2 for s in range(n_strata)):
                 se_strat = 0.0
             else:
                 v_strat = sum(
@@ -2524,10 +2627,12 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                             )
                             exact = se_int == 0.0
                         c_se = float(se_int)
+                    c_mean_ab = 0.5 * (c_moments[a][0] + c_moments[b][0])
+                    t_mean_ab = 0.5 * (t_moments[a][t_idx][0] + t_moments[b][t_idx][0])
                     tau_int = (
                         inp.sequential_tau
                         if inp.sequential_tau is not None
-                        else default_sequential_tau(metric, lift_a, lift_b, se_int)
+                        else default_sequential_tau(metric, c_mean_ab, t_mean_ab, se_int)
                     )
                     e_val = msprt_statistic(contrast_val, se_int, tau_int)
                     margin = always_valid_ci_margin(se_int, tau_int, alpha_pair)
@@ -2554,6 +2659,7 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                             e_value=float(e_val),
                             ci_low=float(diff_lo - margin) if finite else None,
                             ci_high=float(diff_hi + margin) if finite else None,
+                            sequential_tau=float(tau_int),
                         )
                     )
             threshold = e_value_threshold(e_values, alpha_comp, correction)

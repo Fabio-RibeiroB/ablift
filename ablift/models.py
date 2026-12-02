@@ -258,6 +258,7 @@ class InteractionContrast:
     probability_positive: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
+    sequential_tau: float | None = None
 
 
 @dataclass

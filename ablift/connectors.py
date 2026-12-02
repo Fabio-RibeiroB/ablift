@@ -395,6 +395,24 @@ def _column_codes(table: Table, col_name: str) -> tuple[list[str], np.ndarray]:
     return list(code_of), lookup[column.codes]
 
 
+def _reject_blank_column_cells(table: Table, col_name: str, label: str) -> None:
+    """Raise if any non-blank row in ``table`` has an empty/blank cell in ``col_name``."""
+    blank = table.columns[col_name].blank()
+    if blank is None:
+        return
+    row_blank = blank.copy()
+    for name, column in table.columns.items():
+        if name == col_name:
+            continue
+        col_blank = column.blank()
+        if col_blank is None:
+            row_blank = np.zeros_like(blank)
+            break
+        row_blank &= col_blank
+    if bool((blank & ~row_blank).any()):
+        raise ValueError(f"{label} column '{col_name}' contains empty/blank values.")
+
+
 _CONTROL_FLAG_HEADER = re.compile(r"^(is[ _-]?)?control([ _-]?(group|flag|arm|variant))?$", re.I)
 
 
@@ -601,6 +619,10 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
             "Row-level ratio input must have layout: name, numerator, denominator [, is_control]."
         )
 
+    if stratum_col is not None:
+        _reject_blank_column_cells(table, stratum_col, "Stratum")
+        _reject_blank_column_cells(table, variant_col, "Variant")
+
     names, codes = _column_codes(table, variant_col)
     if not names:
         raise ValueError("Row-level input has no variant data.")
@@ -780,9 +802,9 @@ def _build_payload_from_row_level(
             variants.append(variant_obj)
 
         if stratum_col is not None:
+            _reject_blank_column_cells(table, stratum_col, "Stratum")
+            _reject_blank_column_cells(table, variant_col, "Variant")
             s_names, s_codes = _column_codes(table, stratum_col)
-            if bool((s_codes[named_rows] >= len(s_names)).any()):
-                raise ValueError(f"Stratum column '{stratum_col}' contains empty/blank values.")
             strata_payload = []
             for s_idx, s_name in enumerate(s_names):
                 s_variants: list[dict[str, Any]] = []
@@ -802,7 +824,8 @@ def _build_payload_from_row_level(
                 strata_payload.append({"name": s_name, "variants": s_variants})
     else:
         # Rows with a blank outcome are skipped entirely, covariate included.
-        present = named & table.columns[outcome_col].present()
+        outcome_present = table.columns[outcome_col].present()
+        present = named & outcome_present
         present_rows, present_positions = _group_rows(codes, present, len(names))
         fields = (outcome_col,) if cov_col is None else (outcome_col, cov_col)
         converted = {f: table.columns[f].finite_floats(present_rows) for f in fields}
@@ -845,9 +868,11 @@ def _build_payload_from_row_level(
 
         if stratum_col is not None:
             s_names, s_codes = _column_codes(table, stratum_col)
-            s_codes_present = s_codes[present_rows]
-            if bool((s_codes_present >= len(s_names)).any()):
+            if bool((outcome_present & (s_codes >= len(s_names))).any()):
                 raise ValueError(f"Stratum column '{stratum_col}' contains empty/blank values.")
+            if bool((outcome_present & (~named)).any()):
+                raise ValueError(f"Variant column '{variant_col}' contains empty/blank values.")
+            s_codes_present = s_codes[present_rows]
             strata_payload = []
             for s_idx, s_name in enumerate(s_names):
                 s_variants = []
@@ -1110,15 +1135,17 @@ def _build_payload_from_aggregated(
             first_row = False
             variants.append(_parse_variant_row(row, name, is_ctrl))
     else:
+        _reject_blank_column_cells(table, stratum_col, "Stratum")
+        _reject_blank_column_cells(table, variant_col, "Variant")
         strata_order: list[str] = []
         strata_rows: dict[str, list[dict[str, Any]]] = {}
         seen_pairs: set[tuple[str, str]] = set()
         variant_order: list[str] = []
         for row in rows:
+            if _is_blank_row(row):
+                continue
             name = variant_name(row.get(variant_col))
             s_name = variant_name(row.get(stratum_col))
-            if not name and not s_name:
-                continue
             if not s_name:
                 raise ValueError(f"Stratum column '{stratum_col}' contains empty/blank values.")
             if not name:

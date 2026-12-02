@@ -1162,11 +1162,15 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
                     f"| `{c.significant}` |"
                 )
 
-    lines.extend(
-        [
-            "",
+    if method == "fixed":
+        note = (
             "> Note: Comparing subgroup p-values directly is invalid; rely on the formal "
-            "interaction contrast and omnibus heterogeneity test above.",
-        ]
-    )
+            "interaction contrast and omnibus heterogeneity test above."
+        )
+    else:
+        note = (
+            "> Note: Comparing subgroup results directly is invalid; inspect the formal "
+            "pairwise interaction contrasts and intervals above."
+        )
+    lines.extend(["", note])
     return lines
