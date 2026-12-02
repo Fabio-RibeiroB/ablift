@@ -412,11 +412,27 @@ def _merge_json_payload(
     defaults: dict[str, Any],
 ) -> dict[str, Any]:
     if not isinstance(input_payload, dict):
-        raise ValueError("JSON input must be an object with a 'variants' list.")
+        raise ValueError("JSON input must be an object with a 'variants' or 'strata' list.")
 
     input_variants = input_payload.get("variants")
-    input_has_shares = isinstance(input_variants, list) and any(
-        isinstance(row, dict) and row.get("expected_share") is not None for row in input_variants
+    input_strata = input_payload.get("strata")
+    input_has_shares = (
+        isinstance(input_variants, list)
+        and any(
+            isinstance(row, dict) and row.get("expected_share") is not None
+            for row in input_variants
+        )
+    ) or (
+        isinstance(input_strata, list)
+        and any(
+            isinstance(st, dict)
+            and isinstance(st.get("variants"), list)
+            and any(
+                isinstance(row, dict) and row.get("expected_share") is not None
+                for row in st["variants"]
+            )
+            for st in input_strata
+        )
     )
     effective_config = config_payload
     if (
@@ -427,13 +443,29 @@ def _merge_json_payload(
         effective_config = {k: v for k, v in config_payload.items() if k != "expected_split"}
 
     payload = _deep_merge(effective_config, _deep_merge(input_payload, defaults))
-    if defaults.get("expected_split") is not None and isinstance(payload.get("variants"), list):
-        payload["variants"] = [
-            {k: v for k, v in row.items() if k != "expected_share"}
-            if isinstance(row, dict)
-            else row
-            for row in payload["variants"]
-        ]
+    if defaults.get("expected_split") is not None:
+        if isinstance(payload.get("variants"), list):
+            payload["variants"] = [
+                {k: v for k, v in row.items() if k != "expected_share"}
+                if isinstance(row, dict)
+                else row
+                for row in payload["variants"]
+            ]
+        if isinstance(payload.get("strata"), list):
+            payload["strata"] = [
+                {
+                    **st,
+                    "variants": [
+                        {k: v for k, v in row.items() if k != "expected_share"}
+                        if isinstance(row, dict)
+                        else row
+                        for row in st["variants"]
+                    ],
+                }
+                if isinstance(st, dict) and isinstance(st.get("variants"), list)
+                else st
+                for st in payload["strata"]
+            ]
     payload.setdefault("input_interpretation", {"source_type": "json"})
     return payload
 
@@ -457,6 +489,10 @@ def _reject_row_only_options_for_json(merged_defaults: dict[str, Any]) -> None:
         raise UsageOptionError(
             "--covariate-column requires row-level CSV/XLSX input; for JSON inputs, supply "
             "covariate_sum, covariate_sum_squares, and outcome_covariate_sum per variant."
+        )
+    if merged_defaults.get("stratum_column") is not None:
+        raise UsageOptionError(
+            "--stratum-column applies to CSV/XLSX input; for JSON inputs, supply top-level 'strata'."
         )
 
 
@@ -1238,6 +1274,17 @@ def cli() -> None:
     ),
 )
 @_option(
+    METHOD,
+    "--stratum-column",
+    type=str,
+    default=None,
+    help=(
+        "Stratum (subgroup) column name or 1-based column index for stratified analysis and "
+        "interaction tests on CSV/XLSX input. With --columns, a header name, the same as "
+        "stratum=NAME."
+    ),
+)
+@_option(
     IO,
     "--no-config",
     "no_config",
@@ -1296,6 +1343,7 @@ def analyze(
     prior_nig: str | None,
     rope: str | None,
     expected_split: str | None,
+    stratum_column: str | None,
     no_config: bool,
     output_path: str | None,
     report_path: str | None,
@@ -1331,6 +1379,21 @@ def analyze(
             aa_conflicts.append("--max-relative-expected-loss")
         if aa_conflicts:
             raise click.UsageError(f"--aa cannot be combined with {', '.join(aa_conflicts)}.")
+
+    if stratum_column is not None:
+        strat_conflicts: list[str] = []
+        if state_path is not None:
+            strat_conflicts.append("--state")
+        if covariate_column is not None:
+            strat_conflicts.append("--covariate-column")
+        if winsorize is not None:
+            strat_conflicts.append("--winsorize")
+        if bootstrap_samples is not None:
+            strat_conflicts.append("--bootstrap-samples")
+        if strat_conflicts:
+            raise click.UsageError(
+                f"--stratum-column cannot be combined with {', '.join(strat_conflicts)}."
+            )
 
     if report_path == "-" and (not output_path or output_path == "-"):
         raise click.UsageError(
@@ -1408,6 +1471,7 @@ def analyze(
         "winsorize": winsorize,
         "bootstrap_samples": bootstrap_samples,
         "covariate_column": covariate_column,
+        "stratum_column": stratum_column,
         "columns": columns,
         "decision_policy": decision_policy,
         "alpha": alpha,
@@ -1435,6 +1499,9 @@ def analyze(
         raise click.ClickException(f"Could not read {source}: {exc}") from exc
     except MemoryError as exc:
         raise click.ClickException(_OUT_OF_MEMORY) from exc
+
+    if state_path is not None and input_payload.get("strata"):
+        raise click.UsageError("Stratified analysis cannot be combined with --state.")
 
     effective_method = str(input_payload.get("method") or "bayesian")
     _validate_analyze_method_flags(

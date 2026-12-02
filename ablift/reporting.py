@@ -970,6 +970,9 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 f"multi-arm expected loss={_fmt_float(arm.multi_arm_expected_loss, 6)}"
             )
 
+    if result.stratified is not None:
+        lines.extend(_stratified_lines(result))
+
     lines.extend(["", "## Guardrails"])
     lines.extend(_guardrail_lines(result.guardrails, result.method))
 
@@ -983,3 +986,187 @@ def build_markdown_report(result: AnalysisResult) -> str:
     lines.append("")
 
     return "\n".join(lines)
+
+
+def _fmt_metric_value(value: float, metric: str) -> str:
+    return _fmt_pct(value) if metric == "conversion_rate" else _fmt_float(value, 6)
+
+
+def _fmt_interval(lo: float | None, hi: float | None) -> str:
+    if lo is None or hi is None:
+        return "n/a"
+    return f"[{_fmt_float(lo)}, {_fmt_float(hi)}]"
+
+
+def _stratified_lines(result: AnalysisResult) -> list[str]:
+    strat = result.stratified
+    if strat is None:
+        return []
+
+    method = result.method
+    metric = result.analysis_settings.primary_metric
+    rate_label = "CR" if metric == "conversion_rate" else ("Ratio" if metric == "ratio" else "ARPU")
+    lines: list[str] = ["", "## Stratified Analysis", "", "### Stratum-Weighted Overall"]
+
+    if method == "bayesian":
+        lines.extend(
+            [
+                f"| Treatment | Control | Control {rate_label} | Treatment {rate_label} "
+                "| Absolute Lift | Relative Lift | 95% Credible Interval | P(beats control) | Expected Loss |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for comp in strat.overall:
+            lines.append(
+                f"| `{comp.treatment}` | `{comp.control}` "
+                f"| {_fmt_metric_value(comp.control_rate, comp.metric)} "
+                f"| {_fmt_metric_value(comp.treatment_rate, comp.metric)} "
+                f"| {_fmt_metric_value(comp.absolute_lift, comp.metric)} "
+                f"| {_fmt_pct(comp.relative_lift)} "
+                f"| {_fmt_interval(comp.ci_low, comp.ci_high)} "
+                f"| {_fmt_float(comp.probability_beats_control, 4)} "
+                f"| {_fmt_float(comp.expected_loss, 6)} |"
+            )
+    elif method == "fixed":
+        lines.extend(
+            [
+                f"| Treatment | Control | Control {rate_label} | Treatment {rate_label} "
+                "| Absolute Lift | Relative Lift | Confidence Interval | p-value | Significant |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for comp in strat.overall:
+            lines.append(
+                f"| `{comp.treatment}` | `{comp.control}` "
+                f"| {_fmt_metric_value(comp.control_rate, comp.metric)} "
+                f"| {_fmt_metric_value(comp.treatment_rate, comp.metric)} "
+                f"| {_fmt_metric_value(comp.absolute_lift, comp.metric)} "
+                f"| {_fmt_pct(comp.relative_lift)} "
+                f"| {_fmt_interval(comp.ci_low, comp.ci_high)} "
+                f"| {_fmt_float(comp.p_value, 6)} "
+                f"| `{comp.significant}` |"
+            )
+    else:
+        lines.extend(
+            [
+                f"| Treatment | Control | Control {rate_label} | Treatment {rate_label} "
+                "| Absolute Lift | Relative Lift | Always-Valid CI | e-value | Always-Valid p | Significant |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for comp in strat.overall:
+            lines.append(
+                f"| `{comp.treatment}` | `{comp.control}` "
+                f"| {_fmt_metric_value(comp.control_rate, comp.metric)} "
+                f"| {_fmt_metric_value(comp.treatment_rate, comp.metric)} "
+                f"| {_fmt_metric_value(comp.absolute_lift, comp.metric)} "
+                f"| {_fmt_pct(comp.relative_lift)} "
+                f"| {_fmt_interval(comp.ci_low, comp.ci_high)} "
+                f"| {_fmt_float(comp.e_value, 4)} "
+                f"| {_fmt_float(comp.p_value, 6)} "
+                f"| `{comp.significant}` |"
+            )
+
+    lines.extend(["", "### Per-Stratum Summary"])
+    lines.extend(
+        [
+            "| Stratum | Weight | Visitors | SRM | Treatment | Absolute Lift | Interval | Evidence |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for st in strat.strata:
+        srm_disp = "pass" if st.srm.passed else f"FAIL (p={_fmt_float(st.srm.p_value, 4)})"
+        for comp in st.comparisons:
+            if method == "bayesian":
+                evidence = f"P(win)={_fmt_float(comp.probability_beats_control, 4)}"
+            elif method == "fixed":
+                evidence = f"p={_fmt_float(comp.p_value, 6)} (`{comp.significant}`)"
+            else:
+                evidence = (
+                    f"e={_fmt_float(comp.e_value, 4)}, "
+                    f"p={_fmt_float(comp.p_value, 6)} (`{comp.significant}`)"
+                )
+            lines.append(
+                f"| `{st.name}` | {st.weight * 100:.1f}% | {st.visitors:,} | {srm_disp} "
+                f"| `{comp.treatment}` | {_fmt_metric_value(comp.absolute_lift, comp.metric)} "
+                f"| {_fmt_interval(comp.ci_low, comp.ci_high)} | {evidence} |"
+            )
+
+    lines.extend(["", "### Subgroup Interaction Test & Contrasts"])
+    for inter in strat.interactions:
+        if inter.omnibus_q is not None:
+            lines.append(
+                f"- Omnibus heterogeneity (Cochran's Q) for `{inter.treatment}` vs `{inter.control}`: "
+                f"Q={_fmt_float(inter.omnibus_q, 4)}, df={inter.omnibus_df}, "
+                f"p={_fmt_float(inter.omnibus_p_value, 6)}, significant=`{inter.omnibus_significant}`"
+            )
+    if any(inter.omnibus_q is not None for inter in strat.interactions):
+        lines.append("")
+
+    if method == "bayesian":
+        lines.extend(
+            [
+                "| Treatment | Stratum A | Stratum B | Lift A | Lift B | Contrast (B - A) "
+                "| 95% Credible Interval | P(Lift B > Lift A) |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for inter in strat.interactions:
+            for c in inter.contrasts:
+                lines.append(
+                    f"| `{inter.treatment}` | `{c.stratum_a}` | `{c.stratum_b}` "
+                    f"| {_fmt_metric_value(c.lift_a, inter.metric)} "
+                    f"| {_fmt_metric_value(c.lift_b, inter.metric)} "
+                    f"| {_fmt_metric_value(c.contrast, inter.metric)} "
+                    f"| {_fmt_interval(c.ci_low, c.ci_high)} "
+                    f"| {_fmt_float(c.probability_positive, 4)} |"
+                )
+    elif method == "fixed":
+        lines.extend(
+            [
+                "| Treatment | Stratum A | Stratum B | Lift A | Lift B | Contrast (B - A) "
+                "| Confidence Interval | Raw p | Adjusted p | Significant |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for inter in strat.interactions:
+            for c in inter.contrasts:
+                lines.append(
+                    f"| `{inter.treatment}` | `{c.stratum_a}` | `{c.stratum_b}` "
+                    f"| {_fmt_metric_value(c.lift_a, inter.metric)} "
+                    f"| {_fmt_metric_value(c.lift_b, inter.metric)} "
+                    f"| {_fmt_metric_value(c.contrast, inter.metric)} "
+                    f"| {_fmt_interval(c.ci_low, c.ci_high)} "
+                    f"| {_fmt_float(c.raw_p_value, 6)} "
+                    f"| {_fmt_float(c.p_value, 6)} "
+                    f"| `{c.significant}` |"
+                )
+    else:
+        lines.extend(
+            [
+                "| Treatment | Stratum A | Stratum B | Lift A | Lift B | Contrast (B - A) "
+                "| Always-Valid CI | e-value | Adjusted p | Significant |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for inter in strat.interactions:
+            for c in inter.contrasts:
+                lines.append(
+                    f"| `{inter.treatment}` | `{c.stratum_a}` | `{c.stratum_b}` "
+                    f"| {_fmt_metric_value(c.lift_a, inter.metric)} "
+                    f"| {_fmt_metric_value(c.lift_b, inter.metric)} "
+                    f"| {_fmt_metric_value(c.contrast, inter.metric)} "
+                    f"| {_fmt_interval(c.ci_low, c.ci_high)} "
+                    f"| {_fmt_float(c.e_value, 4)} "
+                    f"| {_fmt_float(c.p_value, 6)} "
+                    f"| `{c.significant}` |"
+                )
+
+    lines.extend(
+        [
+            "",
+            "> Note: Comparing subgroup p-values directly is invalid; rely on the formal "
+            "interaction contrast and omnibus heterogeneity test above.",
+        ]
+    )
+    return lines

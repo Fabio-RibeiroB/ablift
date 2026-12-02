@@ -95,6 +95,12 @@ class BayesianPriors:
 
 
 @dataclass
+class StratumInput:
+    name: str
+    variants: list[VariantInput]
+
+
+@dataclass
 class AnalysisInput:
     experiment_name: str
     method: str
@@ -114,6 +120,7 @@ class AnalysisInput:
     look_id: str | None = None
     priors: BayesianPriors | None = None
     rope: tuple[float, float] | None = None
+    strata: list[StratumInput] = field(default_factory=list)
 
 
 @dataclass
@@ -223,6 +230,57 @@ class SrmResult:
     reason: str
 
 
+@dataclass
+class StratumResult:
+    name: str
+    weight: float
+    visitors: int
+    srm: SrmResult
+    comparisons: list[ComparisonResult]
+    bayesian_arms: list[BayesianArmSummary] | None = None
+
+
+@dataclass
+class InteractionContrast:
+    stratum_a: str
+    stratum_b: str
+    lift_a: float
+    lift_b: float
+    contrast: float
+    se: float | None = None
+    p_value: float | None = None
+    raw_p_value: float | None = None
+    test_statistic: float | None = None
+    degrees_of_freedom: float | None = None
+    e_value: float | None = None
+    e_threshold: float | None = None
+    significant: bool | None = None
+    probability_positive: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+
+
+@dataclass
+class InteractionResult:
+    treatment: str
+    control: str
+    metric: str
+    omnibus_q: float | None = None
+    omnibus_df: int | None = None
+    omnibus_p_value: float | None = None
+    omnibus_significant: bool | None = None
+    contrasts: list[InteractionContrast] = field(default_factory=list)
+
+
+@dataclass
+class StratifiedResult:
+    strata: list[StratumResult]
+    overall: list[ComparisonResult]
+    interactions: list[InteractionResult]
+    bayesian_arms: list[BayesianArmSummary] | None = None
+    risk_flags: list[str] = field(default_factory=list)
+
+
 SCHEMA_VERSION = "1"
 
 
@@ -241,6 +299,7 @@ class AnalysisResult:
     secondary_metrics: list[SecondaryMetricResult] = field(default_factory=list)
     risk_flags: list[str] = field(default_factory=list)
     aa_check: dict[str, Any] | None = None
+    stratified: StratifiedResult | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, **asdict(self)}

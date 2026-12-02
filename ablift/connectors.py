@@ -274,6 +274,7 @@ def _find_control_column(
     skip_cols: int,
     *,
     exclude_cols: set[str | None] | None = None,
+    ordered_cols: list[str] | None = None,
 ) -> str | None:
     """Return the name of a boolean-valued column beyond the first skip_cols positional columns.
 
@@ -289,7 +290,7 @@ def _find_control_column(
     if not table:
         return None
     excluded = exclude_cols or set()
-    all_cols = list(table.columns)
+    all_cols = list(table.columns) if ordered_cols is None else ordered_cols
     candidates = [col for col in reversed(all_cols[skip_cols:]) if col not in excluded]
     for col in candidates:
         if "control" in str(col).lower() and table.columns[col].is_binary():
@@ -344,10 +345,65 @@ def _resolve_covariate_column(cols: list[str], covariate_column: Any) -> str:
     return resolved
 
 
+def _resolve_stratum_column(
+    cols: list[str],
+    stratum_column: Any,
+    *,
+    mapped_roles: dict[str, str] | None = None,
+) -> str:
+    """Resolve ``--stratum-column`` (header or 1-based index) for row-level or aggregated input."""
+    if mapped_roles is not None and "stratum" in mapped_roles:
+        return mapped_roles["stratum"]
+    if len(cols) < 3:
+        raise UsageOptionError(
+            "Input with --stratum-column requires at least 3 columns "
+            "(variant, metric, and stratum)."
+        )
+    spec = str(stratum_column).strip()
+    if not spec:
+        raise UsageOptionError("--stratum-column cannot be empty.")
+
+    if spec in cols:
+        return spec
+    if spec.isdigit():
+        idx = int(spec)
+        if 1 <= idx <= len(cols):
+            return cols[idx - 1]
+        raise UsageOptionError(
+            f"Stratum column index {spec!r} is out of range (1..{len(cols)}). "
+            f"Available columns: {', '.join(cols)}."
+        )
+    raise UsageOptionError(
+        f"Stratum column {stratum_column!r} not found. Available columns: {', '.join(cols)}."
+    )
+
+
+def _column_codes(table: Table, col_name: str) -> tuple[list[str], np.ndarray]:
+    """Distinct non-empty stripped labels of ``col_name`` in first-seen order, plus row codes."""
+    if col_name == next(iter(table.columns)):
+        return table.variant_codes()
+    column = table.columns[col_name]
+    if not isinstance(column, Factor):
+        column = Factor.from_values(column.cells(), typed=False)
+    stripped = list(map(variant_name, column.distinct))
+    code_of = {name: i for i, name in enumerate(dict.fromkeys(filter(None, stripped)))}
+    lookup = np.fromiter(
+        (code_of.get(name, len(code_of)) for name in stripped),
+        dtype=np.min_scalar_type(len(code_of)),
+        count=len(stripped),
+    )
+    return list(code_of), lookup[column.codes]
+
+
 _CONTROL_FLAG_HEADER = re.compile(r"^(is[ _-]?)?control([ _-]?(group|flag|arm|variant))?$", re.I)
 
 
-def _reject_misplaced_control_column(table: Table, value_positions: int) -> None:
+def _reject_misplaced_control_column(
+    table: Table,
+    value_positions: int,
+    *,
+    ordered_cols: list[str] | None = None,
+) -> None:
     """Raise if a control flag column sits where a value column is expected.
 
     Inputs are read by position, so ``name, is_control, visitors, conversions`` would read
@@ -356,7 +412,7 @@ def _reject_misplaced_control_column(table: Table, value_positions: int) -> None
     """
     if table.roles is not None:
         return
-    cols = list(table.columns)
+    cols = list(table.columns) if ordered_cols is None else ordered_cols
     for col in cols[1 : 1 + value_positions]:
         # Only flag-like headers (is_control, control, control_group, ...): a metric such as
         # control_conversions may legitimately hold 0/1 values.
@@ -369,46 +425,96 @@ def _reject_misplaced_control_column(table: Table, value_positions: int) -> None
             )
 
 
-def _repeated_names(table: Table) -> list[str]:
-    names, codes = table.variant_codes()
+def _repeated_names(table: Table, variant_col: str | None = None) -> list[str]:
+    names, codes = (
+        table.variant_codes() if variant_col is None else _column_codes(table, variant_col)
+    )
     counts = np.bincount(codes, minlength=len(names) + 1)[: len(names)]
     return sorted(name for name, count in zip(names, counts.tolist(), strict=True) if count > 1)
+
+
+def _repeated_stratum_variant_pairs(
+    table: Table, stratum_col: str, variant_col: str
+) -> list[tuple[str, str]]:
+    s_names, s_codes = _column_codes(table, stratum_col)
+    v_names, v_codes = _column_codes(table, variant_col)
+    valid = (s_codes < len(s_names)) & (v_codes < len(v_names))
+    if not bool(valid.any()):
+        return []
+    n_v = len(v_names)
+    pair_codes = s_codes[valid].astype(np.int64) * n_v + v_codes[valid].astype(np.int64)
+    uniq, counts = np.unique(pair_codes, return_counts=True)
+    repeated: list[tuple[str, str]] = []
+    for code, count in zip(uniq.tolist(), counts.tolist(), strict=True):
+        if count > 1:
+            s_idx, v_idx = divmod(code, n_v)
+            repeated.append((s_names[s_idx], v_names[v_idx]))
+    return repeated
 
 
 def detect_input_shape(
     rows: Sequence[dict[str, Any]],
     primary_metric: str | None = None,
     covariate_column: str | None = None,
+    stratum_column: str | None = None,
 ) -> str:
     """Return 'row_level' or 'aggregated' for a positional table.
 
-    Repeated variant names mean row-level data, whose layout must be
+    Repeated variant names (or repeated (stratum, variant) pairs when ``stratum_column`` is
+    set) mean row-level data, whose layout must be
     ``name, outcome [, covariate] [, is_control]`` (or
-    ``name, numerator, denominator [, is_control]`` when ``primary_metric == 'ratio'``).
-    A table with repeated names and more columns than that is an aggregated table with
+    ``name, numerator, denominator [, is_control]`` when ``primary_metric == 'ratio'``),
+    plus the stratum column when stratified.
+    A table with repeated keys and more columns than that is an aggregated table with
     duplicate rows, which is rejected rather than misread.
     """
     if not rows:
         raise ValueError("Input table is empty.")
+    if covariate_column is not None and stratum_column is not None:
+        raise UsageOptionError(
+            "Stratified analysis (--stratum-column) cannot be combined with CUPED "
+            "(--covariate-column)."
+        )
     table = Table.from_rows(rows)
     cols = list(table.columns)
-    names, codes = table.variant_codes()
+    stratum_col = None if stratum_column is None else _resolve_stratum_column(cols, stratum_column)
+    other_cols = [c for c in cols if c != stratum_col]
+    if not other_cols:
+        raise ValueError("Input has no variant data.")
+    variant_col = other_cols[0]
+    names, codes = _column_codes(table, variant_col)
     if not names:
-        raise ValueError("Input has no variant data: the first column (variant name) is empty.")
-    all_unique = len(names) == int(np.count_nonzero(codes < len(names)))
+        raise ValueError(
+            f"Input has no variant data: column '{variant_col}' (variant name) is empty."
+        )
+    if stratum_col is not None:
+        all_unique = len(_repeated_stratum_variant_pairs(table, stratum_col, variant_col)) == 0
+    else:
+        all_unique = len(names) == int(np.count_nonzero(codes < len(names)))
+
     if primary_metric == "ratio":
         if covariate_column is not None:
             raise UsageOptionError(
                 "--covariate-column is only supported for row-level conversion_rate or arpu data, "
                 "not ratio."
             )
-        _reject_misplaced_control_column(table, value_positions=2)
+        _reject_misplaced_control_column(table, value_positions=2, ordered_cols=other_cols)
         if all_unique:
             return "aggregated"
-        control_col = _find_control_column(table, skip_cols=3)
-        data_cols = [c for c in cols if c != control_col]
+        control_col = _find_control_column(table, skip_cols=3, ordered_cols=other_cols)
+        data_cols = [c for c in other_cols if c != control_col]
         if len(data_cols) == 3:
             return "row_level"
+        if stratum_col is not None:
+            pairs = _repeated_stratum_variant_pairs(table, stratum_col, variant_col)
+            pair_desc = ", ".join(f"({s}, {v})" for s, v in pairs)
+            raise ValueError(
+                f"Stratum/variant pair(s) {pair_desc} appear in more than one row, "
+                f"but the table has {len(data_cols) - 1} value columns. Row-level ratio input "
+                "must be: name, numerator, denominator [, is_control] plus stratum column. "
+                "For aggregated ratio input, combine rows so each (stratum, variant) appears once.\n"
+                + AGGREGATED_LAYOUT_HELP
+            )
         raise ValueError(
             f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
             f"but the table has {len(data_cols) - 1} value columns. Row-level ratio input must "
@@ -416,7 +522,7 @@ def detect_input_shape(
             "combine rows so each variant appears once.\n" + AGGREGATED_LAYOUT_HELP
         )
 
-    _reject_misplaced_control_column(table, value_positions=1)
+    _reject_misplaced_control_column(table, value_positions=1, ordered_cols=other_cols)
     if all_unique:
         if covariate_column is not None:
             raise UsageOptionError(
@@ -428,10 +534,21 @@ def detect_input_shape(
     cov_col = (
         None if covariate_column is None else _resolve_covariate_column(cols, covariate_column)
     )
-    control_col = _find_control_column(table, skip_cols=2, exclude_cols={cov_col})
-    data_cols = [c for c in cols if c not in (control_col, cov_col)]
+    control_col = _find_control_column(
+        table, skip_cols=2, exclude_cols={cov_col}, ordered_cols=other_cols
+    )
+    data_cols = [c for c in other_cols if c not in (control_col, cov_col)]
     if len(data_cols) <= 2:
         return "row_level"
+    if stratum_col is not None:
+        pairs = _repeated_stratum_variant_pairs(table, stratum_col, variant_col)
+        pair_desc = ", ".join(f"({s}, {v})" for s, v in pairs)
+        raise ValueError(
+            f"Stratum/variant pair(s) {pair_desc} appear in more than one row, but "
+            f"the table has {len(data_cols) - 1} value columns. Row-level input must be: "
+            "name, outcome [, is_control] plus stratum column. For aggregated input, combine rows "
+            "so each (stratum, variant) appears once.\n" + AGGREGATED_LAYOUT_HELP
+        )
     raise ValueError(
         f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, but "
         f"the table has {len(data_cols) - 1} value columns. Row-level input must be exactly: "
@@ -463,21 +580,28 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
     if defaults.get("bootstrap_samples") is not None:
         raise UsageOptionError("--bootstrap-samples is only supported for row-level ARPU data.")
     cols = list(table.columns)
-    if len(cols) < 3:
+    stratum_column = defaults.get("stratum_column")
+    stratum_col = (
+        None
+        if stratum_column is None
+        else _resolve_stratum_column(cols, stratum_column, mapped_roles=table.roles)
+    )
+    other_cols = [c for c in cols if c != stratum_col]
+    if len(other_cols) < 3:
         raise ValueError(
             "Row-level ratio input requires at least 3 columns: variant name, numerator, denominator."
         )
-    variant_col = cols[0]
-    num_col = cols[1]
-    den_col = cols[2]
-    control_col = _find_control_column(table, skip_cols=3)
-    data_cols = [c for c in cols if c != control_col]
+    variant_col = other_cols[0]
+    num_col = other_cols[1]
+    den_col = other_cols[2]
+    control_col = _find_control_column(table, skip_cols=3, ordered_cols=other_cols)
+    data_cols = [c for c in other_cols if c != control_col]
     if len(data_cols) != 3:
         raise ValueError(
             "Row-level ratio input must have layout: name, numerator, denominator [, is_control]."
         )
 
-    names, codes = table.variant_codes()
+    names, codes = _column_codes(table, variant_col)
     if not names:
         raise ValueError("Row-level input has no variant data.")
     named = codes < len(names)
@@ -490,33 +614,70 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
     if num_all is None or den_all is None or bool((den_all < 0.0).any()):
         _raise_first_invalid(table, names, rows_by_variant, (num_col, den_col), nonnegative=den_col)
 
-    variants: list[dict[str, Any]] = []
-    for name, positions in zip(names, positions_by_variant, strict=True):
+    def _ratio_sums(positions: np.ndarray) -> dict[str, float]:
         num = num_all[positions]
         den = den_all[positions]
         # Sum in row order like the per-row loop this replaced, so results stay bit-identical.
         # Overflow to inf is silent, as it was with Python floats; validation reports it.
         with np.errstate(over="ignore", invalid="ignore"):
-            sums = {
+            return {
                 "numerator_sum": _sequential_sum(num),
                 "numerator_sum_squares": _sequential_sum(num * num),
                 "denominator_sum": _sequential_sum(den),
                 "denominator_sum_squares": _sequential_sum(den * den),
                 "numerator_denominator_sum": _sequential_sum(num * den),
             }
+
+    variants: list[dict[str, Any]] = []
+    for name, positions in zip(names, positions_by_variant, strict=True):
         variants.append(
-            {"name": name, "is_control": is_control[name], "visitors": int(positions.size), **sums}
+            {
+                "name": name,
+                "is_control": is_control[name],
+                "visitors": int(positions.size),
+                **_ratio_sums(positions),
+            }
         )
+
+    strata_payload: list[dict[str, Any]] | None = None
+    if stratum_col is not None:
+        s_names, s_codes = _column_codes(table, stratum_col)
+        s_codes_named = s_codes[named_rows]
+        if bool((s_codes_named >= len(s_names)).any()):
+            raise ValueError(f"Stratum column '{stratum_col}' contains empty/blank values.")
+        strata_payload = []
+        for s_idx, s_name in enumerate(s_names):
+            s_variants: list[dict[str, Any]] = []
+            for v_name, positions in zip(names, positions_by_variant, strict=True):
+                sel = positions[s_codes_named[positions] == s_idx]
+                if sel.size == 0:
+                    continue
+                s_variants.append(
+                    {
+                        "name": v_name,
+                        "is_control": is_control[v_name],
+                        "visitors": int(sel.size),
+                        **_ratio_sums(sel),
+                    }
+                )
+            strata_payload.append({"name": s_name, "variants": s_variants})
 
     column_roles: dict[str, str] = {
         "variant": variant_col,
         "numerator": num_col,
         "denominator": den_col,
     }
+    if stratum_col:
+        column_roles["stratum"] = stratum_col
     if control_col:
         column_roles["is_control"] = control_col
     return _build_final_payload(
-        variants, "ratio", defaults, source_type="row_level", column_roles=column_roles
+        variants,
+        "ratio",
+        defaults,
+        source_type="row_level",
+        column_roles=column_roles,
+        strata=strata_payload,
     )
 
 
@@ -525,20 +686,43 @@ def _build_payload_from_row_level(
 ) -> dict[str, Any]:
     defaults = defaults or {}
     table = Table.from_rows(rows)
+    stratum_column = defaults.get("stratum_column")
+    covariate_column = defaults.get("covariate_column")
+    if stratum_column is not None:
+        if covariate_column is not None:
+            raise UsageOptionError(
+                "Stratified analysis (--stratum-column) cannot be combined with CUPED "
+                "(--covariate-column)."
+            )
+        if defaults.get("winsorize") is not None:
+            raise UsageOptionError(
+                "--winsorize cannot be combined with stratified analysis (--stratum-column)."
+            )
+        if defaults.get("bootstrap_samples") is not None:
+            raise UsageOptionError(
+                "--bootstrap-samples cannot be combined with stratified analysis (--stratum-column)."
+            )
     if defaults.get("primary_metric") == "ratio":
         return _build_payload_from_ratio_row_level(table, defaults)
     cols = list(table.columns)
-    if len(cols) < 2:
+    stratum_col = (
+        None
+        if stratum_column is None
+        else _resolve_stratum_column(cols, stratum_column, mapped_roles=table.roles)
+    )
+    other_cols = [c for c in cols if c != stratum_col]
+    if len(other_cols) < 2:
         raise ValueError("Row-level input requires at least 2 columns: variant name and outcome.")
-    variant_col = cols[0]
-    outcome_col = cols[1]
-    covariate_column = defaults.get("covariate_column")
+    variant_col = other_cols[0]
+    outcome_col = other_cols[1]
     cov_col = (
         None if covariate_column is None else _resolve_covariate_column(cols, covariate_column)
     )
-    control_col = _find_control_column(table, skip_cols=2, exclude_cols={cov_col})
+    control_col = _find_control_column(
+        table, skip_cols=2, exclude_cols={cov_col}, ordered_cols=other_cols
+    )
 
-    names, codes = table.variant_codes()
+    names, codes = _column_codes(table, variant_col)
     if not names:
         raise ValueError("Row-level input has no variant data.")
     named = codes < len(names)
@@ -569,6 +753,7 @@ def _build_payload_from_row_level(
 
     extra_interpretation: dict[str, Any] = {}
     variants: list[dict[str, Any]] = []
+    strata_payload: list[dict[str, Any]] | None = None
     if is_conversion:
         # Every named row counts as a visitor; a blank outcome is a non-conversion.
         outcomes = table.columns[outcome_col].flags().astype(float)
@@ -577,12 +762,14 @@ def _build_payload_from_row_level(
             x_all = table.columns[cov_col].finite_floats(named_rows)
             if x_all is None:
                 _raise_first_invalid(table, names, rows_by_variant, (cov_col,))
-        for name, rows, positions in zip(names, rows_by_variant, positions_by_variant, strict=True):
-            y_arr = outcomes[rows]
+        for name, v_rows, positions in zip(
+            names, rows_by_variant, positions_by_variant, strict=True
+        ):
+            y_arr = outcomes[v_rows]
             variant_obj: dict[str, Any] = {
                 "name": name,
                 "is_control": is_control_by_name[name],
-                "visitors": int(rows.size),
+                "visitors": int(v_rows.size),
                 "conversions": int(y_arr.sum()),
             }
             if x_all is not None:
@@ -591,6 +778,28 @@ def _build_payload_from_row_level(
                 variant_obj["covariate_sum_squares"] = float(np.sum(x_arr * x_arr))
                 variant_obj["outcome_covariate_sum"] = float(np.sum(y_arr * x_arr))
             variants.append(variant_obj)
+
+        if stratum_col is not None:
+            s_names, s_codes = _column_codes(table, stratum_col)
+            if bool((s_codes[named_rows] >= len(s_names)).any()):
+                raise ValueError(f"Stratum column '{stratum_col}' contains empty/blank values.")
+            strata_payload = []
+            for s_idx, s_name in enumerate(s_names):
+                s_variants: list[dict[str, Any]] = []
+                for v_name, v_rows in zip(names, rows_by_variant, strict=True):
+                    sel_rows = v_rows[s_codes[v_rows] == s_idx]
+                    if sel_rows.size == 0:
+                        continue
+                    y_arr = outcomes[sel_rows]
+                    s_variants.append(
+                        {
+                            "name": v_name,
+                            "is_control": is_control_by_name[v_name],
+                            "visitors": int(sel_rows.size),
+                            "conversions": int(y_arr.sum()),
+                        }
+                    )
+                strata_payload.append({"name": s_name, "variants": s_variants})
     else:
         # Rows with a blank outcome are skipped entirely, covariate included.
         present = named & table.columns[outcome_col].present()
@@ -634,6 +843,31 @@ def _build_payload_from_row_level(
                 variant_obj["outcome_covariate_sum"] = float(np.sum(arr * x_arr))
             variants.append(variant_obj)
 
+        if stratum_col is not None:
+            s_names, s_codes = _column_codes(table, stratum_col)
+            s_codes_present = s_codes[present_rows]
+            if bool((s_codes_present >= len(s_names)).any()):
+                raise ValueError(f"Stratum column '{stratum_col}' contains empty/blank values.")
+            strata_payload = []
+            for s_idx, s_name in enumerate(s_names):
+                s_variants = []
+                for v_name, positions in zip(names, present_positions, strict=True):
+                    sel = positions[s_codes_present[positions] == s_idx]
+                    if sel.size == 0:
+                        continue
+                    arr = y_all[sel]
+                    s_variants.append(
+                        {
+                            "name": v_name,
+                            "is_control": is_control_by_name[v_name],
+                            "visitors": int(arr.size),
+                            "conversions": int(np.sum(arr > 0.0)),
+                            "revenue_sum": float(np.sum(arr)),
+                            "revenue_sum_squares": float(np.sum(arr * arr)),
+                        }
+                    )
+                strata_payload.append({"name": s_name, "variants": s_variants})
+
         if bootstrap_samples is not None:
             control_names = [n for n, is_c in is_control_by_name.items() if is_c]
             treatment_names = [n for n, is_c in is_control_by_name.items() if not is_c]
@@ -676,6 +910,8 @@ def _build_payload_from_row_level(
     column_roles = {"variant": variant_col, "outcome": outcome_col}
     if cov_col:
         column_roles["covariate"] = cov_col
+    if stratum_col:
+        column_roles["stratum"] = stratum_col
     if control_col:
         column_roles["is_control"] = control_col
     return _build_final_payload(
@@ -685,6 +921,7 @@ def _build_payload_from_row_level(
         source_type="row_level",
         column_roles=column_roles,
         extra_interpretation=extra_interpretation,
+        strata=strata_payload,
     )
 
 
@@ -698,10 +935,54 @@ AGGREGATED_LAYOUT_HELP = (
 )
 
 
+def _pool_aggregated_strata_variants(
+    strata_payload: list[dict[str, Any]],
+    variant_order: list[str],
+    *,
+    has_conversions: bool,
+    has_revenue: bool,
+    has_ratio: bool,
+) -> list[dict[str, Any]]:
+    pooled: list[dict[str, Any]] = []
+    for v_name in variant_order:
+        matching = [
+            v for stratum in strata_payload for v in stratum["variants"] if v["name"] == v_name
+        ]
+        obj: dict[str, Any] = {
+            "name": v_name,
+            "is_control": matching[0]["is_control"],
+            "visitors": sum(int(v["visitors"]) for v in matching),
+        }
+        if has_conversions:
+            obj["conversions"] = sum(int(v["conversions"]) for v in matching)
+        if has_revenue:
+            obj["revenue_sum"] = float(sum(float(v["revenue_sum"] or 0.0) for v in matching))
+            obj["revenue_sum_squares"] = float(
+                sum(float(v["revenue_sum_squares"] or 0.0) for v in matching)
+            )
+        if has_ratio:
+            for field in (
+                "numerator_sum",
+                "numerator_sum_squares",
+                "denominator_sum",
+                "denominator_sum_squares",
+                "numerator_denominator_sum",
+            ):
+                obj[field] = float(sum(float(v[field]) for v in matching))
+        pooled.append(obj)
+    return pooled
+
+
 def _build_payload_from_aggregated(
     rows: Sequence[dict[str, Any]], defaults: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     defaults = defaults or {}
+    stratum_column = defaults.get("stratum_column")
+    if stratum_column is not None and defaults.get("covariate_column") is not None:
+        raise UsageOptionError(
+            "Stratified analysis (--stratum-column) cannot be combined with CUPED "
+            "(--covariate-column)."
+        )
     if defaults.get("winsorize") is not None:
         raise UsageOptionError(
             "--winsorize requires row-level ARPU data (aggregated inputs have no individual rows to cap)."
@@ -712,16 +993,22 @@ def _build_payload_from_aggregated(
         )
     table = Table.from_rows(rows)
     cols = list(table.columns)
-    if len(cols) < 3:
+    stratum_col = (
+        None
+        if stratum_column is None
+        else _resolve_stratum_column(cols, stratum_column, mapped_roles=table.roles)
+    )
+    other_cols = [c for c in cols if c != stratum_col]
+    if len(other_cols) < 3:
         raise ValueError(
             "Aggregated input requires at least 3 columns: variant name, visitors, metric.\n"
             + AGGREGATED_LAYOUT_HELP
         )
-    _reject_misplaced_control_column(table, value_positions=2)
-    variant_col = cols[0]
-    visitors_col = cols[1]
-    control_col = _find_control_column(table, skip_cols=3)
-    metric_cols = [c for c in cols[2:] if c != control_col]
+    _reject_misplaced_control_column(table, value_positions=2, ordered_cols=other_cols)
+    variant_col = other_cols[0]
+    visitors_col = other_cols[1]
+    control_col = _find_control_column(table, skip_cols=3, ordered_cols=other_cols)
+    metric_cols = [c for c in other_cols[2:] if c != control_col]
 
     conversions_col: str | None = None
     revenue_cols: tuple[str, str] | None = None
@@ -782,15 +1069,7 @@ def _build_payload_from_aggregated(
             + AGGREGATED_LAYOUT_HELP
         )
 
-    variants: list[dict[str, Any]] = []
-    first_row = True
-    for row in rows:
-        name = variant_name(row.get(variant_col))
-        if not name:
-            continue
-        is_ctrl = to_bool(row.get(control_col)) if control_col else first_row
-        first_row = False
-
+    def _parse_variant_row(row: dict[str, Any], name: str, is_ctrl: bool) -> dict[str, Any]:
         variant_obj: dict[str, Any] = {
             "name": name,
             "is_control": is_ctrl,
@@ -817,7 +1096,53 @@ def _build_payload_from_aggregated(
             variant_obj["numerator_denominator_sum"] = to_finite_float(
                 row.get(ratio_cols[4]), ratio_cols[4]
             )
-        variants.append(variant_obj)
+        return variant_obj
+
+    strata_payload: list[dict[str, Any]] | None = None
+    variants: list[dict[str, Any]] = []
+    if stratum_col is None:
+        first_row = True
+        for row in rows:
+            name = variant_name(row.get(variant_col))
+            if not name:
+                continue
+            is_ctrl = to_bool(row.get(control_col)) if control_col else first_row
+            first_row = False
+            variants.append(_parse_variant_row(row, name, is_ctrl))
+    else:
+        strata_order: list[str] = []
+        strata_rows: dict[str, list[dict[str, Any]]] = {}
+        seen_pairs: set[tuple[str, str]] = set()
+        variant_order: list[str] = []
+        for row in rows:
+            name = variant_name(row.get(variant_col))
+            s_name = variant_name(row.get(stratum_col))
+            if not name and not s_name:
+                continue
+            if not s_name:
+                raise ValueError(f"Stratum column '{stratum_col}' contains empty/blank values.")
+            if not name:
+                raise ValueError(f"Variant column '{variant_col}' contains empty/blank values.")
+            if (s_name, name) in seen_pairs:
+                raise ValueError(
+                    f"Duplicate row for stratum {s_name!r} and variant {name!r} in aggregated input."
+                )
+            seen_pairs.add((s_name, name))
+            if s_name not in strata_rows:
+                strata_order.append(s_name)
+                strata_rows[s_name] = []
+            if name not in variant_order:
+                variant_order.append(name)
+            is_ctrl = to_bool(row.get(control_col)) if control_col else (name == variant_order[0])
+            strata_rows[s_name].append(_parse_variant_row(row, name, is_ctrl))
+        strata_payload = [{"name": s, "variants": strata_rows[s]} for s in strata_order]
+        variants = _pool_aggregated_strata_variants(
+            strata_payload,
+            variant_order,
+            has_conversions=conversions_col is not None,
+            has_revenue=revenue_cols is not None,
+            has_ratio=ratio_cols is not None,
+        )
 
     column_roles: dict[str, str] = {"variant": variant_col, "visitors": visitors_col}
     if conversions_col:
@@ -831,11 +1156,18 @@ def _build_payload_from_aggregated(
         column_roles["denominator_sum"] = ratio_cols[2]
         column_roles["denominator_sum_squares"] = ratio_cols[3]
         column_roles["numerator_denominator_sum"] = ratio_cols[4]
+    if stratum_col:
+        column_roles["stratum"] = stratum_col
     if control_col:
         column_roles["is_control"] = control_col
 
     return _build_final_payload(
-        variants, primary_metric, defaults, source_type="aggregated", column_roles=column_roles
+        variants,
+        primary_metric,
+        defaults,
+        source_type="aggregated",
+        column_roles=column_roles,
+        strata=strata_payload,
     )
 
 
@@ -846,15 +1178,20 @@ def _build_final_payload(
     source_type: str,
     column_roles: dict[str, str],
     extra_interpretation: dict[str, Any] | None = None,
+    strata: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     interpretation: dict[str, Any] = {
         "source_type": source_type,
         "variant_count": len(variants),
         "column_roles": column_roles,
     }
+    if strata is not None:
+        interpretation["stratum_count"] = len(strata)
+        if "stratum" in column_roles:
+            interpretation["stratum_column"] = column_roles["stratum"]
     if extra_interpretation:
         interpretation.update(extra_interpretation)
-    return {
+    payload: dict[str, Any] = {
         "experiment_name": defaults.get("experiment_name", "table_input_experiment"),
         "method": defaults.get("method", "bayesian"),
         "primary_metric": primary_metric,
@@ -873,6 +1210,9 @@ def _build_final_payload(
         "variants": variants,
         "input_interpretation": interpretation,
     }
+    if strata is not None:
+        payload["strata"] = strata
+    return payload
 
 
 # Named column mapping (``--columns role=header,...``). The roles are the positional layouts'
@@ -888,7 +1228,7 @@ _RATIO_SUM_ROLES = (
 _AGGREGATED_ROLES = ("visitors", "conversions", "revenue_sum", "revenue_sum_squares")
 _AGGREGATED_ROLES += _RATIO_SUM_ROLES
 _ROW_LEVEL_ROLES = ("outcome", "numerator", "denominator", "covariate")
-COLUMN_ROLES = ("variant", *_AGGREGATED_ROLES, *_ROW_LEVEL_ROLES, "is_control")
+COLUMN_ROLES = ("variant", *_AGGREGATED_ROLES, *_ROW_LEVEL_ROLES, "stratum", "is_control")
 
 
 def parse_column_mapping(value: Any, *, source: str = "--columns") -> dict[str, str]:
@@ -959,7 +1299,8 @@ def resolve_column_mapping(
 ) -> ColumnMapping | None:
     """Validate ``defaults['columns']`` against the roles each input shape needs.
 
-    ``--covariate-column NAME`` is an alias for ``covariate=NAME``. Returns None without a
+    ``--covariate-column NAME`` is an alias for ``covariate=NAME`` and
+    ``--stratum-column NAME`` is an alias for ``stratum=NAME``. Returns None without a
     mapping. Raises ``UsageOptionError``: every problem here is with the mapping itself.
     Errors parsing the mapping name ``source``.
     """
@@ -984,6 +1325,29 @@ def resolve_column_mapping(
             )
         roles = parse_column_mapping({**roles, "covariate": header})
 
+    stratum = defaults.get("stratum_column")
+    if stratum is not None:
+        header = str(stratum).strip()
+        if not header:
+            raise UsageOptionError("--stratum-column cannot be empty.")
+        if header.isdigit():
+            raise UsageOptionError(
+                f"--stratum-column takes a header name with --columns, not an index "
+                f"({header}). Pass the header, or map stratum=HEADER in --columns."
+            )
+        if roles.get("stratum", header) != header:
+            raise UsageOptionError(
+                f"--stratum-column {header!r} conflicts with stratum={roles['stratum']} "
+                "in --columns; pass only one of them."
+            )
+        roles = parse_column_mapping({**roles, "stratum": header})
+
+    if "stratum" in roles and "covariate" in roles:
+        raise UsageOptionError(
+            "Stratified analysis (--stratum-column / stratum=) cannot be combined with CUPED "
+            "covariates (--covariate-column / covariate=)."
+        )
+
     aggregated = [r for r in _AGGREGATED_ROLES if r in roles]
     row_level = [r for r in _ROW_LEVEL_ROLES if r in roles]
     if aggregated and row_level:
@@ -995,8 +1359,8 @@ def resolve_column_mapping(
         )
     if not aggregated and not row_level:
         raise UsageOptionError(
-            "--columns needs more than variant and is_control. Map visitors= for aggregated "
-            "data or outcome= for row-level data."
+            "--columns needs more than variant, stratum, and is_control. Map visitors= for "
+            "aggregated data or outcome= for row-level data."
         )
 
     metric = defaults.get("primary_metric")
@@ -1079,16 +1443,30 @@ def _build_payload_from_mapped(
         **defaults,
         "primary_metric": mapping.primary_metric,
         "covariate_column": mapping.roles.get("covariate"),
+        "stratum_column": mapping.roles.get("stratum"),
     }
     if mapping.shape == "row_level":
         return _build_payload_from_row_level(table, defaults)
-    repeated = _repeated_names(table)
-    if repeated:
-        raise ValueError(
-            f"Variant name(s) {', '.join(repeated)} appear in more than one row, but --columns "
-            "maps aggregated roles (one row per variant). For row-level data map variant= and "
-            "outcome= instead; for aggregated data, combine rows so each variant appears once."
+    stratum_col = mapping.roles.get("stratum")
+    if stratum_col is not None:
+        repeated_pairs = _repeated_stratum_variant_pairs(
+            table, stratum_col, mapping.roles["variant"]
         )
+        if repeated_pairs:
+            pair_desc = ", ".join(f"({s}, {v})" for s, v in repeated_pairs)
+            raise ValueError(
+                f"Stratum/variant pair(s) {pair_desc} appear in more than one row, but --columns "
+                "maps aggregated roles (one row per stratum and variant). For row-level data map "
+                "variant= and outcome= instead; for aggregated data, combine duplicate rows."
+            )
+    else:
+        repeated = _repeated_names(table)
+        if repeated:
+            raise ValueError(
+                f"Variant name(s) {', '.join(repeated)} appear in more than one row, but --columns "
+                "maps aggregated roles (one row per variant). For row-level data map variant= and "
+                "outcome= instead; for aggregated data, combine rows so each variant appears once."
+            )
     return _build_payload_from_aggregated(table, defaults)
 
 
@@ -1102,10 +1480,14 @@ def build_payload_from_rows(
         return _build_payload_from_mapped(rows, mapping, defaults or {})
     primary_metric = (defaults or {}).get("primary_metric")
     covariate_column = (defaults or {}).get("covariate_column")
+    stratum_column = (defaults or {}).get("stratum_column")
     # Convert once, so the shape check and the builder share its cached column scans.
     table = Table.from_rows(rows)
     shape = detect_input_shape(
-        table, primary_metric=primary_metric, covariate_column=covariate_column
+        table,
+        primary_metric=primary_metric,
+        covariate_column=covariate_column,
+        stratum_column=stratum_column,
     )
     if shape == "row_level":
         return _build_payload_from_row_level(table, defaults)

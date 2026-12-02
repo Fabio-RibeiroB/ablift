@@ -705,6 +705,28 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "minProperties": 1,
                 "additionalProperties": False,
             },
+            "StratumInput": {
+                "type": "object",
+                "description": (
+                    "One subgroup stratum with per-variant counts or sufficient statistics. "
+                    "Every stratum must contain the same variant names and control arm."
+                ),
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Stratum identifier (unique across strata).",
+                    },
+                    "variants": {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": {"$ref": "#/$defs/VariantInput"},
+                        "description": "Experiment arms observed within this stratum.",
+                    },
+                },
+                "required": ["name", "variants"],
+                "additionalProperties": False,
+            },
         },
         "properties": {
             "experiment_name": {
@@ -775,7 +797,20 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "type": "array",
                 "minItems": 2,
                 "items": {"$ref": "#/$defs/VariantInput"},
-                "description": "Experiment arms (at least 2; exactly one with is_control=true).",
+                "description": (
+                    "Experiment arms (at least 2; exactly one with is_control=true). "
+                    "May be omitted when 'strata' is supplied and will be aggregated across strata."
+                ),
+            },
+            "strata": {
+                "type": "array",
+                "default": [],
+                "items": {"$ref": "#/$defs/StratumInput"},
+                "description": (
+                    "Optional subgroup strata (at least 2 when non-empty) for stratified "
+                    "analysis and interaction testing. If both 'variants' and 'strata' are "
+                    "provided, top-level variant totals must match the summed strata."
+                ),
             },
             "expected_split": {
                 "anyOf": [
@@ -882,7 +917,10 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "description": "Optional metadata describing how tabular inputs were parsed.",
             },
         },
-        "required": ["variants"],
+        "anyOf": [
+            {"required": ["variants"]},
+            {"required": ["strata"]},
+        ],
         "additionalProperties": False,
     }
 
@@ -1265,6 +1303,160 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 ],
                 "additionalProperties": False,
             },
+            "StratumResult": {
+                "type": "object",
+                "description": "Within-stratum SRM check and inference summary.",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "weight": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                    "visitors": {"type": "integer", "minimum": 1},
+                    "srm": {"$ref": "#/$defs/SrmResult"},
+                    "comparisons": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"$ref": "#/$defs/ComparisonResult"},
+                    },
+                    "bayesian_arms": _nullable(
+                        {
+                            "type": "array",
+                            "minItems": 2,
+                            "items": {"$ref": "#/$defs/BayesianArmSummary"},
+                        }
+                    ),
+                },
+                "required": [
+                    "name",
+                    "weight",
+                    "visitors",
+                    "srm",
+                    "comparisons",
+                    "bayesian_arms",
+                ],
+                "additionalProperties": False,
+            },
+            "InteractionContrast": {
+                "type": "object",
+                "description": (
+                    "Pairwise difference-in-lifts contrast (lift_b - lift_a) between two strata."
+                ),
+                "properties": {
+                    "stratum_a": {"type": "string", "minLength": 1},
+                    "stratum_b": {"type": "string", "minLength": 1},
+                    "lift_a": {"type": "number"},
+                    "lift_b": {"type": "number"},
+                    "contrast": {"type": "number"},
+                    "se": {"type": ["number", "null"], "minimum": 0},
+                    "p_value": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                    "raw_p_value": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                    "test_statistic": {"type": ["number", "null"]},
+                    "degrees_of_freedom": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                    "e_value": {"type": ["number", "null"], "minimum": 0},
+                    "e_threshold": {"type": ["number", "null"], "minimum": 0},
+                    "significant": {"type": ["boolean", "null"]},
+                    "probability_positive": {
+                        "type": ["number", "null"],
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "Bayesian only: posterior P(lift_b > lift_a).",
+                    },
+                    "ci_low": {"type": ["number", "null"]},
+                    "ci_high": {"type": ["number", "null"]},
+                },
+                "required": [
+                    "stratum_a",
+                    "stratum_b",
+                    "lift_a",
+                    "lift_b",
+                    "contrast",
+                    "se",
+                    "p_value",
+                    "raw_p_value",
+                    "test_statistic",
+                    "degrees_of_freedom",
+                    "e_value",
+                    "e_threshold",
+                    "significant",
+                    "probability_positive",
+                    "ci_low",
+                    "ci_high",
+                ],
+                "additionalProperties": False,
+            },
+            "InteractionResult": {
+                "type": "object",
+                "description": (
+                    "Treatment-by-stratum heterogeneity test (Cochran's Q in fixed mode) and "
+                    "pairwise interaction contrasts for one treatment arm."
+                ),
+                "properties": {
+                    "treatment": {"type": "string"},
+                    "control": {"type": "string"},
+                    "metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+                    "omnibus_q": {"type": ["number", "null"], "minimum": 0},
+                    "omnibus_df": {"type": ["integer", "null"], "minimum": 1},
+                    "omnibus_p_value": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                    "omnibus_significant": {"type": ["boolean", "null"]},
+                    "contrasts": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"$ref": "#/$defs/InteractionContrast"},
+                    },
+                },
+                "required": [
+                    "treatment",
+                    "control",
+                    "metric",
+                    "omnibus_q",
+                    "omnibus_df",
+                    "omnibus_p_value",
+                    "omnibus_significant",
+                    "contrasts",
+                ],
+                "additionalProperties": False,
+            },
+            "StratifiedResult": {
+                "type": "object",
+                "description": (
+                    "Stratified analysis results: per-stratum summaries, stratum-weighted "
+                    "overall effect estimates, and treatment-by-stratum interaction tests."
+                ),
+                "properties": {
+                    "strata": {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": {"$ref": "#/$defs/StratumResult"},
+                    },
+                    "overall": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"$ref": "#/$defs/ComparisonResult"},
+                    },
+                    "interactions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"$ref": "#/$defs/InteractionResult"},
+                    },
+                    "bayesian_arms": _nullable(
+                        {
+                            "type": "array",
+                            "minItems": 2,
+                            "items": {"$ref": "#/$defs/BayesianArmSummary"},
+                        }
+                    ),
+                    "risk_flags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": [
+                    "strata",
+                    "overall",
+                    "interactions",
+                    "bayesian_arms",
+                    "risk_flags",
+                ],
+                "additionalProperties": False,
+            },
         },
         "properties": {
             "schema_version": {"type": "string", "const": SCHEMA_VERSION},
@@ -1301,6 +1493,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "items": {"$ref": "#/$defs/SecondaryMetricResult"},
             },
             "aa_check": _nullable({"$ref": "#/$defs/AaCheck"}),
+            "stratified": _nullable({"$ref": "#/$defs/StratifiedResult"}),
         },
         "required": [
             "schema_version",
@@ -1317,6 +1510,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
             "bayesian_arms",
             "secondary_metrics",
             "aa_check",
+            "stratified",
         ],
         "additionalProperties": False,
     }

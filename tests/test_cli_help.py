@@ -50,6 +50,7 @@ class SectionedHelpTests(unittest.TestCase):
         )
         self.assertIn("--input", sections["Input/Output"])
         self.assertIn("--report", sections["Input/Output"])
+        self.assertIn("--stratum-column", sections["Method"])
         self.assertEqual(sections["Fixed and sequential"], ["--correction"])
         self.assertEqual(sections["Sequential"], ["--sequential-tau", "--state", "--force"])
         self.assertEqual(
