@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "repo": "Fabio-RibeiroB/ablift",
+  "northStar": "A lean, statistically rigorous A/B testing CLI that humans, pipelines and AI agents can trust.",
+  "updatedAt": "2026-12-02T09:18:05Z",
+  "headingDeg": 3,
+  "wind": "tailwind",
+  "plan": {
+    "done": 3,
+    "total": 6,
+    "driftPrs": 0
+  },
+  "receipts": [
+    {
+      "number": 126,
+      "title": "feat: stratified analysis and interaction test for subgroups",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/126",
+      "bucket": "on_plan",
+      "waypoint": "W3",
+      "reason": "W3: stratified subgroups and interaction test",
+      "additions": 3391,
+      "deletions": 110
+    },
+    {
+      "number": 125,
+      "title": "Add configurable Bayesian priors and ROPE",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/125",
+      "bucket": "on_plan",
+      "waypoint": "W3",
+      "reason": "W3: configurable Bayesian priors and ROPE",
+      "additions": 2450,
+      "deletions": 69
+    },
+    {
+      "number": 124,
+      "title": "feat(analyze): harden agent contract with look identity, --validate-only, --aa, and peeking warning",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/124",
+      "bucket": "on_plan",
+      "waypoint": "W2",
+      "reason": "W2: hardened agent contract",
+      "additions": 1451,
+      "deletions": 54
+    },
+    {
+      "number": 123,
+      "title": "fix(bayesian): make ARPU/CUPED NIG prior scale-invariant",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/123",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Bugfix: scale-invariant Bayesian ARPU prior",
+      "additions": 903,
+      "deletions": 54
+    },
+    {
+      "number": 122,
+      "title": "fix(engine): use max of pooled and unpooled SE for sequential conversion tests",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/122",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Bugfix: sequential standard error on uneven splits",
+      "additions": 249,
+      "deletions": 58
+    },
+    {
+      "number": 121,
+      "title": "chore: tidy pipeline docs, AGENTS.md, ruff lint, and CI workflow",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/121",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs, lint and CI tidy-up",
+      "additions": 169,
+      "deletions": 89
+    },
+    {
+      "number": 116,
+      "title": "feat(analyze): track sequential looks in a --state file",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/116",
+      "bucket": "on_plan",
+      "waypoint": "W1",
+      "reason": "W1: sequential looks tracked with --state",
+      "additions": 2304,
+      "deletions": 35
+    },
+    {
+      "number": 117,
+      "title": "feat(engine): let secondary metrics and guardrails set their own sequential_tau",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/117",
+      "bucket": "on_plan",
+      "waypoint": "W1",
+      "reason": "W1: per-metric sequential_tau for guardrails",
+      "additions": 605,
+      "deletions": 46
+    },
+    {
+      "number": 120,
+      "title": "test(connectors): widen the large-input timing margin to stop flakes",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/120",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Test flake fix",
+      "additions": 4,
+      "deletions": 2
+    },
+    {
+      "number": 115,
+      "title": "feat(engine): add max_relative_expected_loss for scale-aware bayesian decisions",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/115",
+      "bucket": "on_plan",
+      "waypoint": "W1",
+      "reason": "W1: scale-aware Bayesian decisions",
+      "additions": 940,
+      "deletions": 38
+    }
+  ]
+}
