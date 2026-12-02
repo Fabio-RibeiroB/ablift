@@ -7,7 +7,7 @@
 - [x] **W1:** Bayesian, sequential (mSPRT with `--state`) and fixed-horizon analysis with SRM, guardrails and scale-aware decisions
 - [x] **W2:** A hardened agent contract (`--validate-only`, `--aa`, look identity, peeking warnings), a thin skill and pipeline docs
 - [x] **W3:** Configurable Bayesian priors and ROPE, and stratified subgroup analysis with interaction tests
-- [ ] **W4:** CUPED / CUPAC with multiple covariates (#53)
+- [x] **W4:** CUPED / CUPAC with multiple covariates (#53)
 - [ ] **W5:** Difference-in-differences reader for geo and switchback panels (#56)
 - [ ] **W6:** Release v0.7.0 once this statistical wave lands
 
