@@ -61,6 +61,7 @@ Add `--report report.md` to any `analyze` run for a human-readable Markdown summ
 Also included:
 
 - **A/B/n tests** with Bonferroni, Holm, Benjamini-Hochberg or e-BH correction (`--correction`), or joint `probability_best` in Bayesian mode
+- **Stratified analysis & interaction tests** (`--stratum-column`, `--columns ...,stratum=...`, or JSON `strata`): per-stratum SRM & lifts, stratum-weighted overall effects, Cochran's Q heterogeneity test, and pairwise interaction contrasts ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#stratified-analysis-and-interaction-tests))
 - **CUPED variance reduction** using a pre-experiment covariate, often cutting required traffic substantially
 - **Guardrail and secondary metrics** evaluated per variant
 - **Scale-aware Bayesian decisions:** `--max-relative-expected-loss 0.01` caps expected loss at 1% of the control value, so one policy fits a 0.03% funnel and a $120 ARPU ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#expected-loss-thresholds))

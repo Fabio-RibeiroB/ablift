@@ -16,9 +16,13 @@ from ablift.models import (
     BayesianArmSummary,
     ComparisonResult,
     GuardrailResult,
+    InteractionContrast,
+    InteractionResult,
     Recommendation,
     SecondaryMetricResult,
     SrmResult,
+    StratifiedResult,
+    StratumResult,
 )
 from ablift.planning import DurationPlan
 from ablift.schemas import JSON_SCHEMA_DRAFT, SCHEMA_NAMES, get_all_schemas, get_schema
@@ -567,6 +571,39 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
                 f"Expected schema rejection for {bad!r}",
             )
 
+    def test_stratified_input_and_output_validate_across_methods(self):
+        strata = [
+            {
+                "name": "mobile",
+                "variants": [
+                    {"name": "control", "visitors": 2000, "conversions": 100, "is_control": True},
+                    {"name": "v1", "visitors": 2000, "conversions": 140, "is_control": False},
+                ],
+            },
+            {
+                "name": "desktop",
+                "variants": [
+                    {"name": "control", "visitors": 2000, "conversions": 200, "is_control": True},
+                    {"name": "v1", "visitors": 2000, "conversions": 205, "is_control": False},
+                ],
+            },
+        ]
+        for method in ("fixed", "sequential", "bayesian"):
+            payload: dict[str, Any] = {
+                "experiment_name": f"strat_{method}",
+                "method": method,
+                "strata": strata,
+            }
+            if method == "bayesian":
+                payload["samples"] = 2000
+                payload["random_seed"] = 7
+            self._assert_valid(payload, "analyze-input")
+            res = self.runner.invoke(
+                cli, ["analyze", "-", "--no-config"], input=json.dumps(payload)
+            )
+            self.assertEqual(res.exit_code, 0, res.output)
+            self._assert_valid(json.loads(res.output), "analyze-output")
+
 
 class SchemaModelSyncTests(unittest.TestCase):
     def test_analyze_output_schema_stays_in_sync_with_models(self):
@@ -585,6 +622,10 @@ class SchemaModelSyncTests(unittest.TestCase):
             (SecondaryMetricResult, "SecondaryMetricResult"),
             (SrmResult, "SrmResult"),
             (Recommendation, "Recommendation"),
+            (StratumResult, "StratumResult"),
+            (InteractionContrast, "InteractionContrast"),
+            (InteractionResult, "InteractionResult"),
+            (StratifiedResult, "StratifiedResult"),
         ):
             model_fields = {f.name for f in dataclasses.fields(cls)}
             self.assertEqual(set(defs[def_name]["properties"]), model_fields, def_name)

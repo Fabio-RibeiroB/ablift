@@ -269,24 +269,44 @@ The roles are the column names of the positional layouts:
 
 | Table | Required roles | Optional roles |
 |-------|----------------|----------------|
-| Aggregated conversion rate | `variant`, `visitors`, `conversions` | `is_control` |
-| Aggregated ARPU | `variant`, `visitors`, `revenue_sum`, `revenue_sum_squares` | `conversions`, `is_control` |
-| Aggregated ratio | `variant`, `visitors`, `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, `numerator_denominator_sum` | `is_control` |
-| Row-level conversion rate or ARPU | `variant`, `outcome` | `covariate`, `is_control` |
-| Row-level ratio | `variant`, `numerator`, `denominator` | `is_control` |
+| Aggregated conversion rate | `variant`, `visitors`, `conversions` | `stratum`, `is_control` |
+| Aggregated ARPU | `variant`, `visitors`, `revenue_sum`, `revenue_sum_squares` | `conversions`, `stratum`, `is_control` |
+| Aggregated ratio | `variant`, `visitors`, `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, `numerator_denominator_sum` | `stratum`, `is_control` |
+| Row-level conversion rate or ARPU | `variant`, `outcome` | `covariate`, `stratum`, `is_control` |
+| Row-level ratio | `variant`, `numerator`, `denominator` | `stratum`, `is_control` |
 
-For example, row-level data takes `--columns variant=arm,outcome=revenue,covariate=pre_revenue` and row-level ratio data `--columns variant=arm,numerator=clicks,denominator=orders`.
+For example, row-level data takes `--columns variant=arm,outcome=revenue,covariate=pre_revenue`, stratified row-level data takes `--columns variant=arm,outcome=converted,stratum=platform`, and row-level ratio data takes `--columns variant=arm,numerator=clicks,denominator=orders`.
 
 Rules:
-- The mapped roles fix the table's shape: `visitors` means aggregated (one row per variant), `outcome` or `numerator`/`denominator` mean row-level (one row per unit). `numerator` and `denominator` imply `--primary-metric ratio`.
+- The mapped roles fix the table's shape: `visitors` means aggregated (one row per variant, or one row per `(stratum, variant)` pair when `stratum` is mapped), `outcome` or `numerator`/`denominator` mean row-level (one row per unit). `numerator` and `denominator` imply `--primary-metric ratio`.
 - Headers match **exactly** after stripping surrounding whitespace from both the header and the mapping. Matching is case-sensitive. A mapped header that matches more than one column (`conv` twice, or `conv` and ` conv`) is an error; repeated headers that are not mapped are ignored.
 - Every row must have one cell per header, so an unquoted comma in any column, mapped or not, cannot shift the mapped cells. A row with too many or too few cells exits with code 1 and names its line. Blank lines are skipped. Positional reads without `--columns` are unchanged.
 - A mapped `is_control` column may hold `true`/`false`, `yes`/`no` or `1`/`0` under any header. Without an `is_control` role the first variant is the control; unmapped columns are never guessed to be the control flag.
 - Once narrowed, the table goes through the positional reader, so every positional rule and error message applies (for example, conversions may not exceed visitors).
-- `--covariate-column NAME` is an alias for `covariate=NAME` and must then name a header (not a column index). Passing both with different headers is an error.
+- `--covariate-column NAME` is an alias for `covariate=NAME` and `--stratum-column NAME` is an alias for `stratum=NAME`; both must then name a header (not a column index). Passing both with different headers is an error, and `stratum` cannot be combined with `covariate` (CUPED).
 - `--columns` only applies to CSV/XLSX and piped CSV. With JSON input, whose fields are already named, it is a usage error (exit code 2).
-- Mapping problems exit with code 2: an unknown role (the message lists the valid ones), a role or header mapped twice, roles from both aggregated and row-level layouts, a missing required role, a header that is not in the file (the message lists the available headers) or that matches more than one column, ratio sums with a `--primary-metric` other than `ratio`, or a column index passed to `--covariate-column`. Data that does not fit the mapping, such as repeated variant names under an aggregated mapping, exits with code 1.
+- Mapping problems exit with code 2: an unknown role (the message lists the valid ones), a role or header mapped twice, roles from both aggregated and row-level layouts, a missing required role, a header that is not in the file (the message lists the available headers) or that matches more than one column, ratio sums with a `--primary-metric` other than `ratio`, or a column index passed to `--covariate-column` or `--stratum-column`. Data that does not fit the mapping, such as repeated variant names (or repeated `(stratum, variant)` pairs) under an aggregated mapping, exits with code 1.
 - A header that contains a comma cannot be named on the command line; map it in [project config](#reusable-project-config) instead.
+
+### Stratified input (`--stratum-column` and JSON `strata`)
+
+To run [stratified analysis and interaction tests](methods.md#stratified-analysis-and-interaction-tests) across 2 or more disjoint subgroups:
+
+- **CSV/XLSX (row-level or aggregated):** pass `--stratum-column NAME` (header name or 1-based column index) on positional tables, or map `stratum=HEADER` inside `--columns`. For aggregated tables, provide one row per `(stratum, variant)` pair (the stratum column may appear first or anywhere else in the table); `ablift` sums across strata to form the pooled totals automatically:
+
+```bash
+printf 'segment,variant,visitors,conversions\nmobile,control,5000,200\nmobile,treatment,5000,260\ndesktop,control,5000,400\ndesktop,treatment,5000,410\n' \
+  | ablift analyze - --method fixed --stratum-column segment
+```
+
+- **JSON input:** provide a top-level `strata` array of `{"name": "...", "variants": [...]}` objects (at least 2 strata with unique non-empty names, each containing the same variant names and control arm). Top-level `variants` may be omitted and will be aggregated by summing across strata; if both `variants` and `strata` are provided, `ablift` verifies that top-level totals match the summed strata and raises an error on mismatch:
+
+```bash
+printf '{"method":"fixed","strata":[{"name":"mobile","variants":[{"name":"control","visitors":5000,"conversions":200,"is_control":true},{"name":"treatment","visitors":5000,"conversions":260,"is_control":false}]},{"name":"desktop","variants":[{"name":"control","visitors":5000,"conversions":400,"is_control":true},{"name":"treatment","visitors":5000,"conversions":410,"is_control":false}]}]}\n' \
+  | ablift analyze -
+```
+
+- `--stratum-column` is rejected on JSON inputs (use top-level `strata` instead) and cannot be combined with `--state`, `--covariate-column`, `--winsorize`, or `--bootstrap-samples` (exit code 2).
 
 `ablift duration` does not take `--columns`: its input is a one-row table whose columns are already named (see [Duration planning](duration.md)).
 
