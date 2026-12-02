@@ -136,7 +136,12 @@ Each variant row also accepts an optional `expected_share` (positive number) for
 
 For `primary_metric: "arpu"`, each variant also needs `revenue_sum` and `revenue_sum_squares`. For `primary_metric: "ratio"`, each variant needs `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, and `numerator_denominator_sum`.
 
-For **CUPED variance reduction** on `conversion_rate` or `arpu`, include `covariate_sum`, `covariate_sum_squares`, and `outcome_covariate_sum` on every variant (using a strictly pre-experiment covariate `X`), or pass `--covariate-column <name|1-based-index>` on row-level CSV/XLSX inputs. `ablift` estimates a within-arm pooled `theta` (invariant to treatment effects), runs `fixed`, `sequential`, or `bayesian` inference on the CUPED-adjusted arm moments, reports diagnostics (`theta`, `r_squared`, `variance_reduction_pct`, `covariate_balance_p_value`) in `analysis_settings.input_interpretation.cuped`, and flags `covariate_imbalance` if pre-experiment covariate balance fails (`p < 0.001`).
+For **CUPED / CUPAC variance reduction** on `conversion_rate` or `arpu`:
+- **Single covariate (JSON):** include `covariate_sum`, `covariate_sum_squares`, and `outcome_covariate_sum` on every variant (using a strictly pre-experiment covariate `X`).
+- **Multiple covariates (JSON):** include `covariate_sums` (length-$p$ vector $\sum_i X_{i,j}$), `covariate_gram` (symmetric $p \times p$ matrix $\sum_i X_i X_i^\top$), and `outcome_covariate_sums` (length-$p$ vector $\sum_i Y_i X_{i,j}$) on every variant, plus optional top-level `covariate_names` (length-$p$ list of distinct non-empty strings for diagnostics). Single- and multi-covariate fields cannot be mixed in the same experiment.
+- **Row-level CSV/XLSX/stdin:** pass `--covariate-column <name|1-based-index>` for one covariate, or a comma-separated list (`--covariate-column pre_spend,pre_sessions` or `--covariate-column 3,4`) for multiple covariates. Add `--cuped-folds K` ($K \ge 2$, seeded by `--random-seed`) for K-fold cross-fitting to prevent overfitting with many covariates.
+
+`ablift` estimates a within-arm pooled `theta` (invariant to treatment effects), runs `fixed`, `sequential`, or `bayesian` inference on the CUPED-adjusted arm moments, reports diagnostics (`theta`, `r_squared`, `adjusted_r_squared`, `variance_reduction_pct`, `covariate_balance_p_value`, and per-covariate details when multivariate) in `analysis_settings.input_interpretation.cuped`, and flags `covariate_imbalance` if pre-experiment covariate balance fails (`p < 0.001`). See [CUPED and CUPAC variance reduction](methods.md#cuped-and-cupac-variance-reduction).
 
 Guardrails (`ablift example-input` prints a full multi-metric example). Statistical guardrails and secondary metrics accept an optional `sequential_tau` (sequential mode only; see Sequential defaults above); threshold guardrails do not:
 
@@ -283,7 +288,7 @@ Rules:
 - Every row must have one cell per header, so an unquoted comma in any column, mapped or not, cannot shift the mapped cells. A row with too many or too few cells exits with code 1 and names its line. Blank lines are skipped. Positional reads without `--columns` are unchanged.
 - A mapped `is_control` column may hold `true`/`false`, `yes`/`no` or `1`/`0` under any header. Without an `is_control` role the first variant is the control; unmapped columns are never guessed to be the control flag.
 - Once narrowed, the table goes through the positional reader, so every positional rule and error message applies (for example, conversions may not exceed visitors).
-- `--covariate-column NAME` is an alias for `covariate=NAME` and `--stratum-column NAME` is an alias for `stratum=NAME`; both must then name a header (not a column index). Passing both with different headers is an error, and `stratum` cannot be combined with `covariate` (CUPED).
+- `--covariate-column NAME` (or comma-separated `--covariate-column NAME1,NAME2` for multivariate CUPED) works alongside `--columns` using header names (not column indices); a single covariate is an alias for `covariate=NAME`. Passing both `--covariate-column` and a conflicting `covariate=` in `--columns` is an error, and `stratum` cannot be combined with `covariate` / `--covariate-column` / `--cuped-folds`.
 - `--columns` only applies to CSV/XLSX and piped CSV. With JSON input, whose fields are already named, it is a usage error (exit code 2).
 - Mapping problems exit with code 2: an unknown role (the message lists the valid ones), a role or header mapped twice, roles from both aggregated and row-level layouts, a missing required role, a header that is not in the file (the message lists the available headers) or that matches more than one column, ratio sums with a `--primary-metric` other than `ratio`, or a column index passed to `--covariate-column` or `--stratum-column`. Data that does not fit the mapping, such as repeated variant names (or repeated `(stratum, variant)` pairs) under an aggregated mapping, exits with code 1.
 - A header that contains a comma cannot be named on the command line; map it in [project config](#reusable-project-config) instead.
@@ -306,7 +311,7 @@ printf '{"method":"fixed","strata":[{"name":"mobile","variants":[{"name":"contro
   | ablift analyze -
 ```
 
-- `--stratum-column` is rejected on JSON inputs (use top-level `strata` instead) and cannot be combined with `--state`, `--covariate-column`, `--winsorize`, or `--bootstrap-samples` (exit code 2).
+- `--stratum-column` is rejected on JSON inputs (use top-level `strata` instead) and cannot be combined with `--state`, `--covariate-column`, `--cuped-folds`, `--winsorize`, or `--bootstrap-samples` (exit code 2).
 
 `ablift duration` does not take `--columns`: its input is a one-row table whose columns are already named (see [Duration planning](duration.md)).
 
@@ -366,7 +371,7 @@ Notes:
 
 ## Reusable project config
 
-Use `[tool.ablift]` in `pyproject.toml` (read from the current directory) when you want one decision policy and one set of inference settings reused across analyses in the project. Only `ablift analyze` reads it; `duration` and `power` do not.
+Use `[tool.ablift]` in `pyproject.toml` (read from the current directory) when you want one decision policy and one set of inference settings reused across analyses in the project. `ablift analyze` reads all analysis defaults; `ablift duration` and `ablift power` read only the optional `cuped_r_squared` planning default (which `analyze` ignores).
 
 ```toml
 [tool.ablift]

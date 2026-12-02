@@ -25,7 +25,7 @@ Match `--method` to the look cadence and decision frame:
 - `fixed` (z / Welch t / Fisher exact): use strictly for a single pre-committed final read after the planned sample size or runtime completes.
 - `bayesian` (posterior sampling): use when decisions rest on probability to beat control, joint multi-arm `probability_best`, `expected_loss`, or ROPE probabilities (`--rope LOW,HIGH`); supports configurable conjugate priors (`--prior-beta`, `--prior-nig`).
 
-For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE (`ablift power --method <fixed|sequential>`), match `--method` to the method you will analyze with.
+For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE (`ablift power --method <fixed|sequential>`), match `--method` to the method you will analyze with. When planning a CUPED-adjusted experiment, pass `--cuped-r-squared R2` (estimated from historical pre/post data, in `[0, 1)`) to scale variance by `1 - R2`.
 
 ### 3. Prepare and map inputs
 
@@ -34,9 +34,10 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
   ablift analyze export.csv --method sequential \
     --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control
   ```
+- **CUPED / CUPAC variance reduction:** pass a single pre-experiment covariate or comma-separated multiple covariates via `--covariate-column pre_orders,pre_spend` (or an external ML baseline prediction column `ml_baseline_score` computed strictly on pre-experiment features for CUPAC); add `--cuped-folds 5` (seeded by `--random-seed`) on row-level data when using many covariates to prevent in-sample overfitting. Aggregated JSON accepts `covariate_sums`, `covariate_gram`, `outcome_covariate_sums`, and optional top-level `covariate_names`.
 - **Piped stdin:** pass `-` (`ablift analyze -`, `ablift duration --input -`); stdin auto-detects JSON vs CSV and is read only when `-` is given.
 - **Raw warehouse tables:** follow [`docs/sql.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) to deduplicate exposures, `LEFT JOIN` to retain zero-outcome units, and aggregate per unit before squaring `revenue_sum_squares`.
-- **Real sufficient statistics only:** compute every count, sum, and sum of squares from raw data or the warehouse (`revenue_sum_squares` for aggregated ARPU; all five sufficient sums for aggregated ratios). When required moments are missing, request the row-level export or re-query the warehouse rather than estimating or fabricating summary numbers.
+- **Real sufficient statistics only:** compute every count, sum, and sum of squares from raw data or the warehouse (`revenue_sum_squares` for aggregated ARPU; all five sufficient sums for aggregated ratios; `covariate_sums`/`covariate_gram`/`outcome_covariate_sums` for aggregated multivariate CUPED). When required moments are missing, request the row-level export or re-query the warehouse rather than estimating or fabricating summary numbers.
 
 ### 4. Emit JSON for decisions, Markdown for humans
 
@@ -48,7 +49,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
 
 ## Sharp edges
 
-- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, `--samples`, `--prior-beta`, `--prior-nig`, and `--rope` apply to `--method bayesian` only (`--prob-threshold` and expected-loss flags imply `--recommend`; pass at most one expected-loss flag and at most one `--prior-*` flag; use `--rope=-0.01,0.01` when the lower bound is negative); `--sequential-tau`, `--state` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`. `--validate-only` rejects `--report` and `--aa`; `--aa` rejects `--validate-only`, `--state`, `--force`, and recommendation flags; `--stratum-column` / `strata` rejects `--state`, `--covariate-column`, `--winsorize`, and `--bootstrap-samples`.
+- **Method-scoped flags exit 2 on mismatch:** `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, `--samples`, `--prior-beta`, `--prior-nig`, and `--rope` apply to `--method bayesian` only (`--prob-threshold` and expected-loss flags imply `--recommend`; pass at most one expected-loss flag and at most one `--prior-*` flag; use `--rope=-0.01,0.01` when the lower bound is negative); `--sequential-tau`, `--state` and `--correction ebh` apply to `--method sequential` only; `--correction` other than `none` is rejected under `bayesian`. `--validate-only` rejects `--report` and `--aa`; `--aa` rejects `--validate-only`, `--state`, `--force`, and recommendation flags; `--stratum-column` / `strata` rejects `--state`, `--covariate-column`, `--cuped-folds`, `--winsorize`, and `--bootstrap-samples`; `--cuped-folds` requires row-level CSV/XLSX data with `--covariate-column` (and allows `--random-seed` in `fixed`/`sequential` modes).
 - **Fixed-horizon peeking warning:** supplying `--look-id` (or JSON `look_id`) with `--method fixed` adds `fixed_horizon_peeking` to `risk_flags` because fixed-horizon tests are valid only for a single planned look; switch to `--method sequential --state` for repeated looks.
 - **Repeated sequential looks:** pass the same `--state <experiment>.state.json` (and `--experiment-name` for per-day CSV files) on every look. A look whose cumulative counts went down or whose settings changed exits 1 naming the field; do not reach for `--force` to get past it, since it adds `state_mismatch` to every later look. `stale_sequential_tau` in `risk_flags` means the default tau pinned at an early look is more than 10x off the current data's: report it, and suggest a new state file with an explicit `--sequential-tau`.
 - **Stdout report pairing:** `--report -` requires `--output FILE` (otherwise exit 2) so Markdown and JSON never collide on stdout.

@@ -9,6 +9,9 @@ ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --d
 # Classic fixed-horizon (only valid if you look once, at the end)
 ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000 --n-variants 3
 
+# CUPED-adjusted planning: expected R^2 = 0.30 cuts variance and required traffic by ~30%
+ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000 --cuped-r-squared 0.3
+
 # Unequal traffic splits (e.g. 90/10 canary ramp or 80/10/10 holdout; control first)
 ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000 --expected-split 0.9,0.1
 ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000 --n-variants 3 --expected-split 80,10,10
@@ -34,7 +37,7 @@ cat examples/duration_inputs.csv | ablift duration --input - --input-format csv
 Methods (there is no default: pass `--method` or a `method` input field, otherwise it is a usage error, exit code 2):
 - `sequential`: smallest sample size at which the always-valid mSPRT test reaches the target power for every treatment arm. This is a conservative upper bound, since the test may stop earlier if the true effect exceeds the MDE. Diagnostics include `fixed_horizon_n_per_variant` and `sequential_inflation` (typically about 2x).
 - `fixed`: classic fixed-horizon sample size (two-proportion z test for `conversion_rate`, two-sample z test for `arpu`). Only valid if you analyze once. The output reports `"method": "fixed_horizon"`.
-- `bayesian`: simulation-based assurance, the probability of reaching the Bayesian decision thresholds within `--max-days`. Simulations are vectorised and the earliest qualifying day is found by doubling then bisecting, so even a 365-day horizon plans in about a second (Beta-Binomial for `conversion_rate`, Normal-Inverse-Gamma for `arpu`).
+- `bayesian`: simulation-based assurance, the probability of reaching the Bayesian decision thresholds within `--max-days`. Simulations are vectorised and the earliest qualifying day is found by doubling then bisecting, so even a 365-day horizon plans in about a second (Beta-Binomial for unadjusted `conversion_rate`, Normal-Inverse-Gamma for `arpu` and for CUPED-adjusted `conversion_rate` when `--cuped-r-squared > 0`).
 
 Both `sequential` and `fixed` apply a Bonferroni correction across `n_variants - 1` comparisons.
 
@@ -44,10 +47,10 @@ Inputs:
 - For `arpu`: `--baseline-mean`, either `--baseline-sd` or `--baseline-cv` (`sd = |mean| * cv`, not both), `--relative-mde`, and `--daily-traffic` are required.
 - Required assumptions can come from flags or `--input`. The command never prompts; missing values are a usage error (exit code 2).
 - `--method` is required, as a flag or a `method` field in `--input`. Use `sequential` if you will check results as they come in, `fixed` for a single planned look, `bayesian` to plan a Bayesian analysis. Pick the method you will analyze with, since `analyze` defaults to `bayesian`.
-- Optional: `--n-variants` (default 2, including control), `--expected-split` (comma-separated positive weights in variant order, control first, e.g. `0.9,0.1` or `80,10,10`; must have length `n_variants` and are normalized to sum to 1), `--alpha` (0.05), `--power` (0.8), `--sequential-tau` (defaults to 10% of the average planned rate or mean, i.e. of the baseline and the baseline with the MDE applied, the same rule `analyze` uses), `--prob-threshold`, `--max-expected-loss` (default `0.001`, in metric units) or `--max-relative-expected-loss` (a fraction of `|baseline_rate|` or `|baseline_mean|`, not both; see [Expected-loss thresholds](methods.md#expected-loss-thresholds)), `--assurance-target`, `--max-days`, `--input-format {json,csv}`, `--output`.
-- `--input` takes a CSV/XLSX/JSON file or `-` for stdin with **named** fields/columns: `metric`, `method`, `baseline_rate`, `baseline_mean`, `baseline_sd`, `baseline_cv`, `relative_mde`, `daily_traffic`, `n_variants`, `expected_split` (JSON array of positive numbers like `[0.9, 0.1]` or comma-separated string like `"0.9,0.1"` in CSV/XLSX), `alpha`, `power`, `sequential_tau`, `prob_threshold`, `max_expected_loss`, `max_relative_expected_loss`, `assurance_target`, `max_days`. Unknown columns or fields are an error. CLI flags override input values; either expected-loss flag replaces both expected-loss fields from the file, and a file setting both is a usage error.
+- Optional: `--n-variants` (default 2, including control), `--expected-split` (comma-separated positive weights in variant order, control first, e.g. `0.9,0.1` or `80,10,10`; must have length `n_variants` and are normalized to sum to 1), `--cuped-r-squared` (expected CUPED/CUPAC variance-reduction $R^2 \in [0, 1)$, default `0.0`; scales outcome variance by $(1 - R^2)$ across all methods and metrics, and can also be defaulted via `cuped_r_squared` in `[tool.ablift]`), `--alpha` (0.05), `--power` (0.8), `--sequential-tau` (defaults to 10% of the average planned rate or mean, i.e. of the baseline and the baseline with the MDE applied, the same rule `analyze` uses), `--prob-threshold`, `--max-expected-loss` (default `0.001`, in metric units) or `--max-relative-expected-loss` (a fraction of `|baseline_rate|` or `|baseline_mean|`, not both; see [Expected-loss thresholds](methods.md#expected-loss-thresholds)), `--assurance-target`, `--max-days`, `--input-format {json,csv}`, `--output`.
+- `--input` takes a CSV/XLSX/JSON file or `-` for stdin with **named** fields/columns: `metric`, `method`, `baseline_rate`, `baseline_mean`, `baseline_sd`, `baseline_cv`, `relative_mde`, `daily_traffic`, `n_variants`, `expected_split` (JSON array of positive numbers like `[0.9, 0.1]` or comma-separated string like `"0.9,0.1"` in CSV/XLSX), `cuped_r_squared`, `alpha`, `power`, `sequential_tau`, `prob_threshold`, `max_expected_loss`, `max_relative_expected_loss`, `assurance_target`, `max_days`. Unknown columns or fields are an error. CLI flags override input values (which override `[tool.ablift]` `cuped_r_squared`); either expected-loss flag replaces both expected-loss fields from the file, and a file setting both is a usage error.
 - Settings the chosen metric or method does not use are a usage error rather than being silently ignored: `--baseline-rate` is rejected for `arpu`; `--baseline-mean`, `--baseline-sd`, and `--baseline-cv` are rejected for `conversion_rate`; `--alpha`, `--power` and `--sequential-tau` do not apply to `bayesian`; `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, `--assurance-target` and `--max-days` apply only to `bayesian`; `--sequential-tau` applies only to `sequential`.
-- Bayesian plans report `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` and `max_expected_loss` (the absolute cutoff simulated) in `assumptions`, matching `analyze`'s `analysis_settings.decision_policy.thresholds`.
+- Bayesian plans report `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` and `max_expected_loss` (the absolute cutoff simulated) in `assumptions`, matching `analyze`'s `analysis_settings.decision_policy.thresholds`. When `--cuped-r-squared > 0`, `assumptions.cuped_r_squared` is also included.
 - Output (`ablift schema duration-output`) reports `estimated_days` (`n_total / daily_traffic` for frequentist modes), `n_by_variant` (per-arm sample sizes in variant order), `n_total`, and `n_per_variant` (control arm sample size, equal to every arm under an equal split). With unequal splits, the plan sizes for the worst-case treatment arm so every treatment reaches target power.
 
 Example `--input` file:
@@ -78,6 +81,9 @@ ablift power --method fixed --baseline-rate 0.08 --n-per-variant 10000 --relativ
 # What is the smallest lift 10,000 users per variant can detect with 80% power?
 ablift power --method fixed --baseline-rate 0.08 --n-per-variant 10000
 
+# With expected CUPED variance reduction R^2 = 0.40
+ablift power --method fixed --baseline-rate 0.08 --n-per-variant 10000 --cuped-r-squared 0.4
+
 # Unequal traffic split: pass total users with --n-total and --expected-split (control first)
 ablift power --method fixed --baseline-rate 0.08 --n-total 20000 --expected-split 0.9,0.1 --relative-mde 0.1
 ablift power --method fixed --baseline-rate 0.08 --n-total 100000 --n-variants 3 --expected-split 80,10,10
@@ -91,6 +97,7 @@ ablift power --method sequential --baseline-rate 0.04 --n-per-variant 50000 --re
 
 - `--method` is required (no default). `--method fixed` is the classic single-look two-sided z-test, so results match standard power calculators and statsmodels' `NormalIndPower`. `--method sequential` uses the mSPRT, which needs a larger effect for the same power but lets you look as often as you like.
 - `--n-variants` applies the same Bonferroni correction as `analyze` and `duration`.
+- `--cuped-r-squared` ($0 \le R^2 < 1$, default `0.0`, or `cuped_r_squared` from `[tool.ablift]`) scales outcome variance by $(1 - R^2)$ to compute CUPED-adjusted power or MDE, and is reported in `assumptions.cuped_r_squared` when positive.
 - For unequal splits, pass `--n-total` together with `--expected-split` (comma-separated positive weights in variant order, control first; `--n-per-variant` and `--n-total` are mutually exclusive). Power and MDE are evaluated for the worst-case treatment arm so every treatment meets the reported guarantee.
-- The formulas are shared with `duration`: feeding `duration`'s `n_per_variant` (for equal splits) or `n_total` with the same `--expected-split` back into `power` returns the planned power and MDE.
+- The formulas are shared with `duration`: feeding `duration`'s `n_per_variant` (for equal splits) or `n_total` with the same `--expected-split` and `--cuped-r-squared` back into `power` returns the planned power and MDE.
 - Output (`ablift schema power-output`) reports `solved_for` (`power` or `relative_mde`), `power`, `relative_mde`, `absolute_mde`, `n_per_variant` (control arm size), `n_by_variant`, `n_total`, and the `assumptions` used.

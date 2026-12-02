@@ -386,6 +386,32 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
     return config, str(pyproject_path.resolve())
 
 
+def _load_cuped_r_squared_from_config() -> float | None:
+    """Return ``[tool.ablift].cuped_r_squared`` from ``./pyproject.toml``, or ``None``.
+
+    Reads only ``cuped_r_squared`` and ignores unrelated ``[tool.ablift]`` sections (such as
+    ``analyze`` decision policies) so ``duration`` and ``power`` never fail on or mention
+    ``analyze``-only config options like ``--no-config``.
+    """
+    pyproject_path = Path.cwd() / "pyproject.toml"
+    if not pyproject_path.is_file():
+        return None
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return None
+    config = data.get("tool", {}).get("ablift")
+    if not isinstance(config, dict) or config.get("cuped_r_squared") is None:
+        return None
+    raw = config["cuped_r_squared"]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise click.ClickException(
+            f"[tool.ablift].cuped_r_squared in {pyproject_path} must be a number in [0, 1), "
+            f"got {raw!r}."
+        )
+    return float(raw)
+
+
 def _read_stdin() -> str:
     raw = click.get_text_stream("stdin").read().lstrip("\ufeff")
     if not raw.strip():
@@ -488,7 +514,13 @@ def _reject_row_only_options_for_json(merged_defaults: dict[str, Any]) -> None:
     if merged_defaults.get("covariate_column") is not None:
         raise UsageOptionError(
             "--covariate-column requires row-level CSV/XLSX input; for JSON inputs, supply "
-            "covariate_sum, covariate_sum_squares, and outcome_covariate_sum per variant."
+            "covariate_sum, covariate_sum_squares, and outcome_covariate_sum (or covariate_sums, "
+            "covariate_gram, and outcome_covariate_sums for multiple covariates) per variant."
+        )
+    if merged_defaults.get("cuped_folds") is not None:
+        raise UsageOptionError(
+            "--cuped-folds requires row-level CSV/XLSX input with --covariate-column; "
+            "aggregated JSON inputs have no rows to cross-fit."
         )
     if merged_defaults.get("stratum_column") is not None:
         raise UsageOptionError(
@@ -497,7 +529,7 @@ def _reject_row_only_options_for_json(merged_defaults: dict[str, Any]) -> None:
 
 
 def _drop_unused_method_settings(
-    settings: dict[str, Any], method: str, *, bootstrap: bool
+    settings: dict[str, Any], method: str, *, bootstrap: bool, cuped_cross_fit: bool = False
 ) -> dict[str, Any]:
     """Drop method-scoped settings the effective method would not use.
 
@@ -508,7 +540,7 @@ def _drop_unused_method_settings(
     unused: set[str] = set()
     if method != "bayesian":
         unused.update({"samples", "priors", "rope"})
-        if not bootstrap:
+        if not bootstrap and not cuped_cross_fit:
             unused.add("random_seed")
     if method != "sequential":
         unused.add("sequential_tau")
@@ -537,6 +569,9 @@ def _payload_has_cuped(payload: Any) -> bool:
             v.get("covariate_sum") is not None
             or v.get("covariate_sum_squares") is not None
             or v.get("outcome_covariate_sum") is not None
+            or v.get("covariate_sums") is not None
+            or v.get("covariate_gram") is not None
+            or v.get("outcome_covariate_sums") is not None
         )
         for v in variants
     )
@@ -636,6 +671,7 @@ def _load_analysis_payload(
 ) -> dict[str, Any]:
     from .connectors import (
         ColumnMapping,
+        UsageOptionError,
         build_payload_from_rows,
         read_csv_text,
         read_table,
@@ -643,10 +679,16 @@ def _load_analysis_payload(
     )
 
     bootstrap = defaults.get("bootstrap_samples") is not None
+    cuped_cross_fit = (
+        defaults.get("cuped_folds") is not None or config_payload.get("cuped_folds") is not None
+    )
     # A [tool.ablift] column mapping is a default for tables only: --columns replaces it
-    # whole, and JSON input ignores it, as it names its fields already.
+    # whole, and JSON input ignores it, as it names its fields already. cuped_r_squared is
+    # a planning default for duration/power only.
     config_columns = config_payload.get("columns")
-    config_payload = {k: v for k, v in config_payload.items() if k != "columns"}
+    config_payload = {
+        k: v for k, v in config_payload.items() if k not in {"columns", "cuped_r_squared"}
+    }
     config_primary_metric = (
         str(config_payload["primary_metric"])
         if config_payload.get("primary_metric") is not None
@@ -663,8 +705,12 @@ def _load_analysis_payload(
         if defaults.get("method") is not None and input_method not in {None, method}:
             # Like `duration`: --method overrides the file's method, so the file's settings
             # scoped to its own method were written for a different run.
-            input_payload = _drop_unused_method_settings(input_payload, method, bootstrap=bootstrap)
-        scoped = _drop_unused_method_settings(config_payload, method, bootstrap=bootstrap)
+            input_payload = _drop_unused_method_settings(
+                input_payload, method, bootstrap=bootstrap, cuped_cross_fit=cuped_cross_fit
+            )
+        scoped = _drop_unused_method_settings(
+            config_payload, method, bootstrap=bootstrap, cuped_cross_fit=cuped_cross_fit
+        )
         if method == "bayesian":
             input_metric = (
                 input_payload.get("primary_metric") if isinstance(input_payload, dict) else None
@@ -699,7 +745,9 @@ def _load_analysis_payload(
 
     method = defaults.get("method") or config_payload.get("method") or "bayesian"
     merged_defaults = _deep_merge(
-        _drop_unused_method_settings(config_payload, str(method), bootstrap=bootstrap),
+        _drop_unused_method_settings(
+            config_payload, str(method), bootstrap=bootstrap, cuped_cross_fit=cuped_cross_fit
+        ),
         defaults,
     )
 
@@ -736,11 +784,26 @@ def _load_analysis_payload(
             return resolve_column_mapping(config, source="[tool.ablift] columns")
         return resolve_column_mapping(merged_defaults)
 
+    def _validate_tabular_cuped_folds(mapping: ColumnMapping | None) -> None:
+        folds = merged_defaults.get("cuped_folds")
+        if folds is None:
+            return
+        if isinstance(folds, bool) or not isinstance(folds, int) or folds < 2:
+            raise UsageOptionError(f"--cuped-folds must be an integer >= 2, got {folds!r}.")
+        has_cov_in_mapping = mapping is not None and any(
+            role == "covariate" or role.startswith("covariate_") for role in mapping.roles
+        )
+        if merged_defaults.get("covariate_column") is None and not has_cov_in_mapping:
+            raise UsageOptionError(
+                "--cuped-folds requires --covariate-column (or covariate= in --columns)."
+            )
+
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
             return load_json(raw)
         mapping = column_mapping()
+        _validate_tabular_cuped_folds(mapping)
         check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
         rows = read_csv_text(raw, mapping, variants=check_variants)
         payload = _scope_tabular_config_settings(
@@ -755,6 +818,7 @@ def _load_analysis_payload(
         return load_json(Path(input_path).read_text(encoding="utf-8-sig"))
 
     mapping = column_mapping()
+    _validate_tabular_cuped_folds(mapping)
     check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
     if input_format == "csv":
         text = Path(input_path).read_text(encoding="utf-8-sig")
@@ -943,6 +1007,7 @@ def _validate_analyze_method_flags(
     samples: int | None,
     random_seed: int | None,
     bootstrap_samples: int | None = None,
+    cuped_folds: int | None = None,
     max_relative_expected_loss: float | None = None,
     correction: str | None = None,
     state_path: str | None = None,
@@ -980,7 +1045,7 @@ def _validate_analyze_method_flags(
             bayesian_flags.append("--max-relative-expected-loss")
         if samples is not None:
             bayesian_flags.append("--samples")
-        if random_seed is not None and bootstrap_samples is None:
+        if random_seed is not None and bootstrap_samples is None and cuped_folds is None:
             bayesian_flags.append("--random-seed")
         if prior_beta is not None:
             bayesian_flags.append("--prior-beta")
@@ -1127,9 +1192,21 @@ def cli() -> None:
     type=str,
     default=None,
     help=(
-        "Pre-experiment covariate column name or 1-based column index for CUPED variance "
-        "reduction on row-level conversion_rate or arpu CSV/XLSX input. With --columns, "
-        "a header name, the same as covariate=NAME."
+        "Pre-experiment covariate column name(s) or 1-based column index(es) for CUPED "
+        "variance reduction on row-level conversion_rate or arpu CSV/XLSX input. Pass a "
+        "comma-separated list (e.g. 'pre_spend,pre_sessions') for multivariate CUPED. "
+        "With --columns, pass header name(s); a single covariate is the same as covariate=NAME."
+    ),
+)
+@_option(
+    VR,
+    "--cuped-folds",
+    type=int,
+    default=None,
+    help=(
+        "Optional K-fold cross-fitting folds (>= 2) for row-level CUPED: fits theta "
+        "out-of-fold (using --random-seed) to prevent overfitting with multiple covariates. "
+        "Requires --covariate-column."
     ),
 )
 @_option(
@@ -1232,7 +1309,10 @@ def cli() -> None:
     "--random-seed",
     type=int,
     default=None,
-    help="Random seed override for Bayesian sampling or ARPU bootstrap. [default: 7]",
+    help=(
+        "Random seed override for Bayesian sampling, ARPU bootstrap, or cross-fitted CUPED. "
+        "[default: 7]"
+    ),
 )
 @_option(
     BAYES,
@@ -1330,6 +1410,7 @@ def analyze(
     winsorize: float | None,
     bootstrap_samples: int | None,
     covariate_column: str | None,
+    cuped_folds: int | None,
     recommend: bool | None,
     prob_threshold: float | None,
     max_expected_loss: float | None,
@@ -1388,6 +1469,8 @@ def analyze(
             strat_conflicts.append("--state")
         if covariate_column is not None:
             strat_conflicts.append("--covariate-column")
+        if cuped_folds is not None:
+            strat_conflicts.append("--cuped-folds")
         if winsorize is not None:
             strat_conflicts.append("--winsorize")
         if bootstrap_samples is not None:
@@ -1417,6 +1500,8 @@ def analyze(
         )
     if bootstrap_samples is not None and bootstrap_samples < 100:
         raise click.UsageError("--bootstrap-samples must be an integer >= 100.")
+    if cuped_folds is not None and cuped_folds < 2:
+        raise click.UsageError("--cuped-folds must be an integer >= 2.")
 
     if max_expected_loss is not None and max_relative_expected_loss is not None:
         raise click.UsageError(
@@ -1473,6 +1558,7 @@ def analyze(
         "winsorize": winsorize,
         "bootstrap_samples": bootstrap_samples,
         "covariate_column": covariate_column,
+        "cuped_folds": cuped_folds,
         "stratum_column": stratum_column,
         "columns": columns,
         "decision_policy": decision_policy,
@@ -1515,6 +1601,7 @@ def analyze(
         samples=samples,
         random_seed=random_seed,
         bootstrap_samples=bootstrap_samples,
+        cuped_folds=cuped_folds,
         correction=correction,
         state_path=state_path,
         prior_beta=prior_beta,
@@ -1702,6 +1789,16 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
         "positive numbers (e.g. '0.9,0.1' or '80,10,10'). Normalized to sum to 1."
     ),
 )
+@_option(
+    ASSUMPTIONS,
+    "--cuped-r-squared",
+    type=float,
+    default=None,
+    help=(
+        "Expected CUPED variance-reduction R^2 in [0, 1) (e.g. 0.3 for 30% variance reduction); "
+        "scales variance by (1 - R^2) when estimating duration. [default: 0.0]"
+    ),
+)
 @_option(FIXED_SEQ, "--alpha", type=float, default=None, help="Family-wise alpha. [default: 0.05]")
 @_option(FIXED_SEQ, "--power", type=float, default=None, help="Target power. [default: 0.8]")
 @_option(
@@ -1788,6 +1885,7 @@ def duration(
     daily_traffic: int | None,
     n_variants: int | None,
     expected_split: str | None,
+    cuped_r_squared: float | None,
     alpha: float | None,
     power: float | None,
     sequential_tau: float | None,
@@ -1805,6 +1903,7 @@ def duration(
     from .connectors import UsageOptionError
     from .planning import (
         _resolve_split,
+        _validate_cuped_r_squared,
         bayesian_duration_arpu,
         bayesian_duration_conversion,
         fixed_horizon_duration_arpu,
@@ -1830,6 +1929,7 @@ def duration(
         "daily_traffic": daily_traffic,
         "n_variants": n_variants,
         "expected_split": parsed_expected_split,
+        "cuped_r_squared": cuped_r_squared,
         "alpha": alpha,
         "power": power,
         "sequential_tau": sequential_tau,
@@ -1846,6 +1946,7 @@ def duration(
     req: dict[str, Any] = {
         "metric": "conversion_rate",
         "n_variants": 2,
+        "cuped_r_squared": 0.0,
         "alpha": 0.05,
         "power": 0.8,
         "prob_threshold": 0.95,
@@ -1884,6 +1985,10 @@ def duration(
             k in file_keys for k in ("max_expected_loss", "max_relative_expected_loss")
         )
         req.update({k: v for k, v in flags.items() if v is not None})
+        if cuped_r_squared is None and "cuped_r_squared" not in file_keys:
+            configured_r2 = _load_cuped_r_squared_from_config()
+            if configured_r2 is not None:
+                req["cuped_r_squared"] = configured_r2
         if baseline_sd is not None and baseline_cv is None:
             req.pop("baseline_cv", None)
         elif baseline_cv is not None and baseline_sd is None:
@@ -1974,6 +2079,8 @@ def duration(
             except ValueError as exc:
                 raise click.UsageError(str(exc)) from exc
 
+        resolved_cuped_r2 = _validate_cuped_r_squared(req["cuped_r_squared"])
+
         if req["metric"] == "conversion_rate":
             common: dict[str, Any] = {
                 "baseline_rate": req["baseline_rate"],
@@ -1981,6 +2088,7 @@ def duration(
                 "daily_total_traffic": req["daily_traffic"],
                 "n_variants": req["n_variants"],
                 "expected_split": req.get("expected_split"),
+                "cuped_r_squared": resolved_cuped_r2,
             }
             if req["method"] == "sequential":
                 plan = sequential_duration_conversion(
@@ -2011,6 +2119,7 @@ def duration(
                 "daily_total_traffic": req["daily_traffic"],
                 "n_variants": req["n_variants"],
                 "expected_split": req.get("expected_split"),
+                "cuped_r_squared": resolved_cuped_r2,
             }
             if req["method"] == "sequential":
                 plan = sequential_duration_arpu(
@@ -2162,6 +2271,15 @@ Examples:
     ),
 )
 @click.option(
+    "--cuped-r-squared",
+    type=float,
+    default=None,
+    help=(
+        "Expected CUPED variance-reduction R^2 in [0, 1) (e.g. 0.3 for 30% variance reduction); "
+        "scales variance by (1 - R^2). [default: 0.0]"
+    ),
+)
+@click.option(
     "--output",
     "output_path",
     type=click.Path(allow_dash=True),
@@ -2183,6 +2301,7 @@ def power(
     n_variants: int,
     alpha: float,
     sequential_tau: float | None,
+    cuped_r_squared: float | None,
     output_path: str | None,
 ) -> None:
     """Power for a given sample size, or the smallest lift it can detect."""
@@ -2232,6 +2351,10 @@ def power(
             "--metric arpu needs --baseline-mean and one of --baseline-sd or --baseline-cv."
         )
 
+    resolved_cuped_r2 = cuped_r_squared
+    if resolved_cuped_r2 is None:
+        resolved_cuped_r2 = _load_cuped_r_squared_from_config() or 0.0
+
     try:
         result = power_analysis(
             metric=metric,
@@ -2248,6 +2371,7 @@ def power(
             n_variants=n_variants,
             alpha=alpha,
             sequential_tau=sequential_tau,
+            cuped_r_squared=resolved_cuped_r2,
         )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc

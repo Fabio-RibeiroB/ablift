@@ -375,9 +375,49 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
         properties["outcome_covariate_sum"] = {
             "type": ["number", "null"],
             "description": (
-                "Optional sum of outcome * pre-experiment covariate (Y * X) for CUPED variance reduction."
+                "Optional sum of outcome * pre-experiment covariate (Y * X) for single-covariate "
+                "CUPED variance reduction."
             ),
         }
+        properties["covariate_sums"] = _nullable(
+            {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "number"},
+                "description": (
+                    "Optional length-p vector of pre-experiment covariate sums (sum_i X_{i,j}) for "
+                    "multivariate CUPED. Must be provided alongside covariate_gram and "
+                    "outcome_covariate_sums on every variant, and cannot be mixed with "
+                    "single-covariate fields."
+                ),
+            }
+        )
+        properties["covariate_gram"] = _nullable(
+            {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "number"},
+                },
+                "description": (
+                    "Optional symmetric p x p Gram matrix (sum_i X_i X_i^T) for multivariate "
+                    "CUPED variance reduction."
+                ),
+            }
+        )
+        properties["outcome_covariate_sums"] = _nullable(
+            {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "number"},
+                "description": (
+                    "Optional length-p vector of outcome-covariate cross-products "
+                    "(sum_i Y_i X_{i,j}) for multivariate CUPED variance reduction."
+                ),
+            }
+        )
 
     return {
         "type": "object",
@@ -912,6 +952,21 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "sequential and fixed."
                 ),
             },
+            "covariate_names": {
+                **_nullable(
+                    {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": True,
+                        "items": {"type": "string", "minLength": 1},
+                    }
+                ),
+                "default": None,
+                "description": (
+                    "Optional list of distinct non-empty names labeling the CUPED covariate(s) "
+                    "for diagnostics (length must match the covariate dimension p)."
+                ),
+            },
             "input_interpretation": {
                 "type": "object",
                 "description": "Optional metadata describing how tabular inputs were parsed.",
@@ -1016,8 +1071,8 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "random_seed": {
                         "type": ["integer", "null"],
                         "description": (
-                            "Seed for Bayesian sampling or the row-level ARPU bootstrap; null "
-                            "when neither ran."
+                            "Seed for Bayesian sampling, row-level ARPU bootstrap, or cross-fitted "
+                            "CUPED; null when none ran."
                         ),
                     },
                     "priors": {
@@ -1706,6 +1761,16 @@ def build_duration_input_schema() -> dict[str, Any]:
                     "n_variants; weights are normalized to sum to 1.0."
                 ),
             },
+            "cuped_r_squared": {
+                "type": "number",
+                "minimum": 0,
+                "exclusiveMaximum": 1,
+                "default": 0.0,
+                "description": (
+                    "Expected CUPED variance-reduction R^2 in [0, 1) (e.g. 0.3 for 30% variance "
+                    "reduction); scales variance by (1 - R^2) when estimating duration."
+                ),
+            },
             "alpha": {
                 "type": "number",
                 "exclusiveMinimum": 0,
@@ -1837,6 +1902,15 @@ def build_duration_output_schema() -> dict[str, Any]:
                         "minItems": 2,
                         "items": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
                     },
+                    "cuped_r_squared": {
+                        "type": "number",
+                        "minimum": 0,
+                        "exclusiveMaximum": 1,
+                        "description": (
+                            "Expected CUPED variance-reduction R^2 used to scale variance by "
+                            "(1 - R^2); omitted when 0."
+                        ),
+                    },
                 },
                 "required": ["metric", "relative_mde", "daily_total_traffic", "n_variants"],
             },
@@ -1907,6 +1981,15 @@ def build_power_output_schema() -> dict[str, Any]:
                     },
                     "alpha": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
                     "alpha_per_comparison": {"type": "number"},
+                    "cuped_r_squared": {
+                        "type": "number",
+                        "minimum": 0,
+                        "exclusiveMaximum": 1,
+                        "description": (
+                            "Expected CUPED variance-reduction R^2 used to scale variance by "
+                            "(1 - R^2); omitted when 0."
+                        ),
+                    },
                 },
                 "required": ["metric", "n_per_variant", "n_total", "n_variants", "alpha"],
             },
@@ -1977,6 +2060,21 @@ def build_sequential_state_schema() -> dict[str, Any]:
                     "Whether the first look used CUPED covariates; switching CUPED on or off "
                     "at a later look is a mismatch."
                 ),
+            },
+            "cuped_settings": {
+                "type": "object",
+                "description": (
+                    "The CUPED adjustment of the first look; a later look that changes it is "
+                    "a mismatch. Absent without CUPED."
+                ),
+                "properties": {
+                    "covariates": _nullable({"type": "array", "items": {"type": "string"}}),
+                    "n_covariates": {"type": "integer", "minimum": 1},
+                    "folds": _nullable({"type": "integer", "minimum": 2}),
+                    "seed": _nullable({"type": "integer"}),
+                },
+                "required": ["covariates", "n_covariates", "folds", "seed"],
+                "additionalProperties": False,
             },
             "treatments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
             "sequential_tau": {

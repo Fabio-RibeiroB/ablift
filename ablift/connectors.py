@@ -11,9 +11,11 @@ from typing import Any, NoReturn
 
 import numpy as np
 
+from .models import CrossFitCupedPayload
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
+    compute_cross_fitted_cuped,
     row_level_tail_diagnostics,
     winsorize_pooled,
 )
@@ -309,40 +311,113 @@ def _find_control_column(
     return None
 
 
-def _resolve_covariate_column(cols: list[str], covariate_column: Any) -> str:
-    """Resolve ``--covariate-column`` (header or 1-based index) for row-level input."""
+def _parse_covariate_spec(covariate_column: Any) -> list[str]:
+    """Parse ``--covariate-column`` as one or more comma-separated column names or indices."""
+    if isinstance(covariate_column, (list, tuple)):
+        if not covariate_column:
+            raise UsageOptionError("--covariate-column cannot be empty.")
+        parts = [str(item).strip() for item in covariate_column]
+        if any(not part for part in parts):
+            raise UsageOptionError("--covariate-column cannot contain empty column names.")
+        return parts
+    raw = str(covariate_column).strip()
+    if not raw:
+        raise UsageOptionError("--covariate-column cannot be empty.")
+    parts = [part.strip() for part in raw.split(",")]
+    if any(not part for part in parts):
+        raise UsageOptionError(
+            f"Malformed --covariate-column {covariate_column!r}: empty entry between commas."
+        )
+    return parts
+
+
+def _resolve_covariate_columns(
+    cols: list[str],
+    covariate_column: Any,
+    *,
+    mapped_roles: dict[str, str] | None = None,
+) -> list[str]:
+    """Resolve one or more ``--covariate-column`` specs (headers or 1-based indices).
+
+    Mapped ``--columns`` / ``[tool.ablift.columns]`` covariate headers are returned verbatim
+    without comma splitting. For positional specs, an exact header match in ``cols`` (raw or
+    stripped) takes precedence over comma-splitting so headers containing commas (e.g.
+    ``"spend, usd"``) continue to work.
+    """
+    if mapped_roles is not None:
+        mapped_covs = [
+            hdr
+            for role, hdr in mapped_roles.items()
+            if role == "covariate" or role.startswith("covariate_")
+        ]
+        if mapped_covs:
+            return mapped_covs
     if len(cols) < 3:
         raise UsageOptionError(
             "Row-level input with --covariate-column requires at least 3 columns: "
             "variant name, outcome, and covariate."
         )
-    spec = str(covariate_column).strip()
-    if not spec:
-        raise UsageOptionError("--covariate-column cannot be empty.")
-
-    resolved: str | None = None
-    if spec in cols:
-        resolved = spec
-    elif spec.isdigit():
-        idx = int(spec)
-        if 1 <= idx <= len(cols):
-            resolved = cols[idx - 1]
+    if isinstance(covariate_column, (list, tuple)):
+        if not covariate_column:
+            raise UsageOptionError("--covariate-column cannot be empty.")
+        specs: list[str] = []
+        for item in covariate_column:
+            raw_item = str(item)
+            if raw_item in cols:
+                specs.append(raw_item)
+            else:
+                stripped = raw_item.strip()
+                if not stripped:
+                    raise UsageOptionError("--covariate-column cannot contain empty column names.")
+                specs.append(stripped)
+    else:
+        raw_str = str(covariate_column)
+        stripped = raw_str.strip()
+        if raw_str in cols:
+            specs = [raw_str]
+        elif stripped in cols:
+            specs = [stripped]
+        else:
+            specs = _parse_covariate_spec(covariate_column)
+    resolved_cols: list[str] = []
+    seen: set[str] = set()
+    for spec in specs:
+        if spec in cols:
+            resolved = spec
+        elif spec.isdigit():
+            idx = int(spec)
+            if 1 <= idx <= len(cols):
+                resolved = cols[idx - 1]
+            else:
+                raise UsageOptionError(
+                    f"Covariate column index {spec!r} is out of range (1..{len(cols)}). "
+                    f"Available columns: {', '.join(cols)}."
+                )
         else:
             raise UsageOptionError(
-                f"Covariate column index {spec!r} is out of range (1..{len(cols)}). "
-                f"Available columns: {', '.join(cols)}."
+                f"Covariate column {spec!r} not found. Available columns: {', '.join(cols)}."
             )
-    else:
-        raise UsageOptionError(
-            f"Covariate column {covariate_column!r} not found. "
-            f"Available columns: {', '.join(cols)}."
-        )
+        if resolved in (cols[0], cols[1]):
+            raise UsageOptionError(
+                f"Covariate column {resolved!r} cannot be the same as the variant or outcome column."
+            )
+        if resolved in seen:
+            raise UsageOptionError(
+                f"Duplicate covariate column {resolved!r} in --covariate-column."
+            )
+        seen.add(resolved)
+        resolved_cols.append(resolved)
+    return resolved_cols
 
-    if resolved in (cols[0], cols[1]):
+
+def _resolve_covariate_column(cols: list[str], covariate_column: Any) -> str:
+    """Resolve a single ``--covariate-column`` (header or 1-based index) for row-level input."""
+    resolved = _resolve_covariate_columns(cols, covariate_column)
+    if len(resolved) != 1:
         raise UsageOptionError(
-            f"Covariate column {resolved!r} cannot be the same as the variant or outcome column."
+            f"Expected a single covariate column, got {len(resolved)}: {', '.join(resolved)}."
         )
-    return resolved
+    return resolved[0]
 
 
 def _resolve_stratum_column(
@@ -549,13 +624,14 @@ def detect_input_shape(
             )
         return "aggregated"
 
-    cov_col = (
-        None if covariate_column is None else _resolve_covariate_column(cols, covariate_column)
+    cov_cols = (
+        [] if covariate_column is None else _resolve_covariate_columns(cols, covariate_column)
     )
     control_col = _find_control_column(
-        table, skip_cols=2, exclude_cols={cov_col}, ordered_cols=other_cols
+        table, skip_cols=2, exclude_cols=set(cov_cols), ordered_cols=other_cols
     )
-    data_cols = [c for c in other_cols if c not in (control_col, cov_col)]
+    cov_set = set(cov_cols)
+    data_cols = [c for c in other_cols if c != control_col and c not in cov_set]
     if len(data_cols) <= 2:
         return "row_level"
     if stratum_col is not None:
@@ -597,6 +673,11 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
         raise UsageOptionError("--winsorize is only supported for row-level ARPU data.")
     if defaults.get("bootstrap_samples") is not None:
         raise UsageOptionError("--bootstrap-samples is only supported for row-level ARPU data.")
+    if defaults.get("cuped_folds") is not None:
+        raise UsageOptionError(
+            "--cuped-folds is only supported for row-level conversion_rate or arpu data with "
+            "--covariate-column, not ratio."
+        )
     cols = list(table.columns)
     stratum_column = defaults.get("stratum_column")
     stratum_col = (
@@ -703,6 +784,54 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
     )
 
 
+def _populate_covariate_fields(
+    variant_obj: dict[str, Any], y_arr: np.ndarray, x_mat: np.ndarray
+) -> None:
+    """Attach single- or multi-covariate CUPED sufficient statistics to ``variant_obj``."""
+    if x_mat.shape[1] == 1:
+        x_arr = x_mat[:, 0]
+        variant_obj["covariate_sum"] = float(np.sum(x_arr))
+        variant_obj["covariate_sum_squares"] = float(np.sum(x_arr * x_arr))
+        variant_obj["outcome_covariate_sum"] = float(np.sum(y_arr * x_arr))
+    else:
+        gram = x_mat.T @ x_mat
+        gram = 0.5 * (gram + gram.T)
+        variant_obj["covariate_sums"] = [float(v) for v in np.sum(x_mat, axis=0)]
+        variant_obj["covariate_gram"] = [[float(v) for v in row] for row in gram]
+        variant_obj["outcome_covariate_sums"] = [float(v) for v in (x_mat.T @ y_arr)]
+
+
+def _attach_cross_fit_cuped(
+    extra_interpretation: dict[str, Any],
+    arms_data: list[tuple[str, bool, np.ndarray, np.ndarray]],
+    cuped_folds: int,
+    raw_seed: Any,
+    cov_cols: list[str],
+) -> None:
+    seed = 7 if raw_seed is None else int(raw_seed)
+    cf_arms, cf_diag = compute_cross_fitted_cuped(
+        arms_data,
+        n_folds=cuped_folds,
+        seed=seed,
+        covariate_names=cov_cols,
+    )
+    extra_interpretation["_cuped_cross_fit"] = CrossFitCupedPayload(
+        folds=int(cuped_folds),
+        seed=seed,
+        arms={
+            arm_name: {
+                "mean": arm.mean,
+                "var": arm.var,
+                "ss": arm.ss,
+                "n": arm.n,
+                "theta_x_se": arm.theta_x_se,
+            }
+            for arm_name, arm in cf_arms.items()
+        },
+        diagnostics=cf_diag,
+    )
+
+
 def _build_payload_from_row_level(
     rows: Sequence[dict[str, Any]], defaults: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -710,6 +839,19 @@ def _build_payload_from_row_level(
     table = Table.from_rows(rows)
     stratum_column = defaults.get("stratum_column")
     covariate_column = defaults.get("covariate_column")
+    cuped_folds = defaults.get("cuped_folds")
+    if cuped_folds is not None:
+        if isinstance(cuped_folds, bool) or not isinstance(cuped_folds, int) or cuped_folds < 2:
+            raise UsageOptionError(f"--cuped-folds must be an integer >= 2, got {cuped_folds!r}.")
+        if stratum_column is not None:
+            raise UsageOptionError(
+                "Stratified analysis (--stratum-column) cannot be combined with CUPED "
+                "(--cuped-folds)."
+            )
+        if covariate_column is None:
+            raise UsageOptionError(
+                "--cuped-folds requires --covariate-column (or covariate= in --columns)."
+            )
     if stratum_column is not None:
         if covariate_column is not None:
             raise UsageOptionError(
@@ -737,11 +879,13 @@ def _build_payload_from_row_level(
         raise ValueError("Row-level input requires at least 2 columns: variant name and outcome.")
     variant_col = other_cols[0]
     outcome_col = other_cols[1]
-    cov_col = (
-        None if covariate_column is None else _resolve_covariate_column(cols, covariate_column)
+    cov_cols = (
+        []
+        if covariate_column is None
+        else _resolve_covariate_columns(cols, covariate_column, mapped_roles=table.roles)
     )
     control_col = _find_control_column(
-        table, skip_cols=2, exclude_cols={cov_col}, ordered_cols=other_cols
+        table, skip_cols=2, exclude_cols=set(cov_cols), ordered_cols=other_cols
     )
 
     names, codes = _column_codes(table, variant_col)
@@ -779,11 +923,13 @@ def _build_payload_from_row_level(
     if is_conversion:
         # Every named row counts as a visitor; a blank outcome is a non-conversion.
         outcomes = table.columns[outcome_col].flags().astype(float)
-        x_all: np.ndarray | None = None
-        if cov_col is not None:
-            x_all = table.columns[cov_col].finite_floats(named_rows)
-            if x_all is None:
-                _raise_first_invalid(table, names, rows_by_variant, (cov_col,))
+        cov_converted: list[np.ndarray] = []
+        if cov_cols:
+            raw_cov = [table.columns[c].finite_floats(named_rows) for c in cov_cols]
+            if any(arr is None for arr in raw_cov):
+                _raise_first_invalid(table, names, rows_by_variant, tuple(cov_cols))
+            cov_converted = [arr for arr in raw_cov if arr is not None]
+        cf_arms_data: list[tuple[str, bool, np.ndarray, np.ndarray]] = []
         for name, v_rows, positions in zip(
             names, rows_by_variant, positions_by_variant, strict=True
         ):
@@ -794,12 +940,20 @@ def _build_payload_from_row_level(
                 "visitors": int(v_rows.size),
                 "conversions": int(y_arr.sum()),
             }
-            if x_all is not None:
-                x_arr = x_all[positions]
-                variant_obj["covariate_sum"] = float(np.sum(x_arr))
-                variant_obj["covariate_sum_squares"] = float(np.sum(x_arr * x_arr))
-                variant_obj["outcome_covariate_sum"] = float(np.sum(y_arr * x_arr))
+            if cov_converted:
+                x_mat = np.column_stack([arr[positions] for arr in cov_converted])
+                _populate_covariate_fields(variant_obj, y_arr, x_mat)
+                if cuped_folds is not None:
+                    cf_arms_data.append((name, is_control_by_name[name], y_arr, x_mat))
             variants.append(variant_obj)
+        if cuped_folds is not None and cf_arms_data:
+            _attach_cross_fit_cuped(
+                extra_interpretation,
+                cf_arms_data,
+                cuped_folds,
+                defaults.get("random_seed"),
+                cov_cols,
+            )
 
         if stratum_col is not None:
             _reject_blank_column_cells(table, stratum_col, "Stratum")
@@ -827,20 +981,24 @@ def _build_payload_from_row_level(
         outcome_present = table.columns[outcome_col].present()
         present = named & outcome_present
         present_rows, present_positions = _group_rows(codes, present, len(names))
-        fields = (outcome_col,) if cov_col is None else (outcome_col, cov_col)
+        fields = (outcome_col, *cov_cols)
         converted = {f: table.columns[f].finite_floats(present_rows) for f in fields}
         y_all = converted[outcome_col]
-        x_all = converted[cov_col] if cov_col is not None else None
-        if y_all is None or (cov_col is not None and x_all is None):
+        if y_all is None or any(converted[c] is None for c in cov_cols):
             _raise_first_invalid(
                 table, names, [present_rows[positions] for positions in present_positions], fields
             )
         raw_arrays: dict[str, np.ndarray] = {}
-        cov_arrays: dict[str, np.ndarray] = {}
+        cov_mats: dict[str, np.ndarray] = {}
+        cov_arrays: list[np.ndarray] = []
+        for c in cov_cols:
+            arr_c = converted[c]
+            assert arr_c is not None
+            cov_arrays.append(arr_c)
         for name, positions in zip(names, present_positions, strict=True):
             raw_arrays[name] = y_all[positions]
-            if x_all is not None:
-                cov_arrays[name] = x_all[positions]
+            if cov_arrays:
+                cov_mats[name] = np.column_stack([arr_c[positions] for arr_c in cov_arrays])
 
         if winsorize is not None:
             arrays, winsor_diag = winsorize_pooled(raw_arrays, winsorize)
@@ -850,6 +1008,7 @@ def _build_payload_from_row_level(
 
         extra_interpretation["arpu_tail_diagnostics"] = row_level_tail_diagnostics(arrays)
 
+        cf_arms_data = []
         for name, arr in arrays.items():
             variant_obj = {
                 "name": name,
@@ -859,12 +1018,20 @@ def _build_payload_from_row_level(
                 "revenue_sum": float(np.sum(arr)),
                 "revenue_sum_squares": float(np.sum(arr * arr)),
             }
-            if cov_col is not None:
-                x_arr = cov_arrays[name]
-                variant_obj["covariate_sum"] = float(np.sum(x_arr))
-                variant_obj["covariate_sum_squares"] = float(np.sum(x_arr * x_arr))
-                variant_obj["outcome_covariate_sum"] = float(np.sum(arr * x_arr))
+            if cov_cols:
+                x_mat = cov_mats[name]
+                _populate_covariate_fields(variant_obj, arr, x_mat)
+                if cuped_folds is not None:
+                    cf_arms_data.append((name, is_control_by_name[name], arr, x_mat))
             variants.append(variant_obj)
+        if cuped_folds is not None and cf_arms_data:
+            _attach_cross_fit_cuped(
+                extra_interpretation,
+                cf_arms_data,
+                cuped_folds,
+                defaults.get("random_seed"),
+                cov_cols,
+            )
 
         if stratum_col is not None:
             s_names, s_codes = _column_codes(table, stratum_col)
@@ -933,8 +1100,11 @@ def _build_payload_from_row_level(
                 extra_interpretation["bootstrap_ci"] = boot_ci
 
     column_roles = {"variant": variant_col, "outcome": outcome_col}
-    if cov_col:
-        column_roles["covariate"] = cov_col
+    if len(cov_cols) == 1:
+        column_roles["covariate"] = cov_cols[0]
+    elif len(cov_cols) >= 2:
+        for idx, c in enumerate(cov_cols, 1):
+            column_roles[f"covariate_{idx}"] = c
     if stratum_col:
         column_roles["stratum"] = stratum_col
     if control_col:
@@ -947,6 +1117,7 @@ def _build_payload_from_row_level(
         column_roles=column_roles,
         extra_interpretation=extra_interpretation,
         strata=strata_payload,
+        covariate_names=list(cov_cols) if len(cov_cols) >= 2 else None,
     )
 
 
@@ -1007,6 +1178,11 @@ def _build_payload_from_aggregated(
         raise UsageOptionError(
             "Stratified analysis (--stratum-column) cannot be combined with CUPED "
             "(--covariate-column)."
+        )
+    if defaults.get("cuped_folds") is not None:
+        raise UsageOptionError(
+            "--cuped-folds requires row-level CSV/XLSX data with --covariate-column "
+            "(aggregated inputs have no individual rows)."
         )
     if defaults.get("winsorize") is not None:
         raise UsageOptionError(
@@ -1206,6 +1382,7 @@ def _build_final_payload(
     column_roles: dict[str, str],
     extra_interpretation: dict[str, Any] | None = None,
     strata: list[dict[str, Any]] | None = None,
+    covariate_names: list[str] | None = None,
 ) -> dict[str, Any]:
     interpretation: dict[str, Any] = {
         "source_type": source_type,
@@ -1239,6 +1416,8 @@ def _build_final_payload(
     }
     if strata is not None:
         payload["strata"] = strata
+    if covariate_names is not None:
+        payload["covariate_names"] = covariate_names
     return payload
 
 
@@ -1326,31 +1505,59 @@ def resolve_column_mapping(
 ) -> ColumnMapping | None:
     """Validate ``defaults['columns']`` against the roles each input shape needs.
 
-    ``--covariate-column NAME`` is an alias for ``covariate=NAME`` and
-    ``--stratum-column NAME`` is an alias for ``stratum=NAME``. Returns None without a
-    mapping. Raises ``UsageOptionError``: every problem here is with the mapping itself.
-    Errors parsing the mapping name ``source``.
+    ``--covariate-column NAME`` (or comma-separated ``NAME1,NAME2``) maps CUPED covariate
+    columns and ``--stratum-column NAME`` is an alias for ``stratum=NAME``. Returns None
+    without a mapping. Raises ``UsageOptionError``: every problem here is with the mapping
+    itself. Errors parsing the mapping name ``source``.
     """
     raw = defaults.get("columns")
     if raw is None:
         return None
     roles = parse_column_mapping(raw, source=source)
+    extra_cov_roles: dict[str, str] = {}
     covariate = defaults.get("covariate_column")
     if covariate is not None:
-        header = str(covariate).strip()
-        if not header:
-            raise UsageOptionError("--covariate-column cannot be empty.")
-        if header.isdigit():
-            raise UsageOptionError(
-                f"--covariate-column takes a header name with --columns, not an index "
-                f"({header}). Pass the header, or map covariate=HEADER in --columns."
-            )
-        if roles.get("covariate", header) != header:
-            raise UsageOptionError(
-                f"--covariate-column {header!r} conflicts with covariate={roles['covariate']} "
-                "in --columns; pass only one of them."
-            )
-        roles = parse_column_mapping({**roles, "covariate": header})
+        # Repeating the mapped covariate is not a list, even if its header holds a comma.
+        mapped = roles.get("covariate")
+        if mapped is not None and str(covariate).strip() == mapped:
+            cov_headers = [mapped]
+        else:
+            cov_headers = _parse_covariate_spec(covariate)
+        seen_cov: set[str] = set()
+        for header in cov_headers:
+            if header.isdigit():
+                raise UsageOptionError(
+                    f"--covariate-column takes a header name with --columns, not an index "
+                    f"({header}). Pass the header, or map covariate=HEADER in --columns."
+                )
+            if header in seen_cov:
+                raise UsageOptionError(
+                    f"Duplicate covariate column {header!r} in --covariate-column."
+                )
+            seen_cov.add(header)
+        if len(cov_headers) == 1:
+            header = cov_headers[0]
+            if roles.get("covariate", header) != header:
+                raise UsageOptionError(
+                    f"--covariate-column {header!r} conflicts with covariate={roles['covariate']} "
+                    "in --columns; pass only one of them."
+                )
+            roles = parse_column_mapping({**roles, "covariate": header})
+        else:
+            if "covariate" in roles:
+                raise UsageOptionError(
+                    f"--covariate-column {covariate!r} conflicts with covariate={roles['covariate']} "
+                    "in --columns; pass only one of them."
+                )
+            role_of = {hdr: r for r, hdr in roles.items()}
+            for header in cov_headers:
+                if header in role_of:
+                    raise UsageOptionError(
+                        f"Header {header!r} is mapped to more than one role in --columns "
+                        f"({role_of[header]}, covariate)."
+                    )
+            for idx, header in enumerate(cov_headers, 1):
+                extra_cov_roles[f"covariate_{idx}"] = header
 
     stratum = defaults.get("stratum_column")
     if stratum is not None:
@@ -1369,14 +1576,15 @@ def resolve_column_mapping(
             )
         roles = parse_column_mapping({**roles, "stratum": header})
 
-    if "stratum" in roles and "covariate" in roles:
+    has_covariate = "covariate" in roles or bool(extra_cov_roles)
+    if "stratum" in roles and has_covariate:
         raise UsageOptionError(
             "Stratified analysis (--stratum-column / stratum=) cannot be combined with CUPED "
             "covariates (--covariate-column / covariate=)."
         )
 
     aggregated = [r for r in _AGGREGATED_ROLES if r in roles]
-    row_level = [r for r in _ROW_LEVEL_ROLES if r in roles]
+    row_level = [r for r in _ROW_LEVEL_ROLES if r in roles] + list(extra_cov_roles)
     if aggregated and row_level:
         raise UsageOptionError(
             f"--columns mixes aggregated role(s) {', '.join(aggregated)} with row-level role(s) "
@@ -1401,7 +1609,7 @@ def resolve_column_mapping(
                     "Map outcome= for conversion or ARPU rows, or numerator= and denominator= "
                     "for ratio rows."
                 )
-            if "covariate" in roles:
+            if has_covariate:
                 raise UsageOptionError(
                     "A CUPED covariate is only supported for row-level conversion_rate or arpu "
                     "data, not ratio."
@@ -1449,7 +1657,12 @@ def resolve_column_mapping(
         raise UsageOptionError(
             f"--columns is missing required role(s): {', '.join(missing)}.{hint}"
         )
-    ordered = {role: roles[role] for role in COLUMN_ROLES if role in roles}
+    ordered: dict[str, str] = {}
+    for role in COLUMN_ROLES:
+        if role in roles:
+            ordered[role] = roles[role]
+        if role == "covariate" and extra_cov_roles:
+            ordered.update(extra_cov_roles)
     return ColumnMapping(ordered, shape, metric)
 
 
@@ -1466,10 +1679,16 @@ def _build_payload_from_mapped(
         raise ValueError(
             f"Column '{control}' (is_control) must hold true/false, yes/no or 1/0 values."
         )
+    cov_headers = [
+        hdr
+        for role, hdr in mapping.roles.items()
+        if role == "covariate" or role.startswith("covariate_")
+    ]
+    cov_default: list[str] | None = cov_headers or None
     defaults = {
         **defaults,
         "primary_metric": mapping.primary_metric,
-        "covariate_column": mapping.roles.get("covariate"),
+        "covariate_column": cov_default,
         "stratum_column": mapping.roles.get("stratum"),
     }
     if mapping.shape == "row_level":
@@ -1540,6 +1759,7 @@ _DURATION_FIELDS: dict[str, type] = {
     "max_relative_expected_loss": float,
     "assurance_target": float,
     "max_days": int,
+    "cuped_r_squared": float,
 }
 
 

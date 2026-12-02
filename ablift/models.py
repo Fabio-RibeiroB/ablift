@@ -21,6 +21,9 @@ class VariantInput:
     covariate_sum: float | None = None
     covariate_sum_squares: float | None = None
     outcome_covariate_sum: float | None = None
+    covariate_sums: list[float] | None = None
+    covariate_gram: list[list[float]] | None = None
+    outcome_covariate_sums: list[float] | None = None
 
 
 @dataclass
@@ -100,6 +103,20 @@ class StratumInput:
     variants: list[VariantInput]
 
 
+@dataclass(frozen=True)
+class CrossFitCupedPayload:
+    """Internal carrier for row-level K-fold cross-fitted CUPED moments.
+
+    Instantiated only by row-level connectors, never by JSON deserialization, so
+    untrusted JSON input cannot inject arbitrary adjusted arm moments.
+    """
+
+    folds: int
+    seed: int
+    arms: dict[str, dict[str, Any]]
+    diagnostics: dict[str, Any]
+
+
 @dataclass
 class AnalysisInput:
     experiment_name: str
@@ -121,6 +138,8 @@ class AnalysisInput:
     priors: BayesianPriors | None = None
     rope: tuple[float, float] | None = None
     strata: list[StratumInput] = field(default_factory=list)
+    covariate_names: list[str] | None = None
+    cross_fit_cuped: CrossFitCupedPayload | None = None
 
 
 @dataclass
