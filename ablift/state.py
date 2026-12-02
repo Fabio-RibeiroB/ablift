@@ -57,6 +57,7 @@ _REQUIRED = (
     "created_at",
     "looks",
 )
+_CUPED_SETTINGS_FIELDS = ("covariates", "n_covariates", "folds", "seed")
 _LOOK_FIELDS = (
     "look_number",
     "timestamp",
@@ -244,6 +245,10 @@ class LookHistory:
                     else ""
                 )
                 out.append(f"{field}: {before!r} in the state file, {now[field]!r} now{hint}")
+        # Absent in files written without CUPED, or before these settings were recorded.
+        before, current = self._data.get("cuped_settings"), _cuped_settings(inp)
+        if before is not None and current is not None and _cuped_changed(before, current):
+            out.append(f"cuped_settings: {before!r} in the state file, {current!r} now")
         treatments = [v.name for v in inp.variants if not v.is_control]
         if set(treatments) != set(self._data["treatments"]):
             out.append(
@@ -441,6 +446,9 @@ class LookHistory:
                 "created_at": stamp,
                 "looks": [],
             }
+            settings = _cuped_settings(inp)
+            if settings is not None:
+                data["cuped_settings"] = settings
         else:
             data = {**self._data, "looks": list(self.looks)}
         # A pinned tau is kept; one still unpinned (null) takes this look's when it is pinnable.
@@ -508,6 +516,35 @@ def _uses_cuped(inp: AnalysisInput) -> bool:
     )
 
 
+def _cuped_settings(inp: AnalysisInput) -> dict[str, Any] | None:
+    """What defines the CUPED adjustment: the covariates and any cross-fitting; None without CUPED."""
+    if not _uses_cuped(inp):
+        return None
+    count = max(len(v.covariate_sums or [None]) for v in inp.variants)
+    cross_fit = inp.cross_fit_cuped
+    names = inp.covariate_names
+    if cross_fit is not None:
+        covariates = cross_fit.diagnostics["covariates"]
+        names = [c["name"] for c in covariates]
+        count = len(covariates)
+    elif names is None:
+        header = inp.input_interpretation.get("column_roles", {}).get("covariate")
+        names = None if header is None else [header]
+    return {
+        "covariates": None if names is None else list(names),
+        "n_covariates": count,
+        "folds": None if cross_fit is None else cross_fit.folds,
+        "seed": None if cross_fit is None else cross_fit.seed,
+    }
+
+
+def _cuped_changed(before: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Whether two looks' CUPED settings differ; unnamed covariates (JSON input) match any name."""
+    unnamed = before["covariates"] is None or current["covariates"] is None
+    keys = [k for k in _CUPED_SETTINGS_FIELDS if not (unnamed and k == "covariates")]
+    return any(before[k] != current[k] for k in keys)
+
+
 def _sign(value: float) -> int:
     return (value > 0) - (value < 0)
 
@@ -540,6 +577,11 @@ def _validate(data: Any, path: str) -> None:
         raise fail("alpha must be a number between 0 and 1.")
     if not isinstance(data["cuped"], bool):
         raise fail("cuped must be true or false.")
+    settings = data.get("cuped_settings")
+    if settings is not None and (
+        not isinstance(settings, dict) or set(settings) != set(_CUPED_SETTINGS_FIELDS)
+    ):
+        raise fail(f"cuped_settings must have exactly {', '.join(_CUPED_SETTINGS_FIELDS)}.")
     if not _is_str_list(data["treatments"]) or not data["treatments"]:
         raise fail("treatments must be a non-empty list of variant names.")
     taus: Any = data["sequential_tau"]

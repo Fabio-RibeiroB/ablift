@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 
 import numpy as np
 
+from .models import CrossFitCupedPayload
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
@@ -330,14 +331,54 @@ def _parse_covariate_spec(covariate_column: Any) -> list[str]:
     return parts
 
 
-def _resolve_covariate_columns(cols: list[str], covariate_column: Any) -> list[str]:
-    """Resolve one or more ``--covariate-column`` specs (headers or 1-based indices)."""
+def _resolve_covariate_columns(
+    cols: list[str],
+    covariate_column: Any,
+    *,
+    mapped_roles: dict[str, str] | None = None,
+) -> list[str]:
+    """Resolve one or more ``--covariate-column`` specs (headers or 1-based indices).
+
+    Mapped ``--columns`` / ``[tool.ablift.columns]`` covariate headers are returned verbatim
+    without comma splitting. For positional specs, an exact header match in ``cols`` (raw or
+    stripped) takes precedence over comma-splitting so headers containing commas (e.g.
+    ``"spend, usd"``) continue to work.
+    """
+    if mapped_roles is not None:
+        mapped_covs = [
+            hdr
+            for role, hdr in mapped_roles.items()
+            if role == "covariate" or role.startswith("covariate_")
+        ]
+        if mapped_covs:
+            return mapped_covs
     if len(cols) < 3:
         raise UsageOptionError(
             "Row-level input with --covariate-column requires at least 3 columns: "
             "variant name, outcome, and covariate."
         )
-    specs = _parse_covariate_spec(covariate_column)
+    if isinstance(covariate_column, (list, tuple)):
+        if not covariate_column:
+            raise UsageOptionError("--covariate-column cannot be empty.")
+        specs: list[str] = []
+        for item in covariate_column:
+            raw_item = str(item)
+            if raw_item in cols:
+                specs.append(raw_item)
+            else:
+                stripped = raw_item.strip()
+                if not stripped:
+                    raise UsageOptionError("--covariate-column cannot contain empty column names.")
+                specs.append(stripped)
+    else:
+        raw_str = str(covariate_column)
+        stripped = raw_str.strip()
+        if raw_str in cols:
+            specs = [raw_str]
+        elif stripped in cols:
+            specs = [stripped]
+        else:
+            specs = _parse_covariate_spec(covariate_column)
     resolved_cols: list[str] = []
     seen: set[str] = set()
     for spec in specs:
@@ -774,10 +815,10 @@ def _attach_cross_fit_cuped(
         seed=seed,
         covariate_names=cov_cols,
     )
-    extra_interpretation["_cuped_cross_fit"] = {
-        "folds": int(cuped_folds),
-        "seed": seed,
-        "arms": {
+    extra_interpretation["_cuped_cross_fit"] = CrossFitCupedPayload(
+        folds=int(cuped_folds),
+        seed=seed,
+        arms={
             arm_name: {
                 "mean": arm.mean,
                 "var": arm.var,
@@ -787,8 +828,8 @@ def _attach_cross_fit_cuped(
             }
             for arm_name, arm in cf_arms.items()
         },
-        "diagnostics": cf_diag,
-    }
+        diagnostics=cf_diag,
+    )
 
 
 def _build_payload_from_row_level(
@@ -839,7 +880,9 @@ def _build_payload_from_row_level(
     variant_col = other_cols[0]
     outcome_col = other_cols[1]
     cov_cols = (
-        [] if covariate_column is None else _resolve_covariate_columns(cols, covariate_column)
+        []
+        if covariate_column is None
+        else _resolve_covariate_columns(cols, covariate_column, mapped_roles=table.roles)
     )
     control_col = _find_control_column(
         table, skip_cols=2, exclude_cols=set(cov_cols), ordered_cols=other_cols
@@ -1636,9 +1679,7 @@ def _build_payload_from_mapped(
         for role, hdr in mapping.roles.items()
         if role == "covariate" or role.startswith("covariate_")
     ]
-    cov_default: str | list[str] | None = (
-        None if not cov_headers else (cov_headers[0] if len(cov_headers) == 1 else cov_headers)
-    )
+    cov_default: list[str] | None = cov_headers or None
     defaults = {
         **defaults,
         "primary_metric": mapping.primary_metric,

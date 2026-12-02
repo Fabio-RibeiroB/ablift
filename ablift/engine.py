@@ -20,6 +20,7 @@ from .models import (
     BayesianPriors,
     BetaPrior,
     ComparisonResult,
+    CrossFitCupedPayload,
     DecisionPolicy,
     DecisionThresholds,
     GuardrailInput,
@@ -163,13 +164,13 @@ def _has_cuped(variants: list[VariantInput]) -> bool:
 def _load_cross_fit_cuped(
     inp: AnalysisInput,
 ) -> tuple[dict[str, CupedArm], dict[str, Any]] | None:
-    raw = inp.input_interpretation.get("_cuped_cross_fit")
+    raw = inp.cross_fit_cuped
     if raw is None:
         return None
-    if not isinstance(raw, dict):
+    if not isinstance(raw, CrossFitCupedPayload):
         raise ValueError("Invalid cross-fitted CUPED payload.")
-    raw_arms = raw.get("arms")
-    raw_diag = raw.get("diagnostics")
+    raw_arms = raw.arms
+    raw_diag = raw.diagnostics
     if not isinstance(raw_arms, dict) or not isinstance(raw_diag, dict):
         raise ValueError("Invalid cross-fitted CUPED payload.")
     arms: dict[str, CupedArm] = {}
@@ -487,19 +488,26 @@ DEFAULT_SAMPLES = 50000
 DEFAULT_RANDOM_SEED = 7
 
 
-def _uses_random_seed(method: str, input_interpretation: dict[str, Any]) -> bool:
+def _uses_random_seed(
+    method: str,
+    input_interpretation: dict[str, Any],
+    *,
+    cross_fit_cuped: CrossFitCupedPayload | None = None,
+) -> bool:
     """Posterior sampling (bayesian), bootstrap CI, or cross-fitted CUPED consumes the seed."""
-    cuped = input_interpretation.get("cuped")
-    cuped_cross_fitted = bool(input_interpretation.get("_cuped_cross_fit")) or (
-        isinstance(cuped, dict) and bool(cuped.get("cross_fitted"))
-    )
     return (
-        method == "bayesian" or bool(input_interpretation.get("bootstrap_ci")) or cuped_cross_fitted
+        method == "bayesian"
+        or bool(input_interpretation.get("bootstrap_ci"))
+        or cross_fit_cuped is not None
     )
 
 
 def _reject_unused_sampling_settings(
-    payload: dict, method: str, input_interpretation: dict[str, Any]
+    payload: dict,
+    method: str,
+    input_interpretation: dict[str, Any],
+    *,
+    cross_fit_cuped: CrossFitCupedPayload | None = None,
 ) -> None:
     """Mirror the CLI: explicit settings the chosen method would ignore are errors."""
     if method == "bayesian":
@@ -510,7 +518,7 @@ def _reject_unused_sampling_settings(
             f"remove it for method '{method}'."
         )
     if payload.get("random_seed") is not None and not _uses_random_seed(
-        method, input_interpretation
+        method, input_interpretation, cross_fit_cuped=cross_fit_cuped
     ):
         raise ValueError(
             f"random_seed only applies when method is 'bayesian', a bootstrap CI is "
@@ -663,6 +671,11 @@ def _aggregate_variants_from_strata(strata: list[StratumInput]) -> list[VariantI
 def _parse_payload(payload: dict) -> AnalysisInput:
     if not isinstance(payload, dict):
         raise ValueError("Input must be a JSON object.")
+    if "_cuped_cross_fit" in payload:
+        raise ValueError(
+            "'_cuped_cross_fit' is reserved for internal row-level cross-fitting and "
+            "cannot be supplied in JSON."
+        )
     unknown_top = sorted(set(payload) - _ALLOWED_PAYLOAD_KEYS)
     if unknown_top:
         raise ValueError(
@@ -743,8 +756,26 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     decision_policy_payload = payload.get("decision_policy")
     threshold_payload = payload.get("decision_thresholds")
     method = payload.get("method") or "bayesian"
-    input_interpretation = payload.get("input_interpretation") or {}
-    _reject_unused_sampling_settings(payload, method, input_interpretation)
+    raw_interpretation = payload.get("input_interpretation") or {}
+    cross_fit_cuped: CrossFitCupedPayload | None = None
+    if isinstance(raw_interpretation, dict) and "_cuped_cross_fit" in raw_interpretation:
+        raw_cf = raw_interpretation["_cuped_cross_fit"]
+        if not isinstance(raw_cf, CrossFitCupedPayload):
+            raise ValueError(
+                "'_cuped_cross_fit' is reserved for internal row-level cross-fitting and "
+                "cannot be supplied in JSON."
+            )
+        cross_fit_cuped = raw_cf
+        input_interpretation = {
+            k: v for k, v in raw_interpretation.items() if k != "_cuped_cross_fit"
+        }
+    else:
+        input_interpretation = (
+            dict(raw_interpretation) if isinstance(raw_interpretation, dict) else raw_interpretation
+        )
+    _reject_unused_sampling_settings(
+        payload, method, input_interpretation, cross_fit_cuped=cross_fit_cuped
+    )
 
     if decision_policy_payload is not None:
         if not isinstance(decision_policy_payload, dict):
@@ -800,6 +831,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         rope=rope,
         strata=strata,
         covariate_names=payload.get("covariate_names"),
+        cross_fit_cuped=cross_fit_cuped,
     )
 
 
@@ -1198,6 +1230,11 @@ def validate_input(inp: AnalysisInput) -> None:
 
     if inp.covariate_names is not None and not _has_cuped(inp.variants):
         raise ValueError("covariate_names requires CUPED covariate fields on variants.")
+    if inp.cross_fit_cuped is not None:
+        if not isinstance(inp.cross_fit_cuped, CrossFitCupedPayload):
+            raise ValueError("Invalid cross-fitted CUPED payload.")
+        if not _has_cuped(inp.variants):
+            raise ValueError("Cross-fitted CUPED requires CUPED covariate fields on variants.")
 
     for item in inp.guardrails:
         _validate_guardrail_item(inp, item)
@@ -1262,12 +1299,11 @@ def compute_input_hash(inp: AnalysisInput) -> str:
         canonical_payload["strata"] = [asdict(s) for s in inp.strata]
     if inp.covariate_names is not None:
         canonical_payload["covariate_names"] = list(inp.covariate_names)
-    cross_fit = inp.input_interpretation.get("_cuped_cross_fit")
-    if isinstance(cross_fit, dict):
+    if inp.cross_fit_cuped is not None:
         canonical_payload["cuped_cross_fit"] = {
-            "folds": cross_fit.get("folds"),
-            "seed": cross_fit.get("seed"),
-            "arms": cross_fit.get("arms"),
+            "folds": inp.cross_fit_cuped.folds,
+            "seed": inp.cross_fit_cuped.seed,
+            "arms": inp.cross_fit_cuped.arms,
         }
     canonical_json = json.dumps(
         canonical_payload,
@@ -3270,7 +3306,9 @@ def build_analysis_settings(
     raw_interpretation = (
         input_interpretation if input_interpretation is not None else inp.input_interpretation
     )
-    uses_seed = _uses_random_seed(inp.method, raw_interpretation or {})
+    uses_seed = _uses_random_seed(
+        inp.method, raw_interpretation or {}, cross_fit_cuped=inp.cross_fit_cuped
+    )
     interpretation = (
         {k: v for k, v in raw_interpretation.items() if k != "_cuped_cross_fit"}
         if isinstance(raw_interpretation, dict)

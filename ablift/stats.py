@@ -488,6 +488,11 @@ def validate_cuped_aggregates(
     return s_yy, s_xx, s_xy
 
 
+def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
+    """Scale-relative rounding bound on ``mean2 - mean1`` for two arms of sizes ``n1``, ``n2``."""
+    return (n1 + n2 + _CONSISTENCY_ULPS) * _EPS * max(abs(mean1), abs(mean2))
+
+
 def compute_cuped_adjustment(
     variants: list[CupedSums],
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
@@ -498,7 +503,7 @@ def compute_cuped_adjustment(
     so ``theta_hat`` is invariant to treatment-effect shifts in Y. The adjusted treatment
     effects equal the treatment coefficients of an OLS fit ``Y ~ arm + X`` (ANCOVA).
     """
-    centered: list[tuple[str, bool, int, float, float, float, float, float]] = []
+    centered: list[tuple[str, bool, int, float, float, float, float, float, float]] = []
     total_n = 0
     total_x = 0.0
     pooled_s_yy = 0.0
@@ -515,15 +520,16 @@ def compute_cuped_adjustment(
         )
         y_bar = y_sum / n
         x_bar = x_sum / n
-        centered.append((name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy))
+        tol = _rounding_ss_tolerance(n)
+        arm_x_tol = tol * abs(x_sum_sq)
+        centered.append((name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy, arm_x_tol))
         total_n += n
         total_x += x_sum
         pooled_s_yy += s_yy
         pooled_s_xx += s_xx
         pooled_s_xy += s_xy
-        tol = _rounding_ss_tolerance(n)
         y_tol += tol * abs(y_sum_sq)
-        x_tol += tol * abs(x_sum_sq)
+        x_tol += arm_x_tol
 
     x_has_var = pooled_s_xx > x_tol
     y_has_var = pooled_s_yy > y_tol
@@ -539,10 +545,10 @@ def compute_cuped_adjustment(
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
-    control_x: tuple[float, float, int] | None = None
-    treatment_xs: list[tuple[float, float, int]] = []
+    control_x: tuple[float, float, float, float, int] | None = None
+    treatment_xs: list[tuple[float, float, float, float, int]] = []
 
-    for name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy in centered:
+    for name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy, arm_x_tol in centered:
         adj_mean = y_bar - theta * (x_bar - x_pool)
         adj_ss = max(s_yy - 2.0 * theta * s_xy + (theta * theta) * s_xx, 0.0)
         adj_var = adj_ss / (n - 1)
@@ -554,9 +560,9 @@ def compute_cuped_adjustment(
         total_adj_ss += adj_ss
 
         if is_ctrl:
-            control_x = (x_bar, x_var, n)
+            control_x = (x_bar, x_var, s_xx, arm_x_tol, n)
         else:
-            treatment_xs.append((x_bar, x_var, n))
+            treatment_xs.append((x_bar, x_var, s_xx, arm_x_tol, n))
 
     if y_has_var:
         var_red_pct = min(max((1.0 - total_adj_ss / pooled_s_yy) * 100.0, 0.0), 100.0)
@@ -566,13 +572,15 @@ def compute_cuped_adjustment(
     # Pre-experiment covariate balance check (Bonferroni-adjusted across treatments).
     min_balance_p = 1.0
     if control_x is not None and treatment_xs:
-        cx_bar, cx_var, cn = control_x
+        cx_bar, cx_var, cx_sxx, cx_tol, cn = control_x
         n_treat = len(treatment_xs)
-        for tx_bar, tx_var, tn in treatment_xs:
+        for tx_bar, tx_var, tx_sxx, tx_tol, tn in treatment_xs:
             se_x_sq = (cx_var / cn) + (tx_var / tn)
             diff_x = tx_bar - cx_bar
-            if se_x_sq <= 0.0:
-                raw_p = 1.0 if diff_x == 0.0 else 0.0
+            is_const = (not x_has_var) or (cx_sxx <= cx_tol and tx_sxx <= tx_tol) or se_x_sq <= 0.0
+            if is_const:
+                mean_tol = _mean_rounding_error(cn, cx_bar, tn, tx_bar)
+                raw_p = 1.0 if abs(diff_x) <= mean_tol else 0.0
             else:
                 z = diff_x / math.sqrt(se_x_sq)
                 raw_p = 2.0 * (1.0 - NormalDist().cdf(abs(z)))
@@ -603,6 +611,74 @@ def chi2_survival(x: float, df: int) -> float:
         terms = ((i - 0.5) * math.log(half) - math.lgamma(i + 0.5) for i in range(1, (df + 1) // 2))
         tail = math.erfc(math.sqrt(half))
     return min(1.0, tail + sum(math.exp(t - half) for t in terms))
+
+
+def _betacf(x: float, a: float, b: float) -> float:
+    """Continued fraction for the regularized incomplete beta function (Lentz's method)."""
+    max_iter = 200
+    eps = 3.0e-15
+    fpmin = 1.0e-300
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < fpmin:
+        d = fpmin
+    d = 1.0 / d
+    h = d
+    for m in range(1, max_iter + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < eps:
+            break
+    return h
+
+
+def _betainc(x: float, a: float, b: float) -> float:
+    """Regularized incomplete beta function ``I_x(a, b)``."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    log_bt = (
+        math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x)
+    )
+    bt = 0.0 if log_bt < -745.0 else math.exp(log_bt)
+    if x < (a + 1.0) / (a + b + 2.0):
+        return min(max(bt * _betacf(x, a, b) / a, 0.0), 1.0)
+    return min(max(1.0 - bt * _betacf(1.0 - x, b, a) / b, 0.0), 1.0)
+
+
+def f_survival(f_stat: float, df1: float, df2: float) -> float:
+    """Exact upper-tail probability ``P(F_{df1, df2} >= f_stat)`` via regularized incomplete beta."""
+    if f_stat <= 0.0:
+        return 1.0
+    if df1 <= 0.0 or df2 <= 0.0:
+        return 0.0
+    z = df1 * f_stat
+    if math.isinf(z):
+        return 0.0
+    x = df2 / (df2 + z)
+    return float(_betainc(x, 0.5 * df2, 0.5 * df1))
 
 
 class MultiCupedSums(NamedTuple):
@@ -837,44 +913,59 @@ def _solve_scaled_ols(
 
 
 def _multivariate_balance_diagnostics(
-    control_x: tuple[np.ndarray, np.ndarray, int] | None,
-    treatment_xs: list[tuple[np.ndarray, np.ndarray, int]],
+    control_x: tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray] | None,
+    treatment_xs: list[tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray]],
     p: int,
+    pooled_const_mask: np.ndarray,
 ) -> tuple[float, list[float]]:
-    """Bonferroni-adjusted joint Wald chi-square balance p-value and per-covariate p-values."""
+    """Bonferroni-adjusted joint Hotelling T^2 / F balance p-value and per-covariate z-test p-values."""
     min_joint_p = 1.0
     per_cov_p = [1.0] * p
     if control_x is None or not treatment_xs:
         return min_joint_p, per_cov_p
 
-    cx_bar, cx_sxx, cn = control_x
+    cx_bar, cx_sxx, cn, cx_tol, cx_bar_s = control_x
     c_cov_mean = cx_sxx / (cn * (cn - 1))
     n_treat = len(treatment_xs)
     nd = NormalDist()
 
-    for tx_bar, tx_sxx, tn in treatment_xs:
-        d = tx_bar - cx_bar
+    for tx_bar, tx_sxx, tn, tx_tol, tx_bar_s in treatment_xs:
+        d = tx_bar_s - cx_bar_s
         v_mat = c_cov_mean + tx_sxx / (tn * (tn - 1))
         v_mat = 0.5 * (v_mat + v_mat.T)
         diag_v = np.diag(v_mat)
 
-        # Per-covariate univariate z-test (matches single-covariate CUPED identically).
+        is_const = np.empty(p, dtype=bool)
+        mean_tol = np.empty(p, dtype=float)
         for j in range(p):
             se_sq = float(diag_v[j])
+            const_j = (
+                bool(pooled_const_mask[j])
+                or (
+                    float(cx_sxx[j, j]) <= float(cx_tol[j])
+                    and float(tx_sxx[j, j]) <= float(tx_tol[j])
+                )
+                or se_sq <= 0.0
+            )
+            is_const[j] = const_j
+            mean_tol[j] = _mean_rounding_error(cn, float(cx_bar[j]), tn, float(tx_bar[j]))
+
+        # Per-covariate univariate normal z-test (matches single-covariate CUPED identically).
+        for j in range(p):
             diff_j = float(d[j])
-            if se_sq <= 0.0:
-                raw_pj = 1.0 if diff_j == 0.0 else 0.0
+            if bool(is_const[j]):
+                raw_pj = 1.0 if abs(diff_j) <= float(mean_tol[j]) else 0.0
             else:
-                z = diff_j / math.sqrt(se_sq)
+                z = diff_j / math.sqrt(float(diag_v[j]))
                 raw_pj = 2.0 * (1.0 - nd.cdf(abs(z)))
             per_cov_p[j] = min(per_cov_p[j], min(1.0, raw_pj * n_treat))
 
-        # Joint Wald test W = d^T V^+ d ~ chi2(rank(V)).
-        zero_var = diag_v <= 0.0
-        if bool(np.any(zero_var & (d != 0.0))):
+        # Joint balance test on non-constant covariates; constant covariates with
+        # |diff| <= mean_tol are excluded, while a real deterministic shift yields p = 0.
+        if bool(np.any(is_const & (np.abs(d) > mean_tol))):
             raw_joint = 0.0
         else:
-            pos = np.flatnonzero(~zero_var)
+            pos = np.flatnonzero(~is_const)
             if pos.size == 0:
                 raw_joint = 1.0
             else:
@@ -888,17 +979,28 @@ def _multivariate_balance_diagnostics(
                     raw_joint = 1.0 if float(np.linalg.norm(d_std)) == 0.0 else 0.0
                 else:
                     keep = eigvals > 1e-10 * max_eig
-                    null_vecs = eigvecs[:, ~keep]
-                    null_norm = (
-                        float(np.linalg.norm(null_vecs.T @ d_std)) if null_vecs.size > 0 else 0.0
-                    )
-                    if null_norm > 1e-8 * max(1.0, float(np.linalg.norm(d_std))):
+                    dropped_imbalance = False
+                    for m in np.flatnonzero(~keep):
+                        proj_m = abs(float(eigvecs[:, m] @ d_std))
+                        lam_m = max(float(eigvals[m]), 0.0)
+                        if proj_m > max(1e-2, 10.0 * math.sqrt(lam_m)):
+                            dropped_imbalance = True
+                            break
+                    if dropped_imbalance:
                         raw_joint = 0.0
                     else:
                         proj = eigvecs[:, keep].T @ d_std
                         wald_stat = float(np.sum((proj * proj) / eigvals[keep]))
                         df_v = int(np.count_nonzero(keep))
-                        raw_joint = chi2_survival(wald_stat, df_v)
+                        nu = cn + tn - 2
+                        if df_v == 1:
+                            raw_joint = 2.0 * (1.0 - nd.cdf(math.sqrt(max(wald_stat, 0.0))))
+                        elif nu > df_v:
+                            df2 = nu - df_v + 1
+                            f_stat = (df2 / (nu * df_v)) * wald_stat
+                            raw_joint = f_survival(f_stat, df_v, df2)
+                        else:
+                            raw_joint = chi2_survival(wald_stat, df_v)
 
         min_joint_p = min(min_joint_p, min(1.0, raw_joint * n_treat))
 
@@ -947,7 +1049,7 @@ def compute_multivariate_cuped_adjustment(
     Solves the pooled within-arm OLS problem ``S_XX theta = S_XY`` in standardized coordinates
     via eigendecomposition/SVD pseudoinverse so collinear or differently scaled covariates
     are handled cleanly. For ``p == 1`` this reproduces :func:`compute_cuped_adjustment` to
-    machine precision; for ``p >= 2`` it applies the exact finite-sample ANCOVA residual
+    machine precision; for ``p >= 2`` it applies the finite-sample ANCOVA residual
     degrees-of-freedom factor ``(N - K) / (N - K - r)`` so adjusted variances remain unbiased.
     """
     if not variants:
@@ -965,7 +1067,9 @@ def compute_multivariate_cuped_adjustment(
     p = len(first_sums)
     names = validate_covariate_names(covariate_names, p)
 
-    centered: list[tuple[str, bool, int, float, np.ndarray, float, np.ndarray, np.ndarray]] = []
+    centered: list[
+        tuple[str, bool, int, float, np.ndarray, float, np.ndarray, np.ndarray, np.ndarray]
+    ] = []
     total_n = 0
     total_x = np.zeros(p, dtype=float)
     pooled_s_yy = 0.0
@@ -995,16 +1099,19 @@ def compute_multivariate_cuped_adjustment(
         x_sums_arr = np.asarray(entry.x_sums, dtype=float)
         y_bar = entry.y_sum / entry.n
         x_bar = x_sums_arr / entry.n
-        centered.append((entry.name, entry.is_control, entry.n, y_bar, x_bar, s_yy, s_xx, s_xy))
+        tol = _rounding_ss_tolerance(entry.n)
+        gram_diag = np.array([abs(float(entry.x_gram[j][j])) for j in range(p)], dtype=float)
+        arm_x_tol = tol * gram_diag
+        centered.append(
+            (entry.name, entry.is_control, entry.n, y_bar, x_bar, s_yy, s_xx, s_xy, arm_x_tol)
+        )
         total_n += entry.n
         total_x += x_sums_arr
         pooled_s_yy += s_yy
         pooled_s_xx += s_xx
         pooled_s_xy += s_xy
-        tol = _rounding_ss_tolerance(entry.n)
         y_tol += tol * abs(entry.y_sum_sq)
-        gram_diag = np.array([abs(float(entry.x_gram[j][j])) for j in range(p)], dtype=float)
-        x_tol += tol * gram_diag
+        x_tol += arm_x_tol
 
     n_arms = len(variants)
     pooled_dof = total_n - n_arms
@@ -1028,10 +1135,10 @@ def compute_multivariate_cuped_adjustment(
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss_raw = 0.0
     total_adj_ss = 0.0
-    control_x: tuple[np.ndarray, np.ndarray, int] | None = None
-    treatment_xs: list[tuple[np.ndarray, np.ndarray, int]] = []
+    control_x: tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray] | None = None
+    treatment_xs: list[tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray]] = []
 
-    for name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy in centered:
+    for name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy, arm_x_tol in centered:
         adj_mean = y_bar - float(theta @ (x_bar - x_pool))
         adj_ss_raw = max(
             s_yy - 2.0 * float(theta @ s_xy) + float(theta @ (s_xx @ theta)),
@@ -1048,9 +1155,9 @@ def compute_multivariate_cuped_adjustment(
         total_adj_ss += adj_ss
 
         if is_ctrl:
-            control_x = (x_bar, s_xx, n)
+            control_x = (x_bar, s_xx, n, arm_x_tol, x_bar)
         else:
-            treatment_xs.append((x_bar, s_xx, n))
+            treatment_xs.append((x_bar, s_xx, n, arm_x_tol, x_bar))
 
     if y_has_var:
         r_squared = min(max(1.0 - total_adj_ss_raw / pooled_s_yy, 0.0), 1.0)
@@ -1061,7 +1168,10 @@ def compute_multivariate_cuped_adjustment(
         adjusted_r_squared = 0.0
         var_red_pct = 0.0
 
-    min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(control_x, treatment_xs, p)
+    pooled_const_mask = np.diag(pooled_s_xx) <= x_tol
+    min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
+        control_x, treatment_xs, p, pooled_const_mask
+    )
     per_cov_diag = _per_covariate_diagnostics(
         names,
         theta,
@@ -1090,6 +1200,12 @@ def compute_multivariate_cuped_adjustment(
         "covariates": per_cov_diag,
     }
     return arm_stats, diagnostics
+
+
+# Centered row-level sum-of-squares rounding factor: subtracting the sample mean before
+# squaring gives error O(eps^2 * sum(x^2)), avoiding catastrophic cancellation on large offsets
+# (1e6-1e9) while still screening exact constant columns cleanly.
+_CENTERED_SS_TOL = (64.0 * _EPS) ** 2
 
 
 def compute_cross_fitted_cuped(
@@ -1167,8 +1283,14 @@ def compute_cross_fitted_cuped(
     fold_ranks: list[int] = []
 
     for f in range(n_folds):
+        # Shift by training-fold origin before forming sums and Gram matrices so large
+        # covariate/outcome offsets (1e6-1e9) suffer zero catastrophic cancellation.
+        x_origin_f = np.mean(
+            np.vstack([x_arr[fold_ids[name] != f] for name, _, _, x_arr in parsed_arms]),
+            axis=0,
+        )
         tr_total_n = 0
-        tr_total_x = np.zeros(p, dtype=float)
+        tr_total_x_s = np.zeros(p, dtype=float)
         tr_s_yy = 0.0
         tr_s_xx = np.zeros((p, p), dtype=float)
         tr_s_xy = np.zeros(p, dtype=float)
@@ -1181,15 +1303,15 @@ def compute_cross_fitted_cuped(
             x_tr = x_arr[tr_mask]
             n_tr = int(y_tr.size)
             yc = y_tr - float(np.mean(y_tr))
-            xc = x_tr - np.mean(x_tr, axis=0)
+            x_tr_s = x_tr - x_origin_f
+            xc = x_tr_s - np.mean(x_tr_s, axis=0)
             tr_total_n += n_tr
-            tr_total_x += np.sum(x_tr, axis=0)
+            tr_total_x_s += np.sum(x_tr_s, axis=0)
             tr_s_yy += float(yc @ yc)
             tr_s_xx += xc.T @ xc
             tr_s_xy += xc.T @ yc
-            tol = _rounding_ss_tolerance(n_tr)
-            tr_y_tol += tol * float(np.sum(y_tr * y_tr))
-            tr_x_tol += tol * np.sum(x_tr * x_tr, axis=0)
+            tr_y_tol += _CENTERED_SS_TOL * float(np.sum(y_tr * y_tr))
+            tr_x_tol += _CENTERED_SS_TOL * np.sum(x_tr * x_tr, axis=0)
 
         tr_s_xx = 0.5 * (tr_s_xx + tr_s_xx.T)
         tr_dof = tr_total_n - n_arms
@@ -1200,45 +1322,48 @@ def compute_cross_fitted_cuped(
                 f"has too many covariates for the training-fold sample size "
                 f"(pooled training degrees of freedom {tr_dof} must exceed {rank_f})."
             )
-        x_pool_f = tr_total_x / max(tr_total_n, 1)
+        x_pool_f_s = tr_total_x_s / max(tr_total_n, 1)
         fold_thetas.append(theta_f)
         fold_ranks.append(rank_f)
 
         for name, _, y_arr, x_arr in parsed_arms:
             val_mask = fold_ids[name] == f
-            g_val = (x_arr[val_mask] - x_pool_f) @ theta_f
+            g_val = ((x_arr[val_mask] - x_origin_f) - x_pool_f_s) @ theta_f
             g_hat_by_arm[name][val_mask] = g_val
             y_adj_by_arm[name][val_mask] = y_arr[val_mask] - g_val
 
     # Full-sample moments for diagnostics and balance test, plus out-of-fold CupedArm summaries.
+    x_origin_all = np.mean(np.vstack([x_arr for _, _, _, x_arr in parsed_arms]), axis=0)
     arm_stats: dict[str, CupedArm] = {}
     total_n = 0
-    total_x = np.zeros(p, dtype=float)
+    total_x_s = np.zeros(p, dtype=float)
     pooled_s_yy = 0.0
     pooled_s_xx = np.zeros((p, p), dtype=float)
     pooled_s_xy = np.zeros(p, dtype=float)
     y_tol = 0.0
     x_tol = np.zeros(p, dtype=float)
     total_adj_ss = 0.0
-    control_x: tuple[np.ndarray, np.ndarray, int] | None = None
-    treatment_xs: list[tuple[np.ndarray, np.ndarray, int]] = []
+    control_x: tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray] | None = None
+    treatment_xs: list[tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray]] = []
 
     for name, is_ctrl, y_arr, x_arr in parsed_arms:
         n_k = int(y_arr.size)
         yc = y_arr - float(np.mean(y_arr))
-        x_bar = np.mean(x_arr, axis=0)
-        xc = x_arr - x_bar
+        x_arr_s = x_arr - x_origin_all
+        x_bar_s = np.mean(x_arr_s, axis=0)
+        x_bar = x_origin_all + x_bar_s
+        xc = x_arr_s - x_bar_s
         s_yy_k = float(yc @ yc)
         s_xx_k = 0.5 * (xc.T @ xc + (xc.T @ xc).T)
         s_xy_k = xc.T @ yc
+        arm_x_tol = _CENTERED_SS_TOL * np.sum(x_arr * x_arr, axis=0)
         total_n += n_k
-        total_x += np.sum(x_arr, axis=0)
+        total_x_s += np.sum(x_arr_s, axis=0)
         pooled_s_yy += s_yy_k
         pooled_s_xx += s_xx_k
         pooled_s_xy += s_xy_k
-        tol = _rounding_ss_tolerance(n_k)
-        y_tol += tol * float(np.sum(y_arr * y_arr))
-        x_tol += tol * np.sum(x_arr * x_arr, axis=0)
+        y_tol += _CENTERED_SS_TOL * float(np.sum(y_arr * y_arr))
+        x_tol += arm_x_tol
 
         y_adj = y_adj_by_arm[name]
         g_hat = g_hat_by_arm[name]
@@ -1253,11 +1378,11 @@ def compute_cross_fitted_cuped(
         total_adj_ss += adj_ss
 
         if is_ctrl:
-            control_x = (x_bar, s_xx_k, n_k)
+            control_x = (x_bar, s_xx_k, n_k, arm_x_tol, x_bar_s)
         else:
-            treatment_xs.append((x_bar, s_xx_k, n_k))
+            treatment_xs.append((x_bar, s_xx_k, n_k, arm_x_tol, x_bar_s))
 
-    x_pool = total_x / max(total_n, 1)
+    x_pool = x_origin_all + total_x_s / max(total_n, 1)
     theta_avg = np.mean(fold_thetas, axis=0)
     effective_rank = int(round(float(np.mean(fold_ranks))))
     y_has_var = pooled_s_yy > y_tol
@@ -1270,7 +1395,10 @@ def compute_cross_fitted_cuped(
         r_squared = 0.0
         var_red_pct = 0.0
 
-    min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(control_x, treatment_xs, p)
+    pooled_const_mask = np.diag(pooled_s_xx) <= x_tol
+    min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
+        control_x, treatment_xs, p, pooled_const_mask
+    )
     per_cov_diag = _per_covariate_diagnostics(
         names,
         theta_avg,

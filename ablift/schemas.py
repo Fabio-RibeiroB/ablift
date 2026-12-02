@@ -2061,6 +2061,21 @@ def build_sequential_state_schema() -> dict[str, Any]:
                     "at a later look is a mismatch."
                 ),
             },
+            "cuped_settings": {
+                "type": "object",
+                "description": (
+                    "The CUPED adjustment of the first look; a later look that changes it is "
+                    "a mismatch. Absent without CUPED."
+                ),
+                "properties": {
+                    "covariates": _nullable({"type": "array", "items": {"type": "string"}}),
+                    "n_covariates": {"type": "integer", "minimum": 1},
+                    "folds": _nullable({"type": "integer", "minimum": 2}),
+                    "seed": _nullable({"type": "integer"}),
+                },
+                "required": ["covariates", "n_covariates", "folds", "seed"],
+                "additionalProperties": False,
+            },
             "treatments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
             "sequential_tau": {
                 "type": "object",

@@ -386,6 +386,32 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
     return config, str(pyproject_path.resolve())
 
 
+def _load_cuped_r_squared_from_config() -> float | None:
+    """Return ``[tool.ablift].cuped_r_squared`` from ``./pyproject.toml``, or ``None``.
+
+    Reads only ``cuped_r_squared`` and ignores unrelated ``[tool.ablift]`` sections (such as
+    ``analyze`` decision policies) so ``duration`` and ``power`` never fail on or mention
+    ``analyze``-only config options like ``--no-config``.
+    """
+    pyproject_path = Path.cwd() / "pyproject.toml"
+    if not pyproject_path.is_file():
+        return None
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return None
+    config = data.get("tool", {}).get("ablift")
+    if not isinstance(config, dict) or config.get("cuped_r_squared") is None:
+        return None
+    raw = config["cuped_r_squared"]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise click.ClickException(
+            f"[tool.ablift].cuped_r_squared in {pyproject_path} must be a number in [0, 1), "
+            f"got {raw!r}."
+        )
+    return float(raw)
+
+
 def _read_stdin() -> str:
     raw = click.get_text_stream("stdin").read().lstrip("\ufeff")
     if not raw.strip():
@@ -645,6 +671,7 @@ def _load_analysis_payload(
 ) -> dict[str, Any]:
     from .connectors import (
         ColumnMapping,
+        UsageOptionError,
         build_payload_from_rows,
         read_csv_text,
         read_table,
@@ -757,11 +784,26 @@ def _load_analysis_payload(
             return resolve_column_mapping(config, source="[tool.ablift] columns")
         return resolve_column_mapping(merged_defaults)
 
+    def _validate_tabular_cuped_folds(mapping: ColumnMapping | None) -> None:
+        folds = merged_defaults.get("cuped_folds")
+        if folds is None:
+            return
+        if isinstance(folds, bool) or not isinstance(folds, int) or folds < 2:
+            raise UsageOptionError(f"--cuped-folds must be an integer >= 2, got {folds!r}.")
+        has_cov_in_mapping = mapping is not None and any(
+            role == "covariate" or role.startswith("covariate_") for role in mapping.roles
+        )
+        if merged_defaults.get("covariate_column") is None and not has_cov_in_mapping:
+            raise UsageOptionError(
+                "--cuped-folds requires --covariate-column (or covariate= in --columns)."
+            )
+
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
             return load_json(raw)
         mapping = column_mapping()
+        _validate_tabular_cuped_folds(mapping)
         check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
         rows = read_csv_text(raw, mapping, variants=check_variants)
         payload = _scope_tabular_config_settings(
@@ -776,6 +818,7 @@ def _load_analysis_payload(
         return load_json(Path(input_path).read_text(encoding="utf-8-sig"))
 
     mapping = column_mapping()
+    _validate_tabular_cuped_folds(mapping)
     check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
     if input_format == "csv":
         text = Path(input_path).read_text(encoding="utf-8-sig")
@@ -1457,18 +1500,8 @@ def analyze(
         )
     if bootstrap_samples is not None and bootstrap_samples < 100:
         raise click.UsageError("--bootstrap-samples must be an integer >= 100.")
-    if cuped_folds is not None:
-        if cuped_folds < 2:
-            raise click.UsageError("--cuped-folds must be an integer >= 2.")
-        has_cov_in_columns = columns is not None and any(
-            part.split("=", 1)[0].strip().lower() == "covariate"
-            for part in columns.split(",")
-            if "=" in part
-        )
-        if covariate_column is None and not has_cov_in_columns:
-            raise click.UsageError(
-                "--cuped-folds requires --covariate-column (or covariate= in --columns)."
-            )
+    if cuped_folds is not None and cuped_folds < 2:
+        raise click.UsageError("--cuped-folds must be an integer >= 2.")
 
     if max_expected_loss is not None and max_relative_expected_loss is not None:
         raise click.UsageError(
@@ -1920,9 +1953,6 @@ def duration(
         "assurance_target": 0.8,
         "max_days": 60,
     }
-    config_payload, _ = _load_project_config()
-    if config_payload.get("cuped_r_squared") is not None:
-        req["cuped_r_squared"] = config_payload["cuped_r_squared"]
     try:
         file_keys: set[str] = set()
         file_has_both_sd_cv = False
@@ -1955,6 +1985,10 @@ def duration(
             k in file_keys for k in ("max_expected_loss", "max_relative_expected_loss")
         )
         req.update({k: v for k, v in flags.items() if v is not None})
+        if cuped_r_squared is None and "cuped_r_squared" not in file_keys:
+            configured_r2 = _load_cuped_r_squared_from_config()
+            if configured_r2 is not None:
+                req["cuped_r_squared"] = configured_r2
         if baseline_sd is not None and baseline_cv is None:
             req.pop("baseline_cv", None)
         elif baseline_cv is not None and baseline_sd is None:
@@ -2317,15 +2351,9 @@ def power(
             "--metric arpu needs --baseline-mean and one of --baseline-sd or --baseline-cv."
         )
 
-    if cuped_r_squared is None:
-        config_payload, _ = _load_project_config()
-        resolved_cuped_r2 = (
-            config_payload["cuped_r_squared"]
-            if config_payload.get("cuped_r_squared") is not None
-            else 0.0
-        )
-    else:
-        resolved_cuped_r2 = cuped_r_squared
+    resolved_cuped_r2 = cuped_r_squared
+    if resolved_cuped_r2 is None:
+        resolved_cuped_r2 = _load_cuped_r_squared_from_config() or 0.0
 
     try:
         result = power_analysis(
