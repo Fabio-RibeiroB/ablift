@@ -307,7 +307,15 @@ class TestMultivariateOlsReferenceAndRobustness:
             np.cov(x_by_arm["treatment"], rowvar=False, ddof=1) / y_by_arm["treatment"].size
         )
         wald_ref = float(d_mean @ np.linalg.solve(v_mat, d_mean))
-        nu = y_by_arm["control"].size + y_by_arm["treatment"].size - 2
+        parts = [
+            np.cov(x_by_arm[a], rowvar=False, ddof=1) / y_by_arm[a].size
+            for a in ("control", "treatment")
+        ]
+        spread = 0.0
+        for part, a in zip(parts, ("control", "treatment"), strict=True):
+            m = part @ np.linalg.inv(v_mat)
+            spread += (np.trace(m @ m) + np.trace(m) ** 2) / (y_by_arm[a].size - 1)
+        nu = p * (p + 1) / spread
         bal_p_ref = float(scipy_stats.f.sf(wald_ref * (nu - p + 1) / (nu * p), p, nu - p + 1))
 
         variants = [
@@ -1571,6 +1579,54 @@ class TestBalanceRobustness:
             base["covariate_balance_p_value"], rel=1e-4
         )
 
+    @pytest.mark.parametrize("covariates", [1, 2])
+    @pytest.mark.parametrize(
+        ("offset", "sd", "n"),
+        [
+            (1e7, 1.0, 1000),
+            (1e9, 1.0, 1000),
+            (1e6, 0.01, 1000),
+            (100.0, 1e-6, 1000),
+            (1e5, 1.0, 500_000),
+        ],
+    )
+    def test_large_offset_balanced_covariates_are_not_flagged(
+        self, covariates: int, offset: float, sd: float, n: int
+    ) -> None:
+        rng = np.random.default_rng(11)
+        x = {
+            a: offset + sd * rng.standard_normal((n, covariates)) for a in ("control", "treatment")
+        }
+        if covariates == 1:
+            y = _noise_arms(x)
+            _, diag = compute_cuped_adjustment(
+                [
+                    CupedSums(
+                        a,
+                        a == "control",
+                        n,
+                        float(v.sum()),
+                        float(v @ v),
+                        float(x[a].sum()),
+                        float(x[a][:, 0] @ x[a][:, 0]),
+                        float(x[a][:, 0] @ v),
+                    )
+                    for a, v in y.items()
+                ]
+            )
+        else:
+            diag = self._diag(x, folds=None)
+        assert diag["covariate_balance_p_value"] > 0.001, diag
+
+    def test_joint_balance_is_calibrated_for_small_unequal_arms(self) -> None:
+        rng = np.random.default_rng(2)
+        reps, rejected = 4000, 0
+        for _ in range(reps):
+            x = {a: rng.standard_normal((n, 3)) for a, n in (("control", 10), ("treatment", 30))}
+            rejected += self._diag(x, folds=None)["covariate_balance_p_value"] < 0.05
+        # Nominal 200; the pooled n1 + n2 - 2 degrees of freedom rejected about 330.
+        assert 150 <= rejected <= 260, rejected
+
     def test_f_survival_matches_scipy(self) -> None:
         from ablift.stats import f_survival
 
@@ -1615,6 +1671,8 @@ class TestCommaCovariateHeader:
         res = _run("analyze", str(path))
         assert res.exit_code == 0, res.output
         assert json.loads(res.output)["analysis_settings"]["input_interpretation"]["cuped"]
+        repeated = _run("analyze", str(path), "--covariate-column", "spend, usd")
+        assert repeated.exit_code == 0, repeated.output
 
 
 class TestCupedConfig:

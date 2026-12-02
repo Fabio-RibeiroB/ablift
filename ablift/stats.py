@@ -493,6 +493,19 @@ def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
     return (n1 + n2 + _CONSISTENCY_ULPS) * _EPS * max(abs(mean1), abs(mean2))
 
 
+def _constant_shift_threshold(
+    n1: int, mean1: float, ss_tol1: float, n2: int, mean2: float, ss_tol2: float
+) -> float:
+    """Largest mean difference a covariate that looks constant could show by chance.
+
+    A centred sum of squares at or below its rounding bound ``ss_tol`` may be exactly 0 or any
+    variance up to that bound (a large offset relative to the spread), so a difference only
+    proves imbalance when it exceeds 10 standard errors of that hidden variance.
+    """
+    hidden_se = math.sqrt(ss_tol1 / (n1 * (n1 - 1)) + ss_tol2 / (n2 * (n2 - 1)))
+    return max(_mean_rounding_error(n1, mean1, n2, mean2), 10.0 * hidden_se)
+
+
 def compute_cuped_adjustment(
     variants: list[CupedSums],
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
@@ -579,8 +592,8 @@ def compute_cuped_adjustment(
             diff_x = tx_bar - cx_bar
             is_const = (not x_has_var) or (cx_sxx <= cx_tol and tx_sxx <= tx_tol) or se_x_sq <= 0.0
             if is_const:
-                mean_tol = _mean_rounding_error(cn, cx_bar, tn, tx_bar)
-                raw_p = 1.0 if abs(diff_x) <= mean_tol else 0.0
+                shift = _constant_shift_threshold(cn, cx_bar, cx_tol, tn, tx_bar, tx_tol)
+                raw_p = 1.0 if abs(diff_x) <= shift else 0.0
             else:
                 z = diff_x / math.sqrt(se_x_sq)
                 raw_p = 2.0 * (1.0 - NormalDist().cdf(abs(z)))
@@ -912,6 +925,18 @@ def _solve_scaled_ols(
     return theta, effective_rank
 
 
+def _krishnamoorthy_yu_df(parts: list[tuple[np.ndarray, int]]) -> float:
+    """Degrees of freedom of Hotelling's T^2 with unequal arm covariances.
+
+    ``parts`` holds each arm's covariance of the mean, whitened by their sum, and its size
+    (Krishnamoorthy & Yu, 2004). Equals ``n1 + n2 - 2`` for equal sizes and covariances, and
+    falls towards the smaller arm's ``n - 1`` as that arm dominates the variance.
+    """
+    q = parts[0][0].shape[0]
+    spread = sum((float(np.trace(a @ a)) + float(np.trace(a)) ** 2) / (n - 1) for a, n in parts)
+    return q * (q + 1) / spread
+
+
 def _multivariate_balance_diagnostics(
     control_x: tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray] | None,
     treatment_xs: list[tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray]],
@@ -948,7 +973,9 @@ def _multivariate_balance_diagnostics(
                 or se_sq <= 0.0
             )
             is_const[j] = const_j
-            mean_tol[j] = _mean_rounding_error(cn, float(cx_bar[j]), tn, float(tx_bar[j]))
+            mean_tol[j] = _constant_shift_threshold(
+                cn, float(cx_bar[j]), float(cx_tol[j]), tn, float(tx_bar[j]), float(tx_tol[j])
+            )
 
         # Per-covariate univariate normal z-test (matches single-covariate CUPED identically).
         for j in range(p):
@@ -992,10 +1019,20 @@ def _multivariate_balance_diagnostics(
                         proj = eigvecs[:, keep].T @ d_std
                         wald_stat = float(np.sum((proj * proj) / eigvals[keep]))
                         df_v = int(np.count_nonzero(keep))
-                        nu = cn + tn - 2
+                        if df_v > 1:
+                            white = eigvecs[:, keep] / np.sqrt(eigvals[keep])
+                            nu = _krishnamoorthy_yu_df(
+                                [
+                                    (white.T @ (part * np.outer(inv_sd, inv_sd)) @ white, n)
+                                    for part, n in (
+                                        (c_cov_mean[np.ix_(pos, pos)], cn),
+                                        (tx_sxx[np.ix_(pos, pos)] / (tn * (tn - 1)), tn),
+                                    )
+                                ]
+                            )
                         if df_v == 1:
                             raw_joint = 2.0 * (1.0 - nd.cdf(math.sqrt(max(wald_stat, 0.0))))
-                        elif nu > df_v:
+                        elif nu > df_v - 1:
                             df2 = nu - df_v + 1
                             f_stat = (df2 / (nu * df_v)) * wald_stat
                             raw_joint = f_survival(f_stat, df_v, df2)

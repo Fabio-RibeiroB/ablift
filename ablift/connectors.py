@@ -1517,7 +1517,12 @@ def resolve_column_mapping(
     extra_cov_roles: dict[str, str] = {}
     covariate = defaults.get("covariate_column")
     if covariate is not None:
-        cov_headers = _parse_covariate_spec(covariate)
+        # Repeating the mapped covariate is not a list, even if its header holds a comma.
+        mapped = roles.get("covariate")
+        if mapped is not None and str(covariate).strip() == mapped:
+            cov_headers = [mapped]
+        else:
+            cov_headers = _parse_covariate_spec(covariate)
         seen_cov: set[str] = set()
         for header in cov_headers:
             if header.isdigit():
