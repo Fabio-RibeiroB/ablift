@@ -1627,6 +1627,56 @@ class TestBalanceRobustness:
         # Nominal 200; the pooled n1 + n2 - 2 degrees of freedom rejected about 330.
         assert 150 <= rejected <= 260, rejected
 
+    @pytest.mark.parametrize("covariates", [1, 2])
+    @pytest.mark.parametrize("sizes", [(100, 100_000), (500, 500, 100_000)])
+    def test_a_large_arm_does_not_make_smaller_arms_look_constant(
+        self, covariates: int, sizes: tuple[int, ...]
+    ) -> None:
+        for seed in range(20):
+            rng = np.random.default_rng(seed)
+            x = {
+                ("control" if i == 0 else f"t{i}"): 1e6 + 5.0 * rng.standard_normal((n, covariates))
+                for i, n in enumerate(sizes)
+            }
+            y = _noise_arms(x)
+            if covariates == 1:
+                _, diag = compute_cuped_adjustment(
+                    [
+                        CupedSums(
+                            a,
+                            a == "control",
+                            len(v),
+                            float(v.sum()),
+                            float(v @ v),
+                            float(x[a].sum()),
+                            float(x[a][:, 0] @ x[a][:, 0]),
+                            float(x[a][:, 0] @ v),
+                        )
+                        for a, v in y.items()
+                    ]
+                )
+            else:
+                diag = self._diag(x, folds=None)
+            assert diag["covariate_balance_p_value"] > 0.001, (seed, diag)
+
+    @pytest.mark.parametrize(
+        ("sizes", "p"),
+        [((3, 100), 5), ((100, 4), 5), ((2, 100), 2), ((50, 50, 4), 5), ((100, 3, 3), 6)],
+    )
+    def test_joint_balance_holds_when_an_arm_has_no_more_rows_than_covariates(
+        self, sizes: tuple[int, ...], p: int
+    ) -> None:
+        rng = np.random.default_rng(4)
+        reps, rejected = 1000, 0
+        for _ in range(reps):
+            x = {
+                ("control" if i == 0 else f"t{i}"): rng.standard_normal((n, p))
+                for i, n in enumerate(sizes)
+            }
+            rejected += self._diag(x, folds=None)["covariate_balance_p_value"] < 0.05
+        # Nominal at most 50 (Bonferroni); the unpooled covariance rejected 180 to 800.
+        assert rejected <= 80, rejected
+
     def test_f_survival_matches_scipy(self) -> None:
         from ablift.stats import f_survival
 

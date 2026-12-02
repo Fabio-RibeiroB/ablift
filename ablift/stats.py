@@ -590,7 +590,8 @@ def compute_cuped_adjustment(
         for tx_bar, tx_var, tx_sxx, tx_tol, tn in treatment_xs:
             se_x_sq = (cx_var / cn) + (tx_var / tn)
             diff_x = tx_bar - cx_bar
-            is_const = (not x_has_var) or (cx_sxx <= cx_tol and tx_sxx <= tx_tol) or se_x_sq <= 0.0
+            # Per pair: another, much larger arm must not make these two look constant.
+            is_const = (cx_sxx <= cx_tol and tx_sxx <= tx_tol) or se_x_sq <= 0.0
             if is_const:
                 shift = _constant_shift_threshold(cn, cx_bar, cx_tol, tn, tx_bar, tx_tol)
                 raw_p = 1.0 if abs(diff_x) <= shift else 0.0
@@ -941,7 +942,8 @@ def _multivariate_balance_diagnostics(
     control_x: tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray] | None,
     treatment_xs: list[tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray]],
     p: int,
-    pooled_const_mask: np.ndarray,
+    pooled_s_xx: np.ndarray,
+    pooled_dof: int,
 ) -> tuple[float, list[float]]:
     """Bonferroni-adjusted joint Hotelling T^2 / F balance p-value and per-covariate z-test p-values."""
     min_joint_p = 1.0
@@ -965,13 +967,8 @@ def _multivariate_balance_diagnostics(
         for j in range(p):
             se_sq = float(diag_v[j])
             const_j = (
-                bool(pooled_const_mask[j])
-                or (
-                    float(cx_sxx[j, j]) <= float(cx_tol[j])
-                    and float(tx_sxx[j, j]) <= float(tx_tol[j])
-                )
-                or se_sq <= 0.0
-            )
+                float(cx_sxx[j, j]) <= float(cx_tol[j]) and float(tx_sxx[j, j]) <= float(tx_tol[j])
+            ) or se_sq <= 0.0
             is_const[j] = const_j
             mean_tol[j] = _constant_shift_threshold(
                 cn, float(cx_bar[j]), float(cx_tol[j]), tn, float(tx_bar[j]), float(tx_tol[j])
@@ -996,7 +993,13 @@ def _multivariate_balance_diagnostics(
             if pos.size == 0:
                 raw_joint = 1.0
             else:
-                inv_sd = 1.0 / np.sqrt(diag_v[pos])
+                # An arm with no more rows than covariates has a singular covariance, which
+                # would leave its own variance out of some directions. Pool all arms instead.
+                pooled = pos.size > 1 and min(cn, tn) <= pos.size
+                if pooled:
+                    v_mat = pooled_s_xx / pooled_dof * (1.0 / cn + 1.0 / tn)
+                    v_mat = 0.5 * (v_mat + v_mat.T)
+                inv_sd = 1.0 / np.sqrt(np.diag(v_mat)[pos])
                 d_std = d[pos] * inv_sd
                 corr_v = (v_mat[np.ix_(pos, pos)] * inv_sd[:, None]) * inv_sd[None, :]
                 corr_v = 0.5 * (corr_v + corr_v.T)
@@ -1019,7 +1022,8 @@ def _multivariate_balance_diagnostics(
                         proj = eigvecs[:, keep].T @ d_std
                         wald_stat = float(np.sum((proj * proj) / eigvals[keep]))
                         df_v = int(np.count_nonzero(keep))
-                        if df_v > 1:
+                        nu: float = pooled_dof
+                        if df_v > 1 and not pooled:
                             white = eigvecs[:, keep] / np.sqrt(eigvals[keep])
                             nu = _krishnamoorthy_yu_df(
                                 [
@@ -1032,12 +1036,11 @@ def _multivariate_balance_diagnostics(
                             )
                         if df_v == 1:
                             raw_joint = 2.0 * (1.0 - nd.cdf(math.sqrt(max(wald_stat, 0.0))))
-                        elif nu > df_v - 1:
+                        else:
+                            # nu > df_v - 1 holds for both choices of nu.
                             df2 = nu - df_v + 1
                             f_stat = (df2 / (nu * df_v)) * wald_stat
                             raw_joint = f_survival(f_stat, df_v, df2)
-                        else:
-                            raw_joint = chi2_survival(wald_stat, df_v)
 
         min_joint_p = min(min_joint_p, min(1.0, raw_joint * n_treat))
 
@@ -1205,9 +1208,8 @@ def compute_multivariate_cuped_adjustment(
         adjusted_r_squared = 0.0
         var_red_pct = 0.0
 
-    pooled_const_mask = np.diag(pooled_s_xx) <= x_tol
     min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
-        control_x, treatment_xs, p, pooled_const_mask
+        control_x, treatment_xs, p, pooled_s_xx, total_n - len(centered)
     )
     per_cov_diag = _per_covariate_diagnostics(
         names,
@@ -1432,9 +1434,8 @@ def compute_cross_fitted_cuped(
         r_squared = 0.0
         var_red_pct = 0.0
 
-    pooled_const_mask = np.diag(pooled_s_xx) <= x_tol
     min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
-        control_x, treatment_xs, p, pooled_const_mask
+        control_x, treatment_xs, p, pooled_s_xx, total_n - n_arms
     )
     per_cov_diag = _per_covariate_diagnostics(
         names,
