@@ -2,15 +2,35 @@
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
   "northStar": "A lean, statistically rigorous A/B testing CLI that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-02T09:18:05Z",
-  "headingDeg": 3,
+  "updatedAt": "2026-12-02T20:29:00Z",
+  "headingDeg": 4,
   "wind": "tailwind",
   "plan": {
-    "done": 3,
+    "done": 4,
     "total": 6,
     "driftPrs": 0
   },
   "receipts": [
+    {
+      "number": 128,
+      "title": "feat(cuped): add multivariate CUPED, K-fold cross-fitting, and CUPED planning (#53)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/128",
+      "bucket": "on_plan",
+      "waypoint": "W4",
+      "reason": "W4: multivariate CUPED, cross-fitting and planning",
+      "additions": 3862,
+      "deletions": 191
+    },
+    {
+      "number": 127,
+      "title": "docs: add the voyager north star",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/127",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs: added the North Star",
+      "additions": 25,
+      "deletions": 0
+    },
     {
       "number": 126,
       "title": "feat: stratified analysis and interaction test for subgroups",
@@ -72,16 +92,6 @@
       "deletions": 89
     },
     {
-      "number": 116,
-      "title": "feat(analyze): track sequential looks in a --state file",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/116",
-      "bucket": "on_plan",
-      "waypoint": "W1",
-      "reason": "W1: sequential looks tracked with --state",
-      "additions": 2304,
-      "deletions": 35
-    },
-    {
       "number": 117,
       "title": "feat(engine): let secondary metrics and guardrails set their own sequential_tau",
       "url": "https://github.com/Fabio-RibeiroB/ablift/pull/117",
@@ -100,16 +110,6 @@
       "reason": "Test flake fix",
       "additions": 4,
       "deletions": 2
-    },
-    {
-      "number": 115,
-      "title": "feat(engine): add max_relative_expected_loss for scale-aware bayesian decisions",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/115",
-      "bucket": "on_plan",
-      "waypoint": "W1",
-      "reason": "W1: scale-aware Bayesian decisions",
-      "additions": 940,
-      "deletions": 38
     }
   ]
 }
