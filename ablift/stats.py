@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import sys
+from collections.abc import Sequence
 from statistics import NormalDist
 from typing import Any, Literal, NamedTuple
 
@@ -586,6 +587,716 @@ def compute_cuped_adjustment(
         "pooled_covariate_mean": float(x_pool),
         "covariate_balance_p_value": float(min_balance_p),
         "covariate_imbalanced": bool(min_balance_p < 0.001),
+    }
+    return arm_stats, diagnostics
+
+
+def chi2_survival(x: float, df: int) -> float:
+    """Exact upper-tail probability of a chi-square distribution with integer ``df``."""
+    if x <= 0:
+        return 1.0
+    half = x / 2.0
+    if df % 2 == 0:
+        terms = (i * math.log(half) - math.lgamma(i + 1) for i in range(df // 2))
+        tail = 0.0
+    else:
+        terms = ((i - 0.5) * math.log(half) - math.lgamma(i + 0.5) for i in range(1, (df + 1) // 2))
+        tail = math.erfc(math.sqrt(half))
+    return min(1.0, tail + sum(math.exp(t - half) for t in terms))
+
+
+class MultiCupedSums(NamedTuple):
+    """Per-arm sufficient statistics for multivariate CUPED: outcome Y and covariate vector X."""
+
+    name: str
+    is_control: bool
+    n: int
+    y_sum: float
+    y_sum_sq: float
+    x_sums: Sequence[float]
+    x_gram: Sequence[Sequence[float]]
+    xy_sums: Sequence[float]
+
+
+def validate_covariate_names(
+    covariate_names: Sequence[str] | None,
+    p: int,
+) -> list[str]:
+    """Validate optional ``covariate_names`` of length ``p`` and return normalized names."""
+    if covariate_names is None:
+        return [f"x{j + 1}" for j in range(p)]
+    if isinstance(covariate_names, (str, bytes)) or not isinstance(covariate_names, Sequence):
+        raise ValueError("covariate_names must be a list of non-empty distinct strings.")
+    if len(covariate_names) != p:
+        raise ValueError(
+            f"covariate_names length ({len(covariate_names)}) must match covariate dimension ({p})."
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for idx, raw in enumerate(covariate_names):
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"covariate_names[{idx}] must be a non-empty string.")
+        name = raw.strip()
+        if name in seen:
+            raise ValueError(f"Duplicate name {name!r} in covariate_names.")
+        seen.add(name)
+        cleaned.append(name)
+    return cleaned
+
+
+def _check_finite_scalar(value: Any, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{what} must be a finite number.")
+    check_aggregate_magnitude(value, what)
+    return float(value)
+
+
+def validate_multivariate_cuped_aggregates(
+    n: int,
+    y_sum: float,
+    y_sum_sq: float,
+    x_sums: Sequence[float],
+    x_gram: Sequence[Sequence[float]],
+    xy_sums: Sequence[float],
+    *,
+    label: str = "variant",
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Validate multivariate CUPED sufficient statistics and return centered ``(s_yy, s_xx, s_xy)``.
+
+    Enforces ``n >= 2``, finite numeric inputs within magnitude bounds, exact shapes
+    ``(p,)``, ``(p, p)``, ``(p,)``, symmetry of ``covariate_gram``, non-negative centered
+    sums of squares, pairwise Cauchy-Schwarz bounds, and positive semi-definiteness of the
+    ``(p + 1) x (p + 1)`` centered augmented Gram matrix (up to scale-invariant rounding tolerance).
+    """
+    if isinstance(n, bool) or not isinstance(n, int) or n < 2:
+        raise ValueError(f"{label}: CUPED requires at least 2 visitors, got {n!r}.")
+
+    y_s = _check_finite_scalar(y_sum, f"{label}: outcome_sum")
+    y_sq = _check_finite_scalar(y_sum_sq, f"{label}: outcome_sum_squares")
+
+    if isinstance(x_sums, (str, bytes)) or not isinstance(x_sums, Sequence) or len(x_sums) == 0:
+        raise ValueError(f"{label}: covariate_sums must be a non-empty list of finite numbers.")
+    p = len(x_sums)
+    if isinstance(xy_sums, (str, bytes)) or not isinstance(xy_sums, Sequence) or len(xy_sums) != p:
+        raise ValueError(
+            f"{label}: outcome_covariate_sums must be a list of length {p} matching covariate_sums."
+        )
+    if isinstance(x_gram, (str, bytes)) or not isinstance(x_gram, Sequence) or len(x_gram) != p:
+        raise ValueError(
+            f"{label}: covariate_gram must be a {p}x{p} symmetric matrix matching covariate_sums."
+        )
+
+    x_arr = np.empty(p, dtype=float)
+    xy_arr = np.empty(p, dtype=float)
+    gram = np.empty((p, p), dtype=float)
+    for j in range(p):
+        x_arr[j] = _check_finite_scalar(x_sums[j], f"{label}: covariate_sums[{j}]")
+        xy_arr[j] = _check_finite_scalar(xy_sums[j], f"{label}: outcome_covariate_sums[{j}]")
+        row = x_gram[j]
+        if isinstance(row, (str, bytes)) or not isinstance(row, Sequence) or len(row) != p:
+            raise ValueError(f"{label}: covariate_gram row {j} must be a list of length {p}.")
+        for k in range(p):
+            gram[j, k] = _check_finite_scalar(row[k], f"{label}: covariate_gram[{j}][{k}]")
+
+    for j in range(p):
+        for k in range(j + 1, p):
+            g_jk = float(gram[j, k])
+            g_kj = float(gram[k, j])
+            sym_tol = 1e-9 * max(abs(g_jk), abs(g_kj), 1.0)
+            if abs(g_jk - g_kj) > sym_tol:
+                raise ValueError(
+                    f"{label}: covariate_gram must be symmetric "
+                    f"(entry [{j}][{k}]={g_jk} differs from [{k}][{j}]={g_kj})."
+                )
+    gram = 0.5 * (gram + gram.T)
+
+    ulps = max(_rounding_ss_tolerance(n), _CONSISTENCY_FLOOR)
+    y_mean = y_s / n
+    y_scale = max(abs(y_sq), abs(y_mean * y_s))
+    tol_y = ulps * y_scale
+    s_yy_raw = y_sq - y_mean * y_s
+    if y_sq < 0.0 or s_yy_raw < -tol_y:
+        raise ValueError(
+            f"{label}: outcome sum of squares ({y_sum_sq}) is inconsistent with "
+            f"outcome sum ({y_sum}) and visitors ({n})."
+        )
+    s_yy = max(s_yy_raw, 0.0)
+
+    x_means = x_arr / n
+    x_scales = np.empty(p, dtype=float)
+    tol_x = np.empty(p, dtype=float)
+    for j in range(p):
+        g_jj = float(gram[j, j])
+        x_scale_j = max(abs(g_jj), abs(float(x_means[j]) * float(x_arr[j])))
+        x_scales[j] = x_scale_j
+        tol_x_j = ulps * x_scale_j
+        tol_x[j] = tol_x_j
+        s_xx_jj_raw = g_jj - float(x_means[j]) * float(x_arr[j])
+        if g_jj < 0.0 or s_xx_jj_raw < -tol_x_j:
+            raise ValueError(
+                f"{label}: covariate_gram[{j}][{j}] ({g_jj}) is inconsistent with "
+                f"covariate_sums[{j}] ({float(x_arr[j])}) and visitors ({n})."
+            )
+
+    s_xx = gram - np.outer(x_means, x_arr)
+    s_xx = 0.5 * (s_xx + s_xx.T)
+    for j in range(p):
+        if s_xx[j, j] < 0.0:
+            s_xx[j, j] = 0.0
+    s_xy = xy_arr - y_mean * x_arr
+
+    # Pairwise Cauchy-Schwarz checks (identical to single-covariate CUPED when p == 1).
+    sqrt_y = math.sqrt(s_yy + tol_y)
+    sqrt_y_scale = math.sqrt(y_scale)
+    for j in range(p):
+        sqrt_xj = math.sqrt(float(s_xx[j, j]) + float(tol_x[j]))
+        sqrt_xj_scale = math.sqrt(float(x_scales[j]))
+        if abs(float(s_xy[j])) > sqrt_y * sqrt_xj + ulps * sqrt_y_scale * sqrt_xj_scale:
+            raise ValueError(
+                f"{label}: outcome_covariate_sums[{j}] ({float(xy_arr[j])}) violates "
+                "Cauchy-Schwarz bounds for the given outcome and covariate sums."
+            )
+        for k in range(j + 1, p):
+            sqrt_xk = math.sqrt(float(s_xx[k, k]) + float(tol_x[k]))
+            sqrt_xk_scale = math.sqrt(float(x_scales[k]))
+            if abs(float(s_xx[j, k])) > sqrt_xj * sqrt_xk + ulps * sqrt_xj_scale * sqrt_xk_scale:
+                raise ValueError(
+                    f"{label}: covariate_gram[{j}][{k}] ({float(gram[j, k])}) violates "
+                    "Cauchy-Schwarz bounds for the given covariate sums."
+                )
+
+    # Scale-invariant PSD check on the (p + 1) x (p + 1) centered augmented Gram matrix.
+    if p >= 2:
+        aug = np.empty((p + 1, p + 1), dtype=float)
+        aug[0, 0] = s_yy
+        aug[0, 1:] = s_xy
+        aug[1:, 0] = s_xy
+        aug[1:, 1:] = s_xx
+        tols = np.empty(p + 1, dtype=float)
+        tols[0] = tol_y
+        tols[1:] = tol_x
+        diag_reg = np.diag(aug) + (p + 1) * tols
+        for a in range(p + 1):
+            if diag_reg[a] == 0.0 and bool(np.any(aug[a, :] != 0.0)):
+                raise ValueError(
+                    f"{label}: covariate/outcome centered Gram matrix is not positive semi-definite."
+                )
+        pos = np.flatnonzero(diag_reg > 0.0)
+        if pos.size >= 2:
+            inv_d = 1.0 / np.sqrt(diag_reg[pos])
+            aug_reg = aug[np.ix_(pos, pos)].copy()
+            aug_reg[np.arange(pos.size), np.arange(pos.size)] = diag_reg[pos]
+            norm_mat = (aug_reg * inv_d[:, None]) * inv_d[None, :]
+            norm_mat = 0.5 * (norm_mat + norm_mat.T)
+            min_eig = float(np.linalg.eigvalsh(norm_mat)[0])
+            if min_eig < -1e-7:
+                raise ValueError(
+                    f"{label}: covariate/outcome centered Gram matrix is not positive "
+                    f"semi-definite (normalized minimum eigenvalue {min_eig:.3e})."
+                )
+
+    return float(s_yy), s_xx, s_xy
+
+
+def _solve_scaled_ols(
+    pooled_s_xx: np.ndarray,
+    pooled_s_xy: np.ndarray,
+    pooled_s_yy: float,
+    y_tol: float,
+    x_tol: np.ndarray,
+) -> tuple[np.ndarray, int]:
+    """Scale-invariant pseudoinverse OLS solve ``S_XX theta = S_XY`` via standardized eigendecomposition."""
+    p = pooled_s_xy.size
+    theta = np.zeros(p, dtype=float)
+    y_has_var = pooled_s_yy > y_tol
+    active = np.flatnonzero(np.diag(pooled_s_xx) > x_tol)
+    if not y_has_var or active.size == 0:
+        return theta, 0
+
+    s_xx_act = pooled_s_xx[np.ix_(active, active)]
+    s_xy_act = pooled_s_xy[active]
+    d = np.sqrt(np.diag(s_xx_act))
+    inv_d = 1.0 / d
+    r_xx = (s_xx_act * inv_d[:, None]) * inv_d[None, :]
+    r_xx = 0.5 * (r_xx + r_xx.T)
+    r_xy = s_xy_act * inv_d
+
+    eigvals, eigvecs = np.linalg.eigh(r_xx)
+    max_eig = float(eigvals[-1])
+    if max_eig <= 0.0:
+        return theta, 0
+    keep = eigvals > 1e-10 * max_eig
+    effective_rank = int(np.count_nonzero(keep))
+    if effective_rank == 0:
+        return theta, 0
+
+    v_k = eigvecs[:, keep]
+    theta_scaled = v_k @ ((v_k.T @ r_xy) / eigvals[keep])
+    theta[active] = theta_scaled * inv_d
+    return theta, effective_rank
+
+
+def _multivariate_balance_diagnostics(
+    control_x: tuple[np.ndarray, np.ndarray, int] | None,
+    treatment_xs: list[tuple[np.ndarray, np.ndarray, int]],
+    p: int,
+) -> tuple[float, list[float]]:
+    """Bonferroni-adjusted joint Wald chi-square balance p-value and per-covariate p-values."""
+    min_joint_p = 1.0
+    per_cov_p = [1.0] * p
+    if control_x is None or not treatment_xs:
+        return min_joint_p, per_cov_p
+
+    cx_bar, cx_sxx, cn = control_x
+    c_cov_mean = cx_sxx / (cn * (cn - 1))
+    n_treat = len(treatment_xs)
+    nd = NormalDist()
+
+    for tx_bar, tx_sxx, tn in treatment_xs:
+        d = tx_bar - cx_bar
+        v_mat = c_cov_mean + tx_sxx / (tn * (tn - 1))
+        v_mat = 0.5 * (v_mat + v_mat.T)
+        diag_v = np.diag(v_mat)
+
+        # Per-covariate univariate z-test (matches single-covariate CUPED identically).
+        for j in range(p):
+            se_sq = float(diag_v[j])
+            diff_j = float(d[j])
+            if se_sq <= 0.0:
+                raw_pj = 1.0 if diff_j == 0.0 else 0.0
+            else:
+                z = diff_j / math.sqrt(se_sq)
+                raw_pj = 2.0 * (1.0 - nd.cdf(abs(z)))
+            per_cov_p[j] = min(per_cov_p[j], min(1.0, raw_pj * n_treat))
+
+        # Joint Wald test W = d^T V^+ d ~ chi2(rank(V)).
+        zero_var = diag_v <= 0.0
+        if bool(np.any(zero_var & (d != 0.0))):
+            raw_joint = 0.0
+        else:
+            pos = np.flatnonzero(~zero_var)
+            if pos.size == 0:
+                raw_joint = 1.0
+            else:
+                inv_sd = 1.0 / np.sqrt(diag_v[pos])
+                d_std = d[pos] * inv_sd
+                corr_v = (v_mat[np.ix_(pos, pos)] * inv_sd[:, None]) * inv_sd[None, :]
+                corr_v = 0.5 * (corr_v + corr_v.T)
+                eigvals, eigvecs = np.linalg.eigh(corr_v)
+                max_eig = float(eigvals[-1])
+                if max_eig <= 0.0:
+                    raw_joint = 1.0 if float(np.linalg.norm(d_std)) == 0.0 else 0.0
+                else:
+                    keep = eigvals > 1e-10 * max_eig
+                    null_vecs = eigvecs[:, ~keep]
+                    null_norm = (
+                        float(np.linalg.norm(null_vecs.T @ d_std)) if null_vecs.size > 0 else 0.0
+                    )
+                    if null_norm > 1e-8 * max(1.0, float(np.linalg.norm(d_std))):
+                        raw_joint = 0.0
+                    else:
+                        proj = eigvecs[:, keep].T @ d_std
+                        wald_stat = float(np.sum((proj * proj) / eigvals[keep]))
+                        df_v = int(np.count_nonzero(keep))
+                        raw_joint = chi2_survival(wald_stat, df_v)
+
+        min_joint_p = min(min_joint_p, min(1.0, raw_joint * n_treat))
+
+    return float(min_joint_p), [float(pv) for pv in per_cov_p]
+
+
+def _per_covariate_diagnostics(
+    names: list[str],
+    theta: np.ndarray,
+    x_pool: np.ndarray,
+    pooled_s_yy: float,
+    pooled_s_xx: np.ndarray,
+    pooled_s_xy: np.ndarray,
+    y_tol: float,
+    x_tol: np.ndarray,
+    per_cov_balance_p: list[float],
+) -> list[dict[str, Any]]:
+    y_has_var = pooled_s_yy > y_tol
+    out: list[dict[str, Any]] = []
+    for j, cov_name in enumerate(names):
+        s_xx_jj = float(pooled_s_xx[j, j])
+        if y_has_var and s_xx_jj > float(x_tol[j]):
+            r_j = float(pooled_s_xy[j]) / math.sqrt(s_xx_jj) / math.sqrt(pooled_s_yy)
+            marg_r2 = min(r_j * r_j, 1.0)
+        else:
+            marg_r2 = 0.0
+        out.append(
+            {
+                "name": cov_name,
+                "theta": float(theta[j]),
+                "pooled_mean": float(x_pool[j]),
+                "marginal_r_squared": float(marg_r2),
+                "balance_p_value": float(per_cov_balance_p[j]),
+            }
+        )
+    return out
+
+
+def compute_multivariate_cuped_adjustment(
+    variants: list[MultiCupedSums],
+    *,
+    covariate_names: Sequence[str] | None = None,
+) -> tuple[dict[str, CupedArm], dict[str, Any]]:
+    """Compute within-arm pooled multivariate CUPED-adjusted arm moments and diagnostics.
+
+    Solves the pooled within-arm OLS problem ``S_XX theta = S_XY`` in standardized coordinates
+    via eigendecomposition/SVD pseudoinverse so collinear or differently scaled covariates
+    are handled cleanly. For ``p == 1`` this reproduces :func:`compute_cuped_adjustment` to
+    machine precision; for ``p >= 2`` it applies the exact finite-sample ANCOVA residual
+    degrees-of-freedom factor ``(N - K) / (N - K - r)`` so adjusted variances remain unbiased.
+    """
+    if not variants:
+        raise ValueError("Multivariate CUPED requires at least 2 variants.")
+
+    first_sums = variants[0].x_sums
+    if (
+        isinstance(first_sums, (str, bytes))
+        or not isinstance(first_sums, Sequence)
+        or not first_sums
+    ):
+        raise ValueError(
+            f"Variant {variants[0].name!r}: covariate_sums must be a non-empty list of finite numbers."
+        )
+    p = len(first_sums)
+    names = validate_covariate_names(covariate_names, p)
+
+    centered: list[tuple[str, bool, int, float, np.ndarray, float, np.ndarray, np.ndarray]] = []
+    total_n = 0
+    total_x = np.zeros(p, dtype=float)
+    pooled_s_yy = 0.0
+    pooled_s_xx = np.zeros((p, p), dtype=float)
+    pooled_s_xy = np.zeros(p, dtype=float)
+    y_tol = 0.0
+    x_tol = np.zeros(p, dtype=float)
+
+    for entry in variants:
+        if (
+            isinstance(entry.x_sums, (str, bytes))
+            or not isinstance(entry.x_sums, Sequence)
+            or len(entry.x_sums) != p
+        ):
+            raise ValueError(
+                f"Variant {entry.name!r}: covariate_sums length must match other variants ({p})."
+            )
+        s_yy, s_xx, s_xy = validate_multivariate_cuped_aggregates(
+            entry.n,
+            entry.y_sum,
+            entry.y_sum_sq,
+            entry.x_sums,
+            entry.x_gram,
+            entry.xy_sums,
+            label=f"Variant {entry.name!r}",
+        )
+        x_sums_arr = np.asarray(entry.x_sums, dtype=float)
+        y_bar = entry.y_sum / entry.n
+        x_bar = x_sums_arr / entry.n
+        centered.append((entry.name, entry.is_control, entry.n, y_bar, x_bar, s_yy, s_xx, s_xy))
+        total_n += entry.n
+        total_x += x_sums_arr
+        pooled_s_yy += s_yy
+        pooled_s_xx += s_xx
+        pooled_s_xy += s_xy
+        tol = _rounding_ss_tolerance(entry.n)
+        y_tol += tol * abs(entry.y_sum_sq)
+        gram_diag = np.array([abs(float(entry.x_gram[j][j])) for j in range(p)], dtype=float)
+        x_tol += tol * gram_diag
+
+    n_arms = len(variants)
+    pooled_dof = total_n - n_arms
+    x_pool = total_x / max(total_n, 1)
+    y_has_var = pooled_s_yy > y_tol
+
+    theta, effective_rank = _solve_scaled_ols(pooled_s_xx, pooled_s_xy, pooled_s_yy, y_tol, x_tol)
+    if effective_rank > 0 and pooled_dof <= effective_rank:
+        raise ValueError(
+            f"CUPED with {p} covariates (effective rank {effective_rank}) has too many covariates "
+            f"for the sample size (pooled within-arm degrees of freedom N - K = {pooled_dof} must "
+            f"exceed {effective_rank})."
+        )
+
+    df_scale = (
+        float(pooled_dof) / float(pooled_dof - effective_rank)
+        if (p >= 2 and effective_rank > 0)
+        else 1.0
+    )
+
+    arm_stats: dict[str, CupedArm] = {}
+    total_adj_ss_raw = 0.0
+    total_adj_ss = 0.0
+    control_x: tuple[np.ndarray, np.ndarray, int] | None = None
+    treatment_xs: list[tuple[np.ndarray, np.ndarray, int]] = []
+
+    for name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy in centered:
+        adj_mean = y_bar - float(theta @ (x_bar - x_pool))
+        adj_ss_raw = max(
+            s_yy - 2.0 * float(theta @ s_xy) + float(theta @ (s_xx @ theta)),
+            0.0,
+        )
+        adj_ss = adj_ss_raw * df_scale
+        adj_var = adj_ss / (n - 1)
+        var_theta_x = max(float(theta @ (s_xx @ theta)), 0.0) / (n * (n - 1))
+        theta_x_se = math.sqrt(var_theta_x) if var_theta_x > 0.0 else 0.0
+        arm_stats[name] = CupedArm(
+            float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
+        )
+        total_adj_ss_raw += adj_ss_raw
+        total_adj_ss += adj_ss
+
+        if is_ctrl:
+            control_x = (x_bar, s_xx, n)
+        else:
+            treatment_xs.append((x_bar, s_xx, n))
+
+    if y_has_var:
+        r_squared = min(max(1.0 - total_adj_ss_raw / pooled_s_yy, 0.0), 1.0)
+        adjusted_r_squared = 1.0 - total_adj_ss / pooled_s_yy
+        var_red_pct = min(max(adjusted_r_squared * 100.0, 0.0), 100.0)
+    else:
+        r_squared = 0.0
+        adjusted_r_squared = 0.0
+        var_red_pct = 0.0
+
+    min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(control_x, treatment_xs, p)
+    per_cov_diag = _per_covariate_diagnostics(
+        names,
+        theta,
+        x_pool,
+        pooled_s_yy,
+        pooled_s_xx,
+        pooled_s_xy,
+        y_tol,
+        x_tol,
+        per_cov_balance_p,
+    )
+
+    diagnostics: dict[str, Any] = {
+        "enabled": True,
+        "n_covariates": p,
+        "effective_rank": effective_rank,
+        "cross_fitted": False,
+        "folds": None,
+        "theta": [float(t) for t in theta],
+        "r_squared": float(r_squared),
+        "adjusted_r_squared": float(adjusted_r_squared),
+        "variance_reduction_pct": float(var_red_pct),
+        "pooled_covariate_mean": [float(m) for m in x_pool],
+        "covariate_balance_p_value": float(min_balance_p),
+        "covariate_imbalanced": bool(min_balance_p < 0.001),
+        "covariates": per_cov_diag,
+    }
+    return arm_stats, diagnostics
+
+
+def compute_cross_fitted_cuped(
+    arms_data: Sequence[tuple[str, bool, np.ndarray, np.ndarray]],
+    *,
+    n_folds: int,
+    seed: int = 7,
+    covariate_names: Sequence[str] | None = None,
+) -> tuple[dict[str, CupedArm], dict[str, Any]]:
+    """Compute K-fold cross-fitted CUPED-adjusted arm moments and diagnostics on row-level data.
+
+    Stratifies fold assignment by arm using ``np.random.default_rng(seed)``, fits pooled
+    within-arm OLS ``theta^{(-f)}`` and pooled mean ``x_pool^{(-f)}`` strictly on the
+    ``K - 1`` training folds, and evaluates adjusted outcomes out-of-fold. Prevents
+    in-sample variance-reduction optimism and preserves Type I error even with many noisy
+    covariates.
+    """
+    if isinstance(n_folds, bool) or not isinstance(n_folds, int) or n_folds < 2:
+        raise ValueError(f"cuped_folds must be an integer >= 2, got {n_folds!r}.")
+    if len(arms_data) < 2:
+        raise ValueError("Cross-fitted CUPED requires at least 2 variants.")
+
+    parsed_arms: list[tuple[str, bool, np.ndarray, np.ndarray]] = []
+    seen_names: set[str] = set()
+    p: int | None = None
+    for name, is_ctrl, raw_y, raw_x in arms_data:
+        if name in seen_names:
+            raise ValueError(f"Duplicate variant name {name!r} in cross-fitted CUPED.")
+        seen_names.add(name)
+        y_arr = np.asarray(raw_y, dtype=float)
+        x_arr = np.asarray(raw_x, dtype=float)
+        if y_arr.ndim != 1:
+            raise ValueError(f"Variant {name!r}: outcome array must be 1D.")
+        if x_arr.ndim == 1:
+            x_arr = x_arr[:, None]
+        if x_arr.ndim != 2 or x_arr.shape[0] != y_arr.size or x_arr.shape[1] < 1:
+            raise ValueError(
+                f"Variant {name!r}: covariate array shape {x_arr.shape} does not match outcomes ({y_arr.size},)."
+            )
+        if p is None:
+            p = int(x_arr.shape[1])
+        elif int(x_arr.shape[1]) != p:
+            raise ValueError(
+                f"Variant {name!r}: covariate dimension ({x_arr.shape[1]}) differs from {p}."
+            )
+        if not np.isfinite(y_arr).all() or not np.isfinite(x_arr).all():
+            raise ValueError(f"Variant {name!r}: cross-fitted CUPED requires finite values.")
+        if y_arr.size < max(2, n_folds):
+            raise ValueError(
+                f"Variant {name!r} has {y_arr.size} observations, fewer than --cuped-folds={n_folds}."
+            )
+        parsed_arms.append((name, is_ctrl, y_arr, x_arr))
+
+    assert p is not None
+    names = validate_covariate_names(covariate_names, p)
+    n_arms = len(parsed_arms)
+
+    rng = np.random.default_rng(seed)
+    fold_ids: dict[str, np.ndarray] = {}
+    for name, _, y_arr, _ in parsed_arms:
+        n_k = y_arr.size
+        perm = rng.permutation(n_k)
+        fids = np.empty(n_k, dtype=np.intp)
+        fids[perm] = np.arange(n_k) % n_folds
+        fold_ids[name] = fids
+
+    y_adj_by_arm: dict[str, np.ndarray] = {
+        name: np.empty(y_arr.size, dtype=float) for name, _, y_arr, _ in parsed_arms
+    }
+    g_hat_by_arm: dict[str, np.ndarray] = {
+        name: np.empty(y_arr.size, dtype=float) for name, _, y_arr, _ in parsed_arms
+    }
+
+    fold_thetas: list[np.ndarray] = []
+    fold_ranks: list[int] = []
+
+    for f in range(n_folds):
+        tr_total_n = 0
+        tr_total_x = np.zeros(p, dtype=float)
+        tr_s_yy = 0.0
+        tr_s_xx = np.zeros((p, p), dtype=float)
+        tr_s_xy = np.zeros(p, dtype=float)
+        tr_y_tol = 0.0
+        tr_x_tol = np.zeros(p, dtype=float)
+
+        for name, _, y_arr, x_arr in parsed_arms:
+            tr_mask = fold_ids[name] != f
+            y_tr = y_arr[tr_mask]
+            x_tr = x_arr[tr_mask]
+            n_tr = int(y_tr.size)
+            yc = y_tr - float(np.mean(y_tr))
+            xc = x_tr - np.mean(x_tr, axis=0)
+            tr_total_n += n_tr
+            tr_total_x += np.sum(x_tr, axis=0)
+            tr_s_yy += float(yc @ yc)
+            tr_s_xx += xc.T @ xc
+            tr_s_xy += xc.T @ yc
+            tol = _rounding_ss_tolerance(n_tr)
+            tr_y_tol += tol * float(np.sum(y_tr * y_tr))
+            tr_x_tol += tol * np.sum(x_tr * x_tr, axis=0)
+
+        tr_s_xx = 0.5 * (tr_s_xx + tr_s_xx.T)
+        tr_dof = tr_total_n - n_arms
+        theta_f, rank_f = _solve_scaled_ols(tr_s_xx, tr_s_xy, tr_s_yy, tr_y_tol, tr_x_tol)
+        if rank_f > 0 and tr_dof <= rank_f:
+            raise ValueError(
+                f"Cross-fitted CUPED with {p} covariates (rank {rank_f}) and {n_folds} folds "
+                f"has too many covariates for the training-fold sample size "
+                f"(pooled training degrees of freedom {tr_dof} must exceed {rank_f})."
+            )
+        x_pool_f = tr_total_x / max(tr_total_n, 1)
+        fold_thetas.append(theta_f)
+        fold_ranks.append(rank_f)
+
+        for name, _, y_arr, x_arr in parsed_arms:
+            val_mask = fold_ids[name] == f
+            g_val = (x_arr[val_mask] - x_pool_f) @ theta_f
+            g_hat_by_arm[name][val_mask] = g_val
+            y_adj_by_arm[name][val_mask] = y_arr[val_mask] - g_val
+
+    # Full-sample moments for diagnostics and balance test, plus out-of-fold CupedArm summaries.
+    arm_stats: dict[str, CupedArm] = {}
+    total_n = 0
+    total_x = np.zeros(p, dtype=float)
+    pooled_s_yy = 0.0
+    pooled_s_xx = np.zeros((p, p), dtype=float)
+    pooled_s_xy = np.zeros(p, dtype=float)
+    y_tol = 0.0
+    x_tol = np.zeros(p, dtype=float)
+    total_adj_ss = 0.0
+    control_x: tuple[np.ndarray, np.ndarray, int] | None = None
+    treatment_xs: list[tuple[np.ndarray, np.ndarray, int]] = []
+
+    for name, is_ctrl, y_arr, x_arr in parsed_arms:
+        n_k = int(y_arr.size)
+        yc = y_arr - float(np.mean(y_arr))
+        x_bar = np.mean(x_arr, axis=0)
+        xc = x_arr - x_bar
+        s_yy_k = float(yc @ yc)
+        s_xx_k = 0.5 * (xc.T @ xc + (xc.T @ xc).T)
+        s_xy_k = xc.T @ yc
+        total_n += n_k
+        total_x += np.sum(x_arr, axis=0)
+        pooled_s_yy += s_yy_k
+        pooled_s_xx += s_xx_k
+        pooled_s_xy += s_xy_k
+        tol = _rounding_ss_tolerance(n_k)
+        y_tol += tol * float(np.sum(y_arr * y_arr))
+        x_tol += tol * np.sum(x_arr * x_arr, axis=0)
+
+        y_adj = y_adj_by_arm[name]
+        g_hat = g_hat_by_arm[name]
+        adj_mean = float(np.mean(y_adj))
+        adj_c = y_adj - adj_mean
+        adj_ss = float(adj_c @ adj_c)
+        adj_var = adj_ss / (n_k - 1)
+        g_c = g_hat - float(np.mean(g_hat))
+        var_g = float(g_c @ g_c) / (n_k * (n_k - 1))
+        theta_x_se = math.sqrt(var_g) if var_g > 0.0 else 0.0
+        arm_stats[name] = CupedArm(adj_mean, adj_var, adj_ss, n_k, theta_x_se)
+        total_adj_ss += adj_ss
+
+        if is_ctrl:
+            control_x = (x_bar, s_xx_k, n_k)
+        else:
+            treatment_xs.append((x_bar, s_xx_k, n_k))
+
+    x_pool = total_x / max(total_n, 1)
+    theta_avg = np.mean(fold_thetas, axis=0)
+    effective_rank = int(round(float(np.mean(fold_ranks))))
+    y_has_var = pooled_s_yy > y_tol
+    if y_has_var:
+        oof_r2 = 1.0 - total_adj_ss / pooled_s_yy
+        r_squared = min(max(oof_r2, 0.0), 1.0)
+        var_red_pct = min(max(oof_r2 * 100.0, 0.0), 100.0)
+    else:
+        oof_r2 = 0.0
+        r_squared = 0.0
+        var_red_pct = 0.0
+
+    min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(control_x, treatment_xs, p)
+    per_cov_diag = _per_covariate_diagnostics(
+        names,
+        theta_avg,
+        x_pool,
+        pooled_s_yy,
+        pooled_s_xx,
+        pooled_s_xy,
+        y_tol,
+        x_tol,
+        per_cov_balance_p,
+    )
+
+    diagnostics: dict[str, Any] = {
+        "enabled": True,
+        "n_covariates": p,
+        "effective_rank": effective_rank,
+        "cross_fitted": True,
+        "folds": int(n_folds),
+        "theta": float(theta_avg[0]) if p == 1 else [float(t) for t in theta_avg],
+        "r_squared": float(r_squared),
+        "adjusted_r_squared": float(oof_r2),
+        "variance_reduction_pct": float(var_red_pct),
+        "pooled_covariate_mean": float(x_pool[0]) if p == 1 else [float(m) for m in x_pool],
+        "covariate_balance_p_value": float(min_balance_p),
+        "covariate_imbalanced": bool(min_balance_p < 0.001),
+        "covariates": per_cov_diag,
     }
     return arm_stats, diagnostics
 

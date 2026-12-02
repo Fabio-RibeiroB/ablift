@@ -57,7 +57,7 @@ class SectionedHelpTests(unittest.TestCase):
             sections["Bayesian"],
             ["--samples", "--random-seed", "--prior-beta", "--prior-nig", "--rope"],
         )
-        self.assertEqual(sections["Variance reduction"], ["--covariate-column"])
+        self.assertEqual(sections["Variance reduction"], ["--covariate-column", "--cuped-folds"])
         self.assertEqual(sections["Robustness"], ["--winsorize", "--bootstrap-samples"])
         self.assertEqual(
             sections["Recommendations"],
@@ -85,6 +85,7 @@ class SectionedHelpTests(unittest.TestCase):
             ],
         )
         self.assertEqual(sections["Method"], ["--metric", "--method"])
+        self.assertIn("--cuped-r-squared", sections["Planning assumptions"])
         self.assertEqual(sections["Fixed and sequential"], ["--alpha", "--power"])
         self.assertIn("--assurance-target", sections["Bayesian"])
 

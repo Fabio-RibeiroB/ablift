@@ -45,11 +45,14 @@ from .stats import (
     CORRECTIONS,
     CupedArm,
     CupedSums,
+    MultiCupedSums,
     adjust_p_values,
     aggregated_arpu_tail_diagnostics,
     check_aggregate_magnitude,
     check_count_magnitude,
+    chi2_survival,
     compute_cuped_adjustment,
+    compute_multivariate_cuped_adjustment,
     default_guardrail_sequential_tau,
     default_sequential_tau,
     default_sequential_tau_is_degenerate,
@@ -57,6 +60,7 @@ from .stats import (
     e_bh_adjusted_p_values,
     e_value_threshold,
     ratio_mean_and_var,
+    validate_covariate_names,
     validate_ratio_aggregates,
 )
 
@@ -134,13 +138,64 @@ def _split_arms(variants: list[VariantInput]) -> tuple[VariantInput, list[Varian
     return next(v for v in variants if v.is_control), [v for v in variants if not v.is_control]
 
 
-def _has_cuped(variants: list[VariantInput]) -> bool:
+def _has_single_cuped(variants: list[VariantInput]) -> bool:
     return any(
         v.covariate_sum is not None
         or v.covariate_sum_squares is not None
         or v.outcome_covariate_sum is not None
         for v in variants
     )
+
+
+def _has_multi_cuped(variants: list[VariantInput]) -> bool:
+    return any(
+        v.covariate_sums is not None
+        or v.covariate_gram is not None
+        or v.outcome_covariate_sums is not None
+        for v in variants
+    )
+
+
+def _has_cuped(variants: list[VariantInput]) -> bool:
+    return _has_single_cuped(variants) or _has_multi_cuped(variants)
+
+
+def _load_cross_fit_cuped(
+    inp: AnalysisInput,
+) -> tuple[dict[str, CupedArm], dict[str, Any]] | None:
+    raw = inp.input_interpretation.get("_cuped_cross_fit")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid cross-fitted CUPED payload.")
+    raw_arms = raw.get("arms")
+    raw_diag = raw.get("diagnostics")
+    if not isinstance(raw_arms, dict) or not isinstance(raw_diag, dict):
+        raise ValueError("Invalid cross-fitted CUPED payload.")
+    arms: dict[str, CupedArm] = {}
+    for variant in inp.variants:
+        entry = raw_arms.get(variant.name)
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"Cross-fitted CUPED is missing precomputed moments for variant {variant.name!r}."
+            )
+        mean = _require_finite_float(entry.get("mean"), f"cuped[{variant.name}].mean")
+        var = _require_finite_float(entry.get("var"), f"cuped[{variant.name}].var")
+        ss = _require_finite_float(entry.get("ss"), f"cuped[{variant.name}].ss")
+        theta_x_se = _require_finite_float(
+            entry.get("theta_x_se", 0.0), f"cuped[{variant.name}].theta_x_se"
+        )
+        n_val = entry.get("n")
+        if isinstance(n_val, bool) or not isinstance(n_val, int) or n_val != variant.visitors:
+            raise ValueError(
+                f"Cross-fitted CUPED count for variant {variant.name!r} does not match visitors."
+            )
+        if var < 0.0 or ss < 0.0 or theta_x_se < 0.0:
+            raise ValueError(
+                f"Cross-fitted CUPED variance/SS must be non-negative for variant {variant.name!r}."
+            )
+        arms[variant.name] = CupedArm(mean, var, ss, n_val, theta_x_se)
+    return arms, dict(raw_diag)
 
 
 def _compute_cuped_for_input(
@@ -154,6 +209,59 @@ def _compute_cuped_for_input(
     names = [v.name for v in inp.variants]
     if len(set(names)) != len(names):
         raise ValueError("CUPED requires unique variant names.")
+
+    has_single = _has_single_cuped(inp.variants)
+    has_multi = _has_multi_cuped(inp.variants)
+    if has_single and has_multi:
+        raise ValueError(
+            "Cannot mix single-covariate CUPED fields (covariate_sum, covariate_sum_squares, "
+            "outcome_covariate_sum) with multi-covariate CUPED fields (covariate_sums, "
+            "covariate_gram, outcome_covariate_sums)."
+        )
+
+    if has_multi:
+        multi_entries: list[MultiCupedSums] = []
+        for variant in inp.variants:
+            if (
+                variant.covariate_sums is None
+                or variant.covariate_gram is None
+                or variant.outcome_covariate_sums is None
+            ):
+                raise ValueError(
+                    "Multivariate CUPED requires covariate_sums, covariate_gram, and "
+                    f"outcome_covariate_sums for every variant (incomplete for {variant.name!r})."
+                )
+            if inp.primary_metric == "conversion_rate":
+                y_sum = y_sum_sq = float(variant.conversions)
+            else:
+                y_sum = float(variant.revenue_sum or 0.0)
+                y_sum_sq = float(variant.revenue_sum_squares or 0.0)
+            multi_entries.append(
+                MultiCupedSums(
+                    name=variant.name,
+                    is_control=variant.is_control,
+                    n=variant.visitors,
+                    y_sum=y_sum,
+                    y_sum_sq=y_sum_sq,
+                    x_sums=variant.covariate_sums,
+                    x_gram=variant.covariate_gram,
+                    xy_sums=variant.outcome_covariate_sums,
+                )
+            )
+        cross_fit = _load_cross_fit_cuped(inp)
+        if cross_fit is not None:
+            # Still validate aggregate sufficient statistics for consistency.
+            compute_multivariate_cuped_adjustment(
+                multi_entries, covariate_names=inp.covariate_names
+            )
+            return cross_fit
+        return compute_multivariate_cuped_adjustment(
+            multi_entries, covariate_names=inp.covariate_names
+        )
+
+    if inp.covariate_names is not None:
+        validate_covariate_names(inp.covariate_names, 1)
+
     entries: list[CupedSums] = []
     for variant in inp.variants:
         if (
@@ -182,6 +290,10 @@ def _compute_cuped_for_input(
                 xy_sum=variant.outcome_covariate_sum,
             )
         )
+    cross_fit = _load_cross_fit_cuped(inp)
+    if cross_fit is not None:
+        compute_cuped_adjustment(entries)
+        return cross_fit
     return compute_cuped_adjustment(entries)
 
 
@@ -265,6 +377,7 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "rope",
         "input_interpretation",
         "look_id",
+        "covariate_names",
     }
 )
 
@@ -375,8 +488,14 @@ DEFAULT_RANDOM_SEED = 7
 
 
 def _uses_random_seed(method: str, input_interpretation: dict[str, Any]) -> bool:
-    """Posterior sampling (bayesian) or a row-level bootstrap CI consumes the seed."""
-    return method == "bayesian" or bool(input_interpretation.get("bootstrap_ci"))
+    """Posterior sampling (bayesian), bootstrap CI, or cross-fitted CUPED consumes the seed."""
+    cuped = input_interpretation.get("cuped")
+    cuped_cross_fitted = bool(input_interpretation.get("_cuped_cross_fit")) or (
+        isinstance(cuped, dict) and bool(cuped.get("cross_fitted"))
+    )
+    return (
+        method == "bayesian" or bool(input_interpretation.get("bootstrap_ci")) or cuped_cross_fitted
+    )
 
 
 def _reject_unused_sampling_settings(
@@ -394,8 +513,8 @@ def _reject_unused_sampling_settings(
         method, input_interpretation
     ):
         raise ValueError(
-            f"random_seed only applies when method is 'bayesian' or a bootstrap CI is "
-            f"requested; remove it for method '{method}'."
+            f"random_seed only applies when method is 'bayesian', a bootstrap CI is "
+            f"requested, or cross-fitted CUPED is used; remove it for method '{method}'."
         )
 
 
@@ -680,6 +799,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         priors=priors,
         rope=rope,
         strata=strata,
+        covariate_names=payload.get("covariate_names"),
     )
 
 
@@ -1076,6 +1196,9 @@ def validate_input(inp: AnalysisInput) -> None:
 
     _validate_strata(inp)
 
+    if inp.covariate_names is not None and not _has_cuped(inp.variants):
+        raise ValueError("covariate_names requires CUPED covariate fields on variants.")
+
     for item in inp.guardrails:
         _validate_guardrail_item(inp, item)
 
@@ -1137,6 +1260,15 @@ def compute_input_hash(inp: AnalysisInput) -> str:
     }
     if inp.strata:
         canonical_payload["strata"] = [asdict(s) for s in inp.strata]
+    if inp.covariate_names is not None:
+        canonical_payload["covariate_names"] = list(inp.covariate_names)
+    cross_fit = inp.input_interpretation.get("_cuped_cross_fit")
+    if isinstance(cross_fit, dict):
+        canonical_payload["cuped_cross_fit"] = {
+            "folds": cross_fit.get("folds"),
+            "seed": cross_fit.get("seed"),
+            "arms": cross_fit.get("arms"),
+        }
     canonical_json = json.dumps(
         canonical_payload,
         sort_keys=True,
@@ -1446,6 +1578,7 @@ def _analyze(
     )
 
     input_interpretation = dict(inp.input_interpretation)
+    input_interpretation.pop("_cuped_cross_fit", None)
     data_risk_flags: list[str] = []
     if not srm_result.passed:
         data_risk_flags.append("srm_detected")
@@ -1620,20 +1753,6 @@ def resolve_expected_proportions(
     if any(not math.isfinite(p) or p <= 0 for p in proportions):
         raise ValueError("Normalized expected proportions must all be finite and positive.")
     return proportions
-
-
-def chi2_survival(x: float, df: int) -> float:
-    """Exact upper-tail probability of a chi-square distribution with integer ``df``."""
-    if x <= 0:
-        return 1.0
-    half = x / 2.0
-    if df % 2 == 0:
-        terms = (i * math.log(half) - math.lgamma(i + 1) for i in range(df // 2))
-        tail = 0.0
-    else:
-        terms = ((i - 0.5) * math.log(half) - math.lgamma(i + 0.5) for i in range(1, (df + 1) // 2))
-        tail = math.erfc(math.sqrt(half))
-    return min(1.0, tail + sum(math.exp(t - half) for t in terms))
 
 
 def evaluate_srm(
@@ -3148,8 +3267,14 @@ def build_analysis_settings(
         else {"correction": "none", "n_comparisons": n_comparisons}
     )
 
-    interpretation = (
+    raw_interpretation = (
         input_interpretation if input_interpretation is not None else inp.input_interpretation
+    )
+    uses_seed = _uses_random_seed(inp.method, raw_interpretation or {})
+    interpretation = (
+        {k: v for k, v in raw_interpretation.items() if k != "_cuped_cross_fit"}
+        if isinstance(raw_interpretation, dict)
+        else raw_interpretation
     )
     return AnalysisSettings(
         primary_metric=inp.primary_metric,
@@ -3157,9 +3282,7 @@ def build_analysis_settings(
         multiple_comparisons=multiple_comparisons,
         sequential_tau=inp.sequential_tau,
         samples=inp.samples if inp.method == "bayesian" else None,
-        random_seed=(
-            inp.random_seed if _uses_random_seed(inp.method, interpretation or {}) else None
-        ),
+        random_seed=inp.random_seed if uses_seed else None,
         priors=priors,
         decision_policy=policy,
         input_interpretation=interpretation,

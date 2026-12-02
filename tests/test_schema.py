@@ -604,6 +604,107 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             self.assertEqual(res.exit_code, 0, res.output)
             self._assert_valid(json.loads(res.output), "analyze-output")
 
+    def test_multivariate_cuped_and_cuped_planning_validate_against_schemas(self):
+        multi_payload: dict[str, Any] = {
+            "experiment_name": "multi_cuped_schema",
+            "method": "fixed",
+            "primary_metric": "arpu",
+            "covariate_names": ["pre_spend", "pre_sessions"],
+            "variants": [
+                {
+                    "name": "control",
+                    "visitors": 100,
+                    "revenue_sum": 1000.0,
+                    "revenue_sum_squares": 15000.0,
+                    "covariate_sums": [500.0, 200.0],
+                    "covariate_gram": [[4000.0, 1200.0], [1200.0, 800.0]],
+                    "outcome_covariate_sums": [6500.0, 2300.0],
+                    "is_control": True,
+                },
+                {
+                    "name": "v1",
+                    "visitors": 100,
+                    "revenue_sum": 1080.0,
+                    "revenue_sum_squares": 16800.0,
+                    "covariate_sums": [510.0, 198.0],
+                    "covariate_gram": [[4100.0, 1180.0], [1180.0, 790.0]],
+                    "outcome_covariate_sums": [6900.0, 2350.0],
+                    "is_control": False,
+                },
+            ],
+        }
+        self._assert_valid(multi_payload, "analyze-input")
+        for method in ("fixed", "sequential", "bayesian"):
+            p: dict[str, Any] = dict(multi_payload)
+            p["method"] = method
+            if method == "bayesian":
+                p["samples"] = 1000
+                p["random_seed"] = 7
+            res = self.runner.invoke(cli, ["analyze", "-", "--no-config"], input=json.dumps(p))
+            self.assertEqual(res.exit_code, 0, f"{method}: {res.output}")
+            self._assert_valid(json.loads(res.output), "analyze-output")
+
+        val_res = self.runner.invoke(
+            cli,
+            ["analyze", "-", "--no-config", "--validate-only"],
+            input=json.dumps(multi_payload),
+        )
+        self.assertEqual(val_res.exit_code, 0, val_res.output)
+        self._assert_valid(json.loads(val_res.output), "validate-output")
+
+        dur_req = {
+            "metric": "conversion_rate",
+            "method": "fixed",
+            "baseline_rate": 0.04,
+            "relative_mde": 0.05,
+            "daily_traffic": 50000,
+            "cuped_r_squared": 0.35,
+        }
+        self._assert_valid(dur_req, "duration-input")
+        dur_res = self.runner.invoke(cli, ["duration", "--input", "-"], input=json.dumps(dur_req))
+        self.assertEqual(dur_res.exit_code, 0, dur_res.output)
+        dur_out = json.loads(dur_res.output)
+        self._assert_valid(dur_out, "duration-output")
+        self.assertAlmostEqual(dur_out["assumptions"]["cuped_r_squared"], 0.35)
+
+        pow_res = self.runner.invoke(
+            cli,
+            [
+                "power",
+                "--method",
+                "fixed",
+                "--baseline-rate",
+                "0.04",
+                "--relative-mde",
+                "0.05",
+                "--n-per-variant",
+                str(dur_out["n_per_variant"]),
+                "--cuped-r-squared",
+                "0.35",
+            ],
+        )
+        self.assertEqual(pow_res.exit_code, 0, pow_res.output)
+        pow_out = json.loads(pow_res.output)
+        self._assert_valid(pow_out, "power-output")
+        self.assertAlmostEqual(pow_out["assumptions"]["cuped_r_squared"], 0.35)
+
+        # Schema rejects invalid cuped_r_squared and empty covariate_sums
+        self.assertTrue(
+            validate_json_schema(
+                {**dur_req, "cuped_r_squared": 1.0}, self.schemas["duration-input"]
+            )
+        )
+        self.assertTrue(
+            validate_json_schema(
+                {**dur_req, "cuped_r_squared": -0.1}, self.schemas["duration-input"]
+            )
+        )
+        self.assertTrue(
+            validate_json_schema(
+                {**multi_payload, "covariate_names": []}, self.schemas["analyze-input"]
+            )
+        )
+
 
 class SchemaModelSyncTests(unittest.TestCase):
     def test_analyze_output_schema_stays_in_sync_with_models(self):

@@ -501,6 +501,9 @@ def _uses_cuped(inp: AnalysisInput) -> bool:
         v.covariate_sum is not None
         or v.covariate_sum_squares is not None
         or v.outcome_covariate_sum is not None
+        or v.covariate_sums is not None
+        or v.covariate_gram is not None
+        or v.outcome_covariate_sums is not None
         for v in inp.variants
     )
 

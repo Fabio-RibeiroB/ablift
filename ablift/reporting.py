@@ -934,12 +934,51 @@ def build_markdown_report(result: AnalysisResult) -> str:
             )
     cuped = interp.get("cuped")
     if isinstance(cuped, dict) and cuped.get("enabled"):
-        lines.append(
-            f"- CUPED variance reduction: theta={_fmt_float(cuped.get('theta'), 4)}, "
-            f"R^2={_fmt_float(cuped.get('r_squared'), 4)}, "
-            f"variance reduction={_fmt_float(cuped.get('variance_reduction_pct'), 2)}%, "
-            f"covariate balance p={_fmt_float(cuped.get('covariate_balance_p_value'), 6)}"
-        )
+        raw_theta = cuped.get("theta")
+        is_multi = isinstance(raw_theta, list)
+        cross_fitted = bool(cuped.get("cross_fitted"))
+        folds = cuped.get("folds")
+        if is_multi:
+            n_cov = cuped.get("n_covariates", len(raw_theta))
+            rank = cuped.get("effective_rank")
+            rank_str = f" (effective rank {rank})" if rank is not None else ""
+            cf_str = f", {folds}-fold cross-fitted" if cross_fitted and folds is not None else ""
+            adj_r2_label = "out-of-fold R^2" if cross_fitted else "adjusted R^2"
+            lines.append(
+                f"- CUPED variance reduction ({n_cov} covariate(s){rank_str}{cf_str}): "
+                f"R^2={_fmt_float(cuped.get('r_squared'), 4)}, "
+                f"{adj_r2_label}={_fmt_float(cuped.get('adjusted_r_squared'), 4)}, "
+                f"variance reduction={_fmt_float(cuped.get('variance_reduction_pct'), 2)}%, "
+                f"covariate balance p={_fmt_float(cuped.get('covariate_balance_p_value'), 6)}"
+            )
+            cov_rows = cuped.get("covariates")
+            if isinstance(cov_rows, list) and cov_rows:
+                lines.extend(
+                    [
+                        "",
+                        "| Covariate | Theta | Pooled Mean | Marginal R^2 | Balance p |",
+                        "| --- | --- | --- | --- | --- |",
+                    ]
+                )
+                for row in cov_rows:
+                    if not isinstance(row, dict):
+                        continue
+                    lines.append(
+                        f"| `{row.get('name', '')}` "
+                        f"| {_fmt_float(row.get('theta'), 4)} "
+                        f"| {_fmt_float(row.get('pooled_mean'), 4)} "
+                        f"| {_fmt_float(row.get('marginal_r_squared'), 4)} "
+                        f"| {_fmt_float(row.get('balance_p_value'), 6)} |"
+                    )
+                lines.append("")
+        else:
+            cf_str = f" ({folds}-fold cross-fitted)" if cross_fitted and folds is not None else ""
+            lines.append(
+                f"- CUPED variance reduction{cf_str}: theta={_fmt_float(raw_theta, 4)}, "
+                f"R^2={_fmt_float(cuped.get('r_squared'), 4)}, "
+                f"variance reduction={_fmt_float(cuped.get('variance_reduction_pct'), 2)}%, "
+                f"covariate balance p={_fmt_float(cuped.get('covariate_balance_p_value'), 6)}"
+            )
         if cuped.get("covariate_imbalanced"):
             lines.append(
                 "- CUPED covariate balance warning (`covariate_imbalance`): "

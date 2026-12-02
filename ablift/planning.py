@@ -135,6 +135,15 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
         raise ValueError("power must be in (0, 1).")
 
 
+def _validate_cuped_r_squared(cuped_r_squared: float) -> float:
+    if isinstance(cuped_r_squared, bool) or not isinstance(cuped_r_squared, (int, float)):
+        raise ValueError(f"cuped_r_squared must be a number in [0, 1), got {cuped_r_squared!r}.")
+    r2 = float(cuped_r_squared)
+    if not math.isfinite(r2) or not (0.0 <= r2 < 1.0):
+        raise ValueError(f"cuped_r_squared must be in [0, 1), got {cuped_r_squared!r}.")
+    return r2
+
+
 def _msprt_conversion_variances(p1: float, p2: float, w1: float, w2: float) -> tuple[float, float]:
     """``(v_test, v_true)`` for the sequential conversion test at rates ``p1, p2``.
 
@@ -202,12 +211,15 @@ def fixed_horizon_duration_conversion(
     alpha: float = 0.05,
     power: float = 0.8,
     expected_split: Sequence[float] | None = None,
+    cuped_r_squared: float = 0.0,
 ) -> DurationPlan:
     """Classic two-sided two-proportion sample size, Bonferroni-adjusted for A/B/n.
 
     Only valid if you look at the data once, at the planned end date.
     """
     _validate_common(daily_total_traffic, n_variants, alpha, power)
+    r2 = _validate_cuped_r_squared(cuped_r_squared)
+    vf = 1.0 - r2
     proportions = _resolve_split(expected_split, n_variants)
     p1, p2, delta = _effect(baseline_rate, relative_mde)
     alpha_adj = alpha / (n_variants - 1)
@@ -220,6 +232,8 @@ def fixed_horizon_duration_conversion(
             z_alpha * math.sqrt(2 * p_bar * (1 - p_bar))
             + z_beta * math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))
         ) ** 2
+        if r2 > 0.0:
+            numerator *= vf
         n_per_variant = int(math.ceil(numerator / (delta**2)))
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
@@ -236,6 +250,8 @@ def fixed_horizon_duration_conversion(
                 z_alpha * math.sqrt(p_bar * (1 - p_bar) * inv_sum)
                 + z_beta * math.sqrt(v_c / p_c + v_t / p_j)
             ) ** 2
+            if r2 > 0.0:
+                numerator *= vf
             n_total_required = max(n_total_required, numerator / (delta**2))
         n_by_variant = allocate_split(n_total_required, proportions)
         n_total = sum(n_by_variant)
@@ -253,6 +269,8 @@ def fixed_horizon_duration_conversion(
     }
     if proportions is not None:
         assumptions["expected_split"] = proportions
+    if r2 > 0.0:
+        assumptions["cuped_r_squared"] = r2
 
     return DurationPlan(
         method="fixed_horizon",
@@ -279,6 +297,7 @@ def sequential_duration_conversion(
     power: float = 0.8,
     sequential_tau: float | None = None,
     expected_split: Sequence[float] | None = None,
+    cuped_r_squared: float = 0.0,
 ) -> DurationPlan:
     """Sample size for the mSPRT used by ``ablift analyze --method sequential``.
 
@@ -286,6 +305,8 @@ def sequential_duration_conversion(
     for every treatment arm. You may look at the results as often as you like before then.
     """
     _validate_common(daily_total_traffic, n_variants, alpha, power)
+    r2 = _validate_cuped_r_squared(cuped_r_squared)
+    vf = 1.0 - r2
     proportions = _resolve_split(expected_split, n_variants)
     p1, p2, delta = _effect(baseline_rate, relative_mde)
     alpha_adj = alpha / (n_variants - 1)
@@ -299,6 +320,9 @@ def sequential_duration_conversion(
 
     if proportions is None:
         unit_test_var, unit_true_var = _msprt_conversion_variances(p1, p2, 1.0, 1.0)
+        if r2 > 0.0:
+            unit_test_var *= vf
+            unit_true_var *= vf
         n_per_variant = _search_msprt_n(
             unit_test_var,
             p2 - p1,
@@ -312,11 +336,16 @@ def sequential_duration_conversion(
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
     else:
         p_c = proportions[0]
-        n_total_required = max(
-            _search_msprt_n(u_test, p2 - p1, tau, alpha_adj, power, unit_true_variance=u_true)
-            for p_j in proportions[1:]
-            for u_test, u_true in (_msprt_conversion_variances(p1, p2, p_c, p_j),)
-        )
+        n_total_required = 0
+        for p_j in proportions[1:]:
+            u_test, u_true = _msprt_conversion_variances(p1, p2, p_c, p_j)
+            if r2 > 0.0:
+                u_test *= vf
+                u_true *= vf
+            n_total_required = max(
+                n_total_required,
+                _search_msprt_n(u_test, p2 - p1, tau, alpha_adj, power, unit_true_variance=u_true),
+            )
         n_by_variant = allocate_split(n_total_required, proportions)
         n_total = sum(n_by_variant)
         n_per_variant = n_by_variant[0]
@@ -330,6 +359,7 @@ def sequential_duration_conversion(
         alpha,
         power,
         expected_split=expected_split,
+        cuped_r_squared=r2,
     )
     inflation = (
         n_per_variant / max(fixed.n_per_variant or 1, 1)
@@ -349,6 +379,8 @@ def sequential_duration_conversion(
     }
     if proportions is not None:
         assumptions["expected_split"] = proportions
+    if r2 > 0.0:
+        assumptions["cuped_r_squared"] = r2
 
     return DurationPlan(
         method="sequential",
@@ -462,8 +494,11 @@ def bayesian_duration_conversion(
     seed: int = 7,
     expected_split: Sequence[float] | None = None,
     max_relative_expected_loss: float | None = None,
+    cuped_r_squared: float = 0.0,
 ) -> DurationPlan:
     rng = np.random.default_rng(seed)
+    r2 = _validate_cuped_r_squared(cuped_r_squared)
+    vf = 1.0 - r2
     p_control, p_treatment, _ = _effect(baseline_rate, relative_mde)
     loss_cutoff, loss_assumptions = _expected_loss_cutoff(
         p_control, max_expected_loss, max_relative_expected_loss
@@ -484,16 +519,41 @@ def bayesian_duration_conversion(
             return [n] * n_variants
         return [int(max(1, round(day * daily_total_traffic * p))) for p in proportions]
 
-    def assurance_at(day: int) -> float:
-        ns = n_by_variant_on(day)
-        n_c = ns[0]
-        n_t = min(ns[1:])
-        c = rng.binomial(n_c, p_control, size=(sims, 1))
-        t = rng.binomial(n_t, p_treatment, size=(sims, 1))
-        c_draws = rng.beta(1 + c, 1 + (n_c - c), size=(sims, posterior_draws))
-        t_draws = rng.beta(1 + t, 1 + (n_t - t), size=(sims, posterior_draws))
-        t_beats_c = (t > c)[:, 0] if n_c == n_t else ((t / n_t) > (c / n_c))[:, 0]
-        return _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
+    if r2 == 0.0:
+
+        def assurance_at(day: int) -> float:
+            ns = n_by_variant_on(day)
+            n_c = ns[0]
+            n_t = min(ns[1:])
+            c = rng.binomial(n_c, p_control, size=(sims, 1))
+            t = rng.binomial(n_t, p_treatment, size=(sims, 1))
+            c_draws = rng.beta(1 + c, 1 + (n_c - c), size=(sims, posterior_draws))
+            t_draws = rng.beta(1 + t, 1 + (n_t - t), size=(sims, posterior_draws))
+            t_beats_c = (t > c)[:, 0] if n_c == n_t else ((t / n_t) > (c / n_c))[:, 0]
+            return _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
+    else:
+        var_c = p_control * (1.0 - p_control) * vf
+        var_t = p_treatment * (1.0 - p_treatment) * vf
+        sd_c = math.sqrt(var_c)
+        sd_t = math.sqrt(var_t)
+
+        def assurance_at(day: int) -> float:
+            ns = n_by_variant_on(day)
+            n_c = ns[0]
+            n_t = min(ns[1:])
+            if n_c < 2 or n_t < 2:
+                return 0.0
+            c_mean = rng.normal(p_control, sd_c / math.sqrt(n_c), size=(sims, 1))
+            t_mean = rng.normal(p_treatment, sd_t / math.sqrt(n_t), size=(sims, 1))
+            c_ss = var_c * rng.chisquare(n_c - 1, size=(sims, 1))
+            t_ss = var_t * rng.chisquare(n_t - 1, size=(sims, 1))
+            beta0 = nig_prior_beta0(c_ss + t_ss, (n_c - 1) + (n_t - 1))
+            shape = (sims, posterior_draws)
+            c_draws = sample_mean_posterior_from_moments(n_c, c_mean, c_ss, shape, rng, beta0=beta0)
+            t_draws = sample_mean_posterior_from_moments(n_t, t_mean, t_ss, shape, rng, beta0=beta0)
+            return _decision_rate(
+                c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff
+            )
 
     found = _first_day_reaching(assurance_target, candidates, assurance_at)
     selected_day = float(found[0]) if found else None
@@ -518,6 +578,8 @@ def bayesian_duration_conversion(
     }
     if proportions is not None:
         assumptions["expected_split"] = proportions
+    if r2 > 0.0:
+        assumptions["cuped_r_squared"] = r2
 
     return DurationPlan(
         method="bayesian",
@@ -544,26 +606,29 @@ def fixed_horizon_duration_arpu(
     alpha: float = 0.05,
     power: float = 0.8,
     expected_split: Sequence[float] | None = None,
+    cuped_r_squared: float = 0.0,
 ) -> DurationPlan:
     """Two-sided two-sample z sample size for ARPU, Bonferroni-adjusted for A/B/n.
 
     Only valid if you look at the data once, at the planned end date.
     """
     _validate_common(daily_total_traffic, n_variants, alpha, power)
+    r2 = _validate_cuped_r_squared(cuped_r_squared)
     proportions = _resolve_split(expected_split, n_variants)
     mu1, mu2, delta, sd = _arpu_effect(baseline_mean, relative_mde, baseline_sd, baseline_cv)
+    sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
     alpha_adj = alpha / (n_variants - 1)
 
     z_alpha = _z(1 - alpha_adj / 2)
     z_beta = _z(power)
     if proportions is None:
-        n_per_variant = int(math.ceil(2.0 * (sd**2) * ((z_alpha + z_beta) ** 2) / (delta**2)))
+        n_per_variant = int(math.ceil(2.0 * (sd_eff**2) * ((z_alpha + z_beta) ** 2) / (delta**2)))
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
     else:
         p_c = proportions[0]
-        base = (sd**2) * ((z_alpha + z_beta) ** 2) / (delta**2)
+        base = (sd_eff**2) * ((z_alpha + z_beta) ** 2) / (delta**2)
         n_total_required = max(base * (1.0 / p_c + 1.0 / p_j) for p_j in proportions[1:])
         n_by_variant = allocate_split(n_total_required, proportions)
         n_total = sum(n_by_variant)
@@ -584,6 +649,8 @@ def fixed_horizon_duration_arpu(
         assumptions["baseline_cv"] = baseline_cv
     if proportions is not None:
         assumptions["expected_split"] = proportions
+    if r2 > 0.0:
+        assumptions["cuped_r_squared"] = r2
 
     return DurationPlan(
         method="fixed_horizon",
@@ -613,6 +680,7 @@ def sequential_duration_arpu(
     power: float = 0.8,
     sequential_tau: float | None = None,
     expected_split: Sequence[float] | None = None,
+    cuped_r_squared: float = 0.0,
 ) -> DurationPlan:
     """Sample size for the ARPU mSPRT used by ``ablift analyze --method sequential``.
 
@@ -620,8 +688,10 @@ def sequential_duration_arpu(
     for every treatment arm. You may look at the results as often as you like before then.
     """
     _validate_common(daily_total_traffic, n_variants, alpha, power)
+    r2 = _validate_cuped_r_squared(cuped_r_squared)
     proportions = _resolve_split(expected_split, n_variants)
     mu1, mu2, delta, sd = _arpu_effect(baseline_mean, relative_mde, baseline_sd, baseline_cv)
+    sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
     alpha_adj = alpha / (n_variants - 1)
     # The analysis default at the planned means, so the plan is for the test that will run.
     tau = sequential_tau if sequential_tau is not None else default_sequential_tau("arpu", mu1, mu2)
@@ -629,13 +699,13 @@ def sequential_duration_arpu(
         raise ValueError("sequential_tau must be positive.")
 
     if proportions is None:
-        n_per_variant = _search_msprt_n(2.0 * (sd**2), mu2 - mu1, tau, alpha_adj, power)
+        n_per_variant = _search_msprt_n(2.0 * (sd_eff**2), mu2 - mu1, tau, alpha_adj, power)
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
     else:
         p_c = proportions[0]
-        var = sd * sd
+        var = sd_eff * sd_eff
         n_total_required = max(
             _search_msprt_n(var * (1.0 / p_c + 1.0 / p_j), mu2 - mu1, tau, alpha_adj, power)
             for p_j in proportions[1:]
@@ -655,6 +725,7 @@ def sequential_duration_arpu(
         alpha=alpha,
         power=power,
         expected_split=expected_split,
+        cuped_r_squared=r2,
     )
     inflation = (
         n_per_variant / max(fixed.n_per_variant or 1, 1)
@@ -677,6 +748,8 @@ def sequential_duration_arpu(
         assumptions["baseline_cv"] = baseline_cv
     if proportions is not None:
         assumptions["expected_split"] = proportions
+    if r2 > 0.0:
+        assumptions["cuped_r_squared"] = r2
 
     return DurationPlan(
         method="sequential",
@@ -717,9 +790,11 @@ def bayesian_duration_arpu(
     seed: int = 7,
     expected_split: Sequence[float] | None = None,
     max_relative_expected_loss: float | None = None,
+    cuped_r_squared: float = 0.0,
 ) -> DurationPlan:
     """Simulation-based Bayesian assurance for ARPU using the Normal-Inverse-Gamma posterior."""
     rng = np.random.default_rng(seed)
+    r2 = _validate_cuped_r_squared(cuped_r_squared)
     mu_control, mu_treatment, _, sd = _arpu_effect(
         baseline_mean, relative_mde, baseline_sd, baseline_cv
     )
@@ -736,7 +811,8 @@ def bayesian_duration_arpu(
     daily_per_variant = daily_total_traffic / n_variants
     candidates = list(range(max(step_days, 1), max_days + 1, max(step_days, 1)))
 
-    var = sd * sd
+    sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
+    var = sd_eff * sd_eff
 
     def n_by_variant_on(day: int) -> list[int]:
         if proportions is None:
@@ -752,8 +828,8 @@ def bayesian_duration_arpu(
             return 0.0
         # Exact sufficient statistics for normal data in O(1) regardless of n:
         # x_bar ~ N(mu, sd^2 / n) independently of centered SS ~ sd^2 * chi2(n - 1).
-        c_mean = rng.normal(mu_control, sd / math.sqrt(n_c), size=(sims, 1))
-        t_mean = rng.normal(mu_treatment, sd / math.sqrt(n_t), size=(sims, 1))
+        c_mean = rng.normal(mu_control, sd_eff / math.sqrt(n_c), size=(sims, 1))
+        t_mean = rng.normal(mu_treatment, sd_eff / math.sqrt(n_t), size=(sims, 1))
         c_ss = var * rng.chisquare(n_c - 1, size=(sims, 1)) if n_c > 1 else np.zeros((sims, 1))
         t_ss = var * rng.chisquare(n_t - 1, size=(sims, 1)) if n_t > 1 else np.zeros((sims, 1))
         beta0 = nig_prior_beta0(c_ss + t_ss, (n_c - 1) + (n_t - 1))
@@ -790,6 +866,8 @@ def bayesian_duration_arpu(
         assumptions["baseline_cv"] = baseline_cv
     if proportions is not None:
         assumptions["expected_split"] = proportions
+    if r2 > 0.0:
+        assumptions["cuped_r_squared"] = r2
 
     return DurationPlan(
         method="bayesian",

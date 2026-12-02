@@ -62,12 +62,12 @@ Also included:
 
 - **A/B/n tests** with Bonferroni, Holm, Benjamini-Hochberg or e-BH correction (`--correction`), or joint `probability_best` in Bayesian mode
 - **Stratified analysis & interaction tests** (`--stratum-column`, `--columns ...,stratum=...`, or JSON `strata`): per-stratum SRM & lifts, stratum-weighted overall effects, Cochran's Q heterogeneity test, and pairwise interaction contrasts ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#stratified-analysis-and-interaction-tests))
-- **CUPED variance reduction** using a pre-experiment covariate, often cutting required traffic substantially
+- **CUPED & CUPAC variance reduction** using one or more pre-experiment covariates (`--covariate-column x1,x2`, optional K-fold cross-fitting via `--cuped-folds 5`, or aggregated Gram-matrix sufficient statistics in JSON) — or pass an external ML model's pre-experiment baseline prediction as a covariate for CUPAC without adding ML dependencies ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#cuped-and-cupac-variance-reduction))
 - **Guardrail and secondary metrics** evaluated per variant
 - **Scale-aware Bayesian decisions:** `--max-relative-expected-loss 0.01` caps expected loss at 1% of the control value, so one policy fits a 0.03% funnel and a $120 ARPU ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#expected-loss-thresholds))
 - **SRM checks** with custom traffic splits (`--expected-split 90,10`), inside every analysis or standalone from visitor counts (`ablift srm --visitors 50000,48500`)
 - **Heavy-tailed revenue handling** with pooled winsorization and bootstrap intervals
-- **Duration planning and power analysis** for conversion rate and ARPU: sample size and days (`duration`), or power and minimum detectable effect for a given sample size (`power`)
+- **Duration planning and power analysis** for conversion rate and ARPU, with optional CUPED variance-reduction scaling (`--cuped-r-squared`): sample size and days (`duration`), or power and minimum detectable effect for a given sample size (`power`)
 - **Input** from JSON, CSV, XLSX or stdin, with **output** as JSON and an optional Markdown report. Wide warehouse exports work as they are: `--columns variant=arm,visitors=users,conversions=orders` picks the columns by header and ignores the rest
 
 ## Commands

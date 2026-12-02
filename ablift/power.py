@@ -22,6 +22,7 @@ from .planning import (
     _msprt_conversion_variances,
     _msprt_power_for_variance,
     _resolve_split,
+    _validate_cuped_r_squared,
     _z,
     apportion_n,
 )
@@ -43,17 +44,29 @@ class PowerResult:
     assumptions: dict[str, Any]
 
 
-def _fixed_power_conversion(n_c: int, n_t: int, p1: float, p2: float, alpha_adj: float) -> float:
+def _fixed_power_conversion(
+    n_c: int,
+    n_t: int,
+    p1: float,
+    p2: float,
+    alpha_adj: float,
+    *,
+    variance_factor: float = 1.0,
+) -> float:
     """Power of the two-sided two-proportion z-test (both rejection tails)."""
     if n_c == n_t:  # equal arms: keep the pre-split expression so results are bit-identical
         p_bar = 0.5 * (p1 + p2)
-        null_term = _z(1 - alpha_adj / 2) * math.sqrt(2 * p_bar * (1 - p_bar))
+        if variance_factor == 1.0:
+            null_term = _z(1 - alpha_adj / 2) * math.sqrt(2 * p_bar * (1 - p_bar))
+            spread = math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))
+        else:
+            null_term = _z(1 - alpha_adj / 2) * math.sqrt(2 * p_bar * (1 - p_bar) * variance_factor)
+            spread = math.sqrt((p1 * (1 - p1) + p2 * (1 - p2)) * variance_factor)
         shift = abs(p2 - p1) * math.sqrt(n_c)
-        spread = math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))
         return _ND.cdf((shift - null_term) / spread) + _ND.cdf((-shift - null_term) / spread)
     p_bar = (n_c * p1 + n_t * p2) / (n_c + n_t)
-    se0 = math.sqrt(p_bar * (1 - p_bar) * (1.0 / n_c + 1.0 / n_t))
-    se1 = math.sqrt(p1 * (1 - p1) / n_c + p2 * (1 - p2) / n_t)
+    se0 = math.sqrt(p_bar * (1 - p_bar) * (1.0 / n_c + 1.0 / n_t) * variance_factor)
+    se1 = math.sqrt((p1 * (1 - p1) / n_c + p2 * (1 - p2) / n_t) * variance_factor)
     crit = _z(1 - alpha_adj / 2) * se0
     delta = abs(p2 - p1)
     return _ND.cdf((delta - crit) / se1) + _ND.cdf((-delta - crit) / se1)
@@ -124,6 +137,7 @@ def power_analysis(
     n_variants: int = 2,
     alpha: float = 0.05,
     sequential_tau: float | None = None,
+    cuped_r_squared: float = 0.0,
 ) -> PowerResult:
     """Solve for power (when ``relative_mde`` is given) or for the MDE (when ``power`` is)."""
     if (relative_mde is None) == (power is None):
@@ -133,6 +147,8 @@ def power_analysis(
     if metric not in {"conversion_rate", "arpu"}:
         raise ValueError("metric must be 'conversion_rate' or 'arpu'.")
     _validate_common_power(n_variants, alpha, power)
+    r2 = _validate_cuped_r_squared(cuped_r_squared)
+    vf = 1.0 - r2
     proportions = _resolve_split(expected_split, n_variants)
     resolved_n_per_variant, n_by_variant, resolved_n_total = _resolve_arm_sizes(
         n_per_variant, n_total, n_variants, proportions
@@ -157,11 +173,18 @@ def power_analysis(
             tau = tau_at(mde)
             if method == "fixed":
                 achieved = min(
-                    _fixed_power_conversion(n_c, n_t, p1, p2, alpha_adj) for n_t in treatment_ns
+                    _fixed_power_conversion(n_c, n_t, p1, p2, alpha_adj, variance_factor=vf)
+                    for n_t in treatment_ns
                 )
                 return achieved, delta
             achieved = min(
-                _msprt_power_for_variance(v_test, p2 - p1, tau, alpha_adj, v_true=v_true)
+                _msprt_power_for_variance(
+                    v_test * vf if r2 > 0.0 else v_test,
+                    p2 - p1,
+                    tau,
+                    alpha_adj,
+                    v_true=v_true * vf if r2 > 0.0 else v_true,
+                )
                 for n_t in treatment_ns
                 for v_test, v_true in (_msprt_conversion_variances(p1, p2, n_c, n_t),)
             )
@@ -183,13 +206,14 @@ def power_analysis(
 
         def effect(mde: float) -> tuple[float, float]:
             _, _, delta, sd = _arpu_effect(baseline_mean, mde, baseline_sd, baseline_cv)
+            sd_eff = sd * math.sqrt(vf) if r2 > 0.0 else sd
             tau = tau_at(mde)
             if method == "fixed":
                 achieved = min(
-                    _fixed_power_means(n_c, n_t, delta, sd, alpha_adj) for n_t in treatment_ns
+                    _fixed_power_means(n_c, n_t, delta, sd_eff, alpha_adj) for n_t in treatment_ns
                 )
                 return achieved, delta
-            var = sd * sd
+            var = sd_eff * sd_eff
             achieved = min(
                 _msprt_power_for_variance(var * (1.0 / n_c + 1.0 / n_t), delta, tau, alpha_adj)
                 for n_t in treatment_ns
@@ -248,6 +272,8 @@ def power_analysis(
         assumptions["sequential_tau"] = tau_at(mde)
     if power is not None:
         assumptions["target_power"] = power
+    if r2 > 0.0:
+        assumptions["cuped_r_squared"] = r2
 
     return PowerResult(
         solved_for=solved_for,
