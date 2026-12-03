@@ -15,7 +15,7 @@ Verify randomization health before trusting any lift estimate.
 - Pre-flight dry run: pass `--validate-only` on `ablift analyze` to validate inputs and surface SRM, CUPED, and ARPU tail diagnostics without running inference or mutating `--state` (matches `ablift schema validate-output`).
 - Pre-period A/A test: run `ablift analyze <pre-period file> --aa` only on data from before the change launched (or a true A/A split), never on the experiment's results, where a real effect fails it, to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
 - Full analysis: inspect `srm.passed` and top-level `risk_flags` in `ablift analyze` JSON first.
-- **Gate:** if `srm.passed` is `false`, or `srm_detected` or `covariate_imbalance` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first.
+- **Gate:** if `srm.passed` is `false`, or `srm_detected`, `covariate_imbalance`, `duplicate_units` or `cross_arm_units` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first.
 
 ### 2. Choose the statistical method
 
@@ -34,6 +34,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
   ablift analyze export.csv --method sequential \
     --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control
   ```
+- **Raw row-level exports:** add `unit=<user id column>` to `--columns` so duplicate users and users exposed to both arms raise `duplicate_units` / `cross_arm_units`; treat either as a data-quality gate, like SRM.
 - **CUPED / CUPAC variance reduction:** pass a single pre-experiment covariate or comma-separated multiple covariates via `--covariate-column pre_orders,pre_spend` (or an external ML baseline prediction column `ml_baseline_score` computed strictly on pre-experiment features for CUPAC); add `--cuped-folds 5` (seeded by `--random-seed`) on row-level data when using many covariates to prevent in-sample overfitting. Aggregated JSON accepts `covariate_sums`, `covariate_gram`, `outcome_covariate_sums`, and optional top-level `covariate_names`.
 - **Piped stdin:** pass `-` (`ablift analyze -`, `ablift duration --input -`); stdin auto-detects JSON vs CSV and is read only when `-` is given.
 - **Raw warehouse tables:** follow [`docs/sql.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) to deduplicate exposures, `LEFT JOIN` to retain zero-outcome units, and aggregate per unit before squaring `revenue_sum_squares`.

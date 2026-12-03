@@ -72,7 +72,7 @@ Look identity fields in `analysis_settings`:
 
 `srm` includes `passed`, `p_value`, `observed`, `expected`, `expected_proportions` (normalized to sum to `1.0`), and `reason`.
 
-`risk_flags` is a top-level list of strings that is **always present** (empty when nothing was flagged), even when `recommendation` is `null` (e.g. `srm_detected`, `stratum_srm_detected`, `subgroup_interaction_detected`, `guardrail_failure`, `some_variants_guardrail_failure`, `covariate_imbalance`, `heavy_tailed_revenue`, `insufficient_arpu_variance`, `sparse_conversions`, `fixed_horizon_peeking`, `aa_validation_failed`, `state_mismatch`, `stale_sequential_tau`; `relative_expected_loss_undefined` appears only in an opted-in recommendation).
+`risk_flags` is a top-level list of strings that is **always present** (empty when nothing was flagged), even when `recommendation` is `null` (e.g. `srm_detected`, `stratum_srm_detected`, `subgroup_interaction_detected`, `guardrail_failure`, `some_variants_guardrail_failure`, `covariate_imbalance`, `heavy_tailed_revenue`, `insufficient_arpu_variance`, `sparse_conversions`, `fixed_horizon_peeking`, `aa_validation_failed`, `state_mismatch`, `stale_sequential_tau`, `duplicate_units`, `cross_arm_units`; `relative_expected_loss_undefined` appears only in an opted-in recommendation).
 
 `aa_check` is `null` unless `--aa` was passed. With `--aa`, it contains `srm_passed`, `covariate_balanced` (`bool | null`), `flagged_variants` (list of treatment names that showed a false-positive difference from control), `null_preserved`, `passed`, and `reason`. When `aa_check.passed` is `false`, `aa_validation_failed` is added to `risk_flags`.
 

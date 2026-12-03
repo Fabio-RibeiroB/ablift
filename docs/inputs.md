@@ -277,8 +277,8 @@ The roles are the column names of the positional layouts:
 | Aggregated conversion rate | `variant`, `visitors`, `conversions` | `stratum`, `is_control` |
 | Aggregated ARPU | `variant`, `visitors`, `revenue_sum`, `revenue_sum_squares` | `conversions`, `stratum`, `is_control` |
 | Aggregated ratio | `variant`, `visitors`, `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, `numerator_denominator_sum` | `stratum`, `is_control` |
-| Row-level conversion rate or ARPU | `variant`, `outcome` | `covariate`, `stratum`, `is_control` |
-| Row-level ratio | `variant`, `numerator`, `denominator` | `stratum`, `is_control` |
+| Row-level conversion rate or ARPU | `variant`, `outcome` | `covariate`, `stratum`, `is_control`, `unit` |
+| Row-level ratio | `variant`, `numerator`, `denominator` | `stratum`, `is_control`, `unit` |
 
 For example, row-level data takes `--columns variant=arm,outcome=revenue,covariate=pre_revenue`, stratified row-level data takes `--columns variant=arm,outcome=converted,stratum=platform`, and row-level ratio data takes `--columns variant=arm,numerator=clicks,denominator=orders`.
 
@@ -287,6 +287,7 @@ Rules:
 - Headers match **exactly** after stripping surrounding whitespace from both the header and the mapping. Matching is case-sensitive. A mapped header that matches more than one column (`conv` twice, or `conv` and ` conv`) is an error; repeated headers that are not mapped are ignored.
 - Every row must have one cell per header, so an unquoted comma in any column, mapped or not, cannot shift the mapped cells. A row with too many or too few cells exits with code 1 and names its line. Blank lines are skipped. Positional reads without `--columns` are unchanged.
 - A mapped `is_control` column may hold `true`/`false`, `yes`/`no` or `1`/`0` under any header. Without an `is_control` role, the variant named `control` (any case) is the control, or the first variant when no variant has that name; unmapped columns are never guessed to be the control flag.
+- A mapped `unit` column (row-level only, such as `unit=user_id`) checks that each unit appears once and in one arm. It does not change the analysis. `analysis_settings.input_interpretation.unit_checks` reports `units`, `duplicate_rows` (rows repeating a unit in the same arm) and `cross_arm_units` (units in more than one arm), and nonzero counts add `duplicate_units` or `cross_arm_units` to `risk_flags`. Blank unit cells are not counted. Deduplicating stays your choice: see [Reference SQL](sql.md).
 - Once narrowed, the table goes through the positional reader, so every positional rule and error message applies (for example, conversions may not exceed visitors).
 - `--covariate-column NAME` (or comma-separated `--covariate-column NAME1,NAME2` for multivariate CUPED) works alongside `--columns` using header names (not column indices); a single covariate is an alias for `covariate=NAME`. Passing both `--covariate-column` and a conflicting `covariate=` in `--columns` is an error, and `stratum` cannot be combined with `covariate` / `--covariate-column` / `--cuped-folds`.
 - `--columns` only applies to CSV/XLSX and piped CSV. With JSON input, whose fields are already named, it is a usage error (exit code 2).

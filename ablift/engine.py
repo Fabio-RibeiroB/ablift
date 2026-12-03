@@ -695,6 +695,19 @@ def _reserved_key_error(key: str) -> ValueError:
     )
 
 
+def _unit_risk_flags(interpretation: dict[str, Any]) -> list[str]:
+    """``duplicate_units`` and ``cross_arm_units`` from a ``--columns unit=`` check."""
+    checks = interpretation.get("unit_checks")
+    if not isinstance(checks, dict):
+        return []
+    flags = []
+    if checks.get("duplicate_rows"):
+        flags.append("duplicate_units")
+    if checks.get("cross_arm_units"):
+        flags.append("cross_arm_units")
+    return flags
+
+
 def _public_interpretation(interpretation: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in interpretation.items() if k not in _INTERNAL_CARRIERS}
 
@@ -1493,6 +1506,7 @@ def _validate_analysis_input(
     risk_flags: list[str] = []
     if not srm_result.passed:
         risk_flags.append("srm_detected")
+    risk_flags += _unit_risk_flags(inp.input_interpretation)
     if inp.strata:
         primary_by_name = {v.name: v for v in inp.variants}
         for stratum in inp.strata:
@@ -1649,6 +1663,7 @@ def _analyze(
 
     input_interpretation = _public_interpretation(inp.input_interpretation)
     data_risk_flags: list[str] = []
+    data_risk_flags += _unit_risk_flags(input_interpretation)
     if not srm_result.passed:
         data_risk_flags.append("srm_detected")
     if not guardrails_passed:
