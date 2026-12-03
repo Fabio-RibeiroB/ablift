@@ -288,10 +288,10 @@ def test_without_is_control_role_the_first_variant_is_control(tmp_path):
     wide = write(
         tmp_path,
         "wide.csv",
-        "arm,users,orders,is_control\ntreatment,1000,52,false\ncontrol,1000,40,true\n",
+        "arm,users,orders,is_control\nnew_flow,1000,52,false\nold_flow,1000,40,true\n",
     )
     data = json.loads(ok(wide, "--columns", "variant=arm,visitors=users,conversions=orders"))
-    assert [c["treatment"] for c in data["comparisons"]] == ["control"]
+    assert [c["treatment"] for c in data["comparisons"]] == ["old_flow"]
 
 
 def test_row_level_with_one_row_per_variant_follows_the_mapping(tmp_path):

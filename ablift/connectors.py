@@ -688,12 +688,28 @@ def detect_input_shape(
     )
 
 
+def default_control(names: Sequence[str]) -> str:
+    """The control when no is_control column says: the arm named 'control', else the first.
+
+    Taking the first row alone made the arm named "control" the treatment whenever an export
+    happened to list another arm first (sorted by time, say), flipping every lift's sign.
+    """
+    named = [name for name in names if name.strip().lower() == "control"]
+    if len(named) > 1:
+        raise ValueError(
+            f"Variants {', '.join(map(repr, named))} are all named 'control'; add an is_control "
+            "column (or map one with --columns ...,is_control=...) to say which is the control."
+        )
+    return named[0] if named else names[0]
+
+
 def _control_flags(
     table: Table, control_col: str | None, names: list[str], rows_by_variant: list[np.ndarray]
 ) -> dict[str, bool]:
-    """Whether each variant is the control: any true flag, else the first variant listed."""
+    """Whether each variant is the control: any true flag, else ``default_control``."""
     if not control_col:
-        return {name: name == names[0] for name in names}
+        control = default_control(names)
+        return {name: name == control for name in names}
     flags = table.columns[control_col].flags()
     return {
         name: bool(flags[rows].any()) for name, rows in zip(names, rows_by_variant, strict=True)
@@ -1346,14 +1362,16 @@ def _build_payload_from_aggregated(
     strata_payload: list[dict[str, Any]] | None = None
     variants: list[dict[str, Any]] = []
     if stratum_col is None:
-        first_row = True
         for row in rows:
             name = variant_name(row.get(variant_col))
             if not name:
                 continue
-            is_ctrl = to_bool(row.get(control_col)) if control_col else first_row
-            first_row = False
+            is_ctrl = to_bool(row.get(control_col)) if control_col else False
             variants.append(_parse_variant_row(row, name, is_ctrl))
+        if not control_col and variants:
+            control = default_control([v["name"] for v in variants])
+            for v in variants:
+                v["is_control"] = v["name"] == control
     else:
         _reject_blank_column_cells(table, stratum_col, "Stratum")
         _reject_blank_column_cells(table, variant_col, "Variant")
@@ -1380,8 +1398,13 @@ def _build_payload_from_aggregated(
                 strata_rows[s_name] = []
             if name not in variant_order:
                 variant_order.append(name)
-            is_ctrl = to_bool(row.get(control_col)) if control_col else (name == variant_order[0])
+            is_ctrl = to_bool(row.get(control_col)) if control_col else False
             strata_rows[s_name].append(_parse_variant_row(row, name, is_ctrl))
+        if not control_col and variant_order:
+            control = default_control(variant_order)
+            for stratum_variants in strata_rows.values():
+                for v in stratum_variants:
+                    v["is_control"] = v["name"] == control
         strata_payload = [{"name": s, "variants": strata_rows[s]} for s in strata_order]
         variants = _pool_aggregated_strata_variants(
             strata_payload,
@@ -1437,6 +1460,12 @@ def _build_final_payload(
         interpretation["stratum_count"] = len(strata)
         if "stratum" in column_roles:
             interpretation["stratum_column"] = column_roles["stratum"]
+    controls = [v["name"] for v in variants if v.get("is_control")]
+    if "is_control" in column_roles:
+        interpretation["control_source"] = "is_control_column"
+    elif controls:
+        named = controls[0].strip().lower() == "control"
+        interpretation["control_source"] = "variant_name" if named else "first_variant"
     if extra_interpretation:
         interpretation.update(extra_interpretation)
     payload: dict[str, Any] = {

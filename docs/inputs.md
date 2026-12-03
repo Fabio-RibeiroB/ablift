@@ -244,7 +244,7 @@ Rows with no data at all, such as blank CSV lines or empty spreadsheet rows, are
 | `name, visitors, conversions, revenue_sum, revenue_sum_squares [, is_control]` | `arpu` by default; `--primary-metric conversion_rate` uses the conversions column |
 
 Notes:
-- `is_control` is an optional boolean column anywhere after column 3. If its header contains "control", values may be `true`/`false`, `yes`/`no` or `1`/`0`. Under any other header it must use words (`true`/`false`, `yes`/`no`), with at least one of each, because a numeric 0/1 column could be a real metric. Without it, the first row is the control.
+- `is_control` is an optional boolean column anywhere after column 3. If its header contains "control", values may be `true`/`false`, `yes`/`no` or `1`/`0`. Under any other header it must use words (`true`/`false`, `yes`/`no`), with at least one of each, because a numeric 0/1 column could be a real metric. Without it, the variant named `control` (any case) is the control, or the first row when no variant has that name.
 - A single revenue column without sum of squares is rejected with a clear error, because variance cannot be estimated. Add `revenue_sum_squares`, or provide row-level data.
 - Any other number of metric columns is an error.
 
@@ -257,7 +257,7 @@ Notes:
 - If outcomes are all 0/1 the analysis is `conversion_rate` (the tool counts visitors and conversions per variant).
 - If outcomes are continuous the analysis is `arpu`, computed exactly from the rows (`revenue_sum` and `revenue_sum_squares` per variant).
 - Rows are detected as row-level when the first column has repeated values.
-- The first variant to appear is the control unless a boolean control column is present.
+- Unless a boolean control column is present, the variant named `control` (any case) is the control, or the first variant to appear when no variant has that name.
 
 ### Named columns for wide exports
 
@@ -286,7 +286,7 @@ Rules:
 - The mapped roles fix the table's shape: `visitors` means aggregated (one row per variant, or one row per `(stratum, variant)` pair when `stratum` is mapped), `outcome` or `numerator`/`denominator` mean row-level (one row per unit). `numerator` and `denominator` imply `--primary-metric ratio`.
 - Headers match **exactly** after stripping surrounding whitespace from both the header and the mapping. Matching is case-sensitive. A mapped header that matches more than one column (`conv` twice, or `conv` and ` conv`) is an error; repeated headers that are not mapped are ignored.
 - Every row must have one cell per header, so an unquoted comma in any column, mapped or not, cannot shift the mapped cells. A row with too many or too few cells exits with code 1 and names its line. Blank lines are skipped. Positional reads without `--columns` are unchanged.
-- A mapped `is_control` column may hold `true`/`false`, `yes`/`no` or `1`/`0` under any header. Without an `is_control` role the first variant is the control; unmapped columns are never guessed to be the control flag.
+- A mapped `is_control` column may hold `true`/`false`, `yes`/`no` or `1`/`0` under any header. Without an `is_control` role, the variant named `control` (any case) is the control, or the first variant when no variant has that name; unmapped columns are never guessed to be the control flag.
 - Once narrowed, the table goes through the positional reader, so every positional rule and error message applies (for example, conversions may not exceed visitors).
 - `--covariate-column NAME` (or comma-separated `--covariate-column NAME1,NAME2` for multivariate CUPED) works alongside `--columns` using header names (not column indices); a single covariate is an alias for `covariate=NAME`. Passing both `--covariate-column` and a conflicting `covariate=` in `--columns` is an error, and `stratum` cannot be combined with `covariate` / `--covariate-column` / `--cuped-folds`.
 - `--columns` only applies to CSV/XLSX and piped CSV. With JSON input, whose fields are already named, it is a usage error (exit code 2).
@@ -326,9 +326,12 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
     "visitors": "users",
     "conversions": "orders",
     "is_control": "is_control"
-  }
+  },
+  "control_source": "is_control_column"
 }
 ```
+
+`control_source` says how the control was chosen: `is_control_column`, `variant_name` (a variant named `control`) or `first_variant`. With `first_variant`, check that `control_variant` really is your control, or add an `is_control` column.
 
 ### Panel input (`ablift did`)
 
