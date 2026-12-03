@@ -1,16 +1,46 @@
 {
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
-  "northStar": "A lean, statistically rigorous A/B testing CLI that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-03T13:31:00Z",
+  "northStar": "A feature-rich, fast, statistically rigorous A/B testing CLI \u2014 backed by a sleek, zero-bloat codebase \u2014 that humans, pipelines and AI agents can trust.",
+  "updatedAt": "2026-12-03T14:27:00Z",
   "headingDeg": 2,
   "wind": "tailwind",
   "plan": {
     "done": 6,
-    "total": 6,
+    "total": 10,
     "driftPrs": 0
   },
   "receipts": [
+    {
+      "number": 137,
+      "title": "fix(cuped): preserve precision on high-offset row-level covariates",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/137",
+      "bucket": "on_plan",
+      "waypoint": "W7",
+      "reason": "W7: centered row-level CUPED moments for large offsets",
+      "additions": 980,
+      "deletions": 233
+    },
+    {
+      "number": 136,
+      "title": "fix(connectors): report a clean error on corrupt Excel workbooks",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/136",
+      "bucket": "on_plan",
+      "waypoint": "W7",
+      "reason": "W7: clean CLI errors on corrupt Excel workbooks",
+      "additions": 236,
+      "deletions": 12
+    },
+    {
+      "number": 135,
+      "title": "docs(voyager): chart next-horizon waypoints and tighten reefs",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/135",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs: charted next-horizon waypoints and reefs",
+      "additions": 8,
+      "deletions": 3
+    },
     {
       "number": 134,
       "title": "docs(voyager): tick the v0.7.0 release waypoint",
@@ -80,36 +110,6 @@
       "reason": "Docs: added the North Star",
       "additions": 25,
       "deletions": 0
-    },
-    {
-      "number": 126,
-      "title": "feat: stratified analysis and interaction test for subgroups",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/126",
-      "bucket": "on_plan",
-      "waypoint": "W3",
-      "reason": "W3: stratified subgroups and interaction test",
-      "additions": 3391,
-      "deletions": 110
-    },
-    {
-      "number": 125,
-      "title": "Add configurable Bayesian priors and ROPE",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/125",
-      "bucket": "on_plan",
-      "waypoint": "W3",
-      "reason": "W3: configurable Bayesian priors and ROPE",
-      "additions": 2450,
-      "deletions": 69
-    },
-    {
-      "number": 124,
-      "title": "feat(analyze): harden agent contract with look identity, --validate-only, --aa, and peeking warning",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/124",
-      "bucket": "on_plan",
-      "waypoint": "W2",
-      "reason": "W2: hardened agent contract",
-      "additions": 1451,
-      "deletions": 54
     }
   ]
 }
