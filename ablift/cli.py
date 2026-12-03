@@ -2519,6 +2519,7 @@ def did(
     """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
     from .connectors import ColumnMapping, parse_column_mapping, read_csv_text, read_table
     from .did import PANEL_ROLES, analyze_panel, build_panel
+    from .table import UsageOptionError
 
     input_path = _resolve_analyze_input(input_arg, input_opt)
     _validate_sheet_option(input_path, None, sheet)
@@ -2539,6 +2540,8 @@ def did(
         else:
             rows = read_table(input_path, sheet, mapping)
         result = analyze_panel(build_panel(rows, headers), alpha=alpha)
+    except UsageOptionError as exc:
+        raise click.UsageError(str(exc)) from exc
     except (OSError, ValueError) as exc:
         source = "stdin" if input_path == "-" else input_path
         raise click.ClickException(f"Could not analyse {source}: {exc}") from exc

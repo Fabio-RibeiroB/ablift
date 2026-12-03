@@ -1846,7 +1846,11 @@ def evaluate_srm(
         observed=observed,
         expected=expected,
         expected_proportions=proportions,
-        reason="No strong SRM evidence." if passed else "Potential sample ratio mismatch detected.",
+        reason=(
+            f"No strong SRM evidence: p = {p_value:.3g} >= 0.001, the SRM threshold."
+            if passed
+            else f"Potential sample ratio mismatch: p = {p_value:.3g} < 0.001, the SRM threshold."
+        ),
     )
 
 

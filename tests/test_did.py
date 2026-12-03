@@ -301,7 +301,7 @@ def test_cli_reads_mapped_csv_stdin_and_xlsx(tmp_path):
         (["--alpha", "2"], 2, "--alpha"),
         (["--columns", "visitors=n"], 2, "Unknown role"),
         (["--columns", "unit=outcome"], 2, "same header"),
-        (["--columns", "unit=nope"], 1, "nope"),
+        (["--columns", "unit=nope"], 2, "nope"),
     ],
 )
 def test_cli_errors(tmp_path, args, code, message):

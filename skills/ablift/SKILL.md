@@ -13,7 +13,7 @@ Verify randomization health before trusting any lift estimate.
 
 - Visitor counts only: run `ablift srm --visitors 50000,48500` (pass `--expected-split 90,10` or `control=0.9,v1=0.1` for unequal allocations).
 - Pre-flight dry run: pass `--validate-only` on `ablift analyze` to validate inputs and surface SRM, CUPED, and ARPU tail diagnostics without running inference or mutating `--state` (matches `ablift schema validate-output`).
-- Pre-period A/A test: run `ablift analyze <file> --aa` to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
+- Pre-period A/A test: run `ablift analyze <pre-period file> --aa` only on data from before the change launched (or a true A/A split), never on the experiment's results, where a real effect fails it, to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
 - Full analysis: inspect `srm.passed` and top-level `risk_flags` in `ablift analyze` JSON first.
 - **Gate:** if `srm.passed` is `false`, or `srm_detected` or `covariate_imbalance` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first.
 
@@ -39,7 +39,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
 - **Raw warehouse tables:** follow [`docs/sql.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) to deduplicate exposures, `LEFT JOIN` to retain zero-outcome units, and aggregate per unit before squaring `revenue_sum_squares`.
 - **Real sufficient statistics only:** compute every count, sum, and sum of squares from raw data or the warehouse (`revenue_sum_squares` for aggregated ARPU; all five sufficient sums for aggregated ratios; `covariate_sums`/`covariate_gram`/`outcome_covariate_sums` for aggregated multivariate CUPED). When required moments are missing, request the row-level export or re-query the warehouse rather than estimating or fabricating summary numbers.
 
-- **Geo or switchback tests** (whole regions treated): run `ablift did panel.csv --columns unit=...,period=...,outcome=...,treated=...` on one row per unit and period. Halt interpretation on `pre_trend_violation`; report `negative_weights` (check the schedule was not a staggered rollout), `few_clusters` and `pre_trend_untested` with the estimate.
+- **Geo or switchback tests** (whole regions treated): run `ablift did panel.csv --columns unit=...,period=...,outcome=...,treated=...` on one row per unit and period. `treated` marks the unit-periods that got treatment (treated unit AND after launch). It needs at least 2 treated and 2 untreated units: a single treated region (one state or city) is an error, because ablift has no synthetic control. Halt interpretation on `pre_trend_violation`; report `negative_weights` (check the schedule was not a staggered rollout), `few_clusters` and `pre_trend_untested` with the estimate.
 
 ### 4. Emit JSON for decisions, Markdown for humans
 
