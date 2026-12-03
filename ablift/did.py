@@ -22,7 +22,7 @@ import numpy as np
 from .engine import student_t_ppf, student_t_two_sided_p
 from .models import SCHEMA_VERSION
 from .stats import _krishnamoorthy_yu_df, f_survival
-from .table import to_finite_float, variant_name
+from .table import UsageOptionError, to_finite_float, variant_name
 
 PANEL_ROLES = ("unit", "period", "outcome", "treated")
 
@@ -96,7 +96,7 @@ def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -
     first = rows[0]
     missing = [f"{role} ({columns[role]!r})" for role in PANEL_ROLES if columns[role] not in first]
     if missing:
-        raise ValueError(
+        raise UsageOptionError(
             f"Panel input is missing column(s) {', '.join(missing)}; map your headers with "
             "--columns unit=...,period=...,outcome=...,treated=...."
         )
@@ -172,19 +172,24 @@ def _design(panel: Panel) -> str:
     if n_units < 4 or n_periods < 2:
         raise ValueError(
             f"DiD needs at least 4 units and 2 periods, got {n_units} units and "
-            f"{n_periods} periods."
+            f"{n_periods} periods. Each row is one unit (region, store, market) in one period; "
+            "aggregate customer- or event-level rows to that first, and note that a test with "
+            "one treated and one control region cannot give a valid standard error."
         )
     if not d.any():
         raise ValueError("No row is treated: 'treated' is 0 everywhere.")
     if (d == d[:, :1]).all():
         raise ValueError(
             "'treated' never changes within a unit, so there is no before/after contrast. Mark "
-            "'treated' 1 only in the periods where the unit actually received treatment."
+            "'treated' 1 only in the periods where the unit actually received treatment, not "
+            "for every period of a treated-group unit."
         )
     if (d == d[:1, :]).all():
         raise ValueError(
             "Every unit has the same 'treated' schedule, so it cannot be told apart from the "
-            "period effects. DiD needs units treated and untreated in the same period."
+            "period effects. DiD needs units treated and untreated in the same period. "
+            "'treated' marks unit-periods that received treatment (treated unit AND after "
+            "launch), not a post-period flag shared by every unit."
         )
     ever = d.any(axis=1)
     schedules = np.unique(d[ever], axis=0)
@@ -238,7 +243,9 @@ def _fit(panel: Panel) -> _Fit:
         lone = panel.units[int(np.argmax(informative & (denom <= 1e-9)))]
         raise ValueError(
             f"Unit {lone!r} alone determines the effect, so no cluster-robust standard error "
-            "exists. DiD needs at least two treated and two untreated units."
+            "exists. DiD needs at least two treated and two untreated units. With a single "
+            "treated unit (one state or city), use synthetic control or a placebo test across "
+            "the untreated units instead; ablift does not do these."
         )
     c = np.where(informative, 1.0 / np.sqrt(np.where(informative, denom, 1.0)), 0.0)
     scores = c * np.sum(d * residual, axis=1)

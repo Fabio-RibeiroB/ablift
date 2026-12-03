@@ -281,6 +281,12 @@ def _dict_reader_row(header: list[str], record: list[str]) -> dict[Any, Any]:
     return row
 
 
+_POSITIONAL_HINT = (
+    " Columns without --columns are read by position; for an export with extra or reordered "
+    "columns, map them by header with --columns role=header,... (see --help)."
+)
+
+
 def _is_blank_row(row: dict[str, Any]) -> bool:
     return all(is_blank(v) for v in row.values())
 
@@ -289,11 +295,15 @@ def _to_int(value: Any, field_name: str) -> int:
     if value is None or value == "":
         raise ValueError(f"Missing required integer field '{field_name}'.")
     if isinstance(value, bool):
-        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.")
+        raise ValueError(
+            f"Column '{field_name}' must be numeric, got {value!r}." + _POSITIONAL_HINT
+        )
     try:
         number = float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.") from None
+        raise ValueError(
+            f"Column '{field_name}' must be numeric, got {value!r}." + _POSITIONAL_HINT
+        ) from None
     if not number.is_integer():
         raise ValueError(f"Column '{field_name}' must be a whole number, got {value!r}.")
     return int(number)
@@ -305,7 +315,9 @@ def _to_float_or_none(value: Any, field_name: str = "value") -> float | None:
     try:
         return float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.") from None
+        raise ValueError(
+            f"Column '{field_name}' must be numeric, got {value!r}." + _POSITIONAL_HINT
+        ) from None
 
 
 def _find_control_column(
