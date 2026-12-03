@@ -9,9 +9,9 @@
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 
-**The A/B testing maths toolkit for agents and pipelines: analysis, power, sample size and data-quality checks in one CLI, with JSON in and JSON out.**
+**Rigorous A/B test statistics in one CLI, built for agents and pipelines. JSON in, JSON out.**
 
-ablift computes the numbers (lifts, intervals, posterior probabilities, e-values, p-values, power) so your agent can make decisions against its own requirements. It never forces a verdict; a rule-based recommendation is opt-in.
+Bayesian, sequential (mSPRT) and fixed-horizon analysis, geo and switchback tests, power, sample size and data-quality checks. ablift computes the numbers (lifts, intervals, posterior probabilities, e-values, p-values, power) so your agent can make decisions against its own requirements. It never forces a verdict; a rule-based recommendation is opt-in.
 
 ![ablift computing lifts, intervals and win probabilities for a three-variant test, then the smallest lift a planned test can detect](https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/docs/demo.svg)
 
@@ -100,7 +100,7 @@ Run `ablift <command> --help` for every option.
 ## Limitations
 
 - `recommendation` is `null` by default across all methods (including `bayesian`) until opted in via `--recommend` or `decision_policy.enabled = true`.
-- Inputs are aggregated snapshots without a built-in time dimension (novelty effects and time trends are not modeled); for repeated looks over cumulative snapshots, use `--method sequential --state`.
+- `ablift analyze` inputs are snapshots without a time dimension (novelty effects and time trends are not modeled); for repeated looks over cumulative snapshots, use `--method sequential --state`. Only `ablift did` reads a time panel, and it rejects staggered rollouts.
 - Aggregated ARPU inputs cannot be winsorized after aggregation (only a CV-based `heavy_tailed_revenue` warning is emitted); pass row-level revenue with `--winsorize Q` (and optionally `--bootstrap-samples N`) when whale outliers are present.
 - CUPED variance reduction currently supports `conversion_rate` and `arpu` primary metrics (not `ratio`).
 

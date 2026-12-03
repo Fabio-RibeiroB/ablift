@@ -215,3 +215,12 @@ def test_no_generated_artifacts_are_tracked() -> None:
         pytest.skip("not a git checkout")
     junk = re.compile(r"(^|/)(\.coverage|__pycache__|\.pytest_cache|.*\.egg-info|dist|build)(/|$)")
     assert not [f for f in tracked if junk.search(f)]
+
+
+def test_readme_tagline_is_the_short_package_description() -> None:
+    """PyPI, GitHub and the README show one description, short enough not to be cut off."""
+    description = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "description"
+    ]
+    assert len(description) <= 100, f"description is {len(description)} chars; keep it <= 100"
+    assert f"**{description}**" in README.read_text(encoding="utf-8")
