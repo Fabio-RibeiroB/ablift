@@ -4,7 +4,8 @@ import csv
 import io
 import math
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -132,17 +133,7 @@ def read_table(
         return _read_csv_lines(text, roles, variants=variants)
 
     if suffix in {".xlsx", ".xlsm"}:
-        from openpyxl import load_workbook
-
-        wb = load_workbook(filename=path, read_only=True, data_only=True)
-        if sheet is not None and sheet not in wb.sheetnames:
-            raise ValueError(
-                f"Sheet '{sheet}' not found. Available sheets: {', '.join(wb.sheetnames)}."
-            )
-        ws = wb[sheet] if sheet else wb.active
-        if ws is None:
-            raise ValueError("Workbook has no active sheet; pass --sheet.")
-        rows = list(ws.iter_rows(values_only=True))
+        rows = _read_sheet_rows(path, sheet)
         if len(rows) < 2:
             return []
         if roles is None:
@@ -161,6 +152,51 @@ def read_table(
         return drop_blank_rows(Table(columns, len(body), roles), variants=variants)
 
     raise ValueError("Unsupported file type. Use .csv or .xlsx/.xlsm")
+
+
+def _read_sheet_rows(path: str, sheet: str | None) -> list[tuple[Any, ...]]:
+    """Every row of one sheet of an .xlsx/.xlsm workbook, empty rows included.
+
+    A path that cannot be opened raises ``OSError``, as for CSV. A file that opens but cannot
+    be parsed as a workbook raises ``ValueError``.
+    """
+    from openpyxl import load_workbook
+
+    # Opened here so that an OSError from openpyxl can only be about the file's contents, and
+    # so that the handle is closed even when the workbook fails to load.
+    with open(path, "rb") as f:
+        with _workbook_errors(path):
+            wb = load_workbook(filename=f, read_only=True, data_only=True)
+        try:
+            if sheet is not None and sheet not in wb.sheetnames:
+                raise ValueError(
+                    f"Sheet '{sheet}' not found. Available sheets: {', '.join(wb.sheetnames)}."
+                )
+            ws = wb[sheet] if sheet else wb.active
+            if ws is None:
+                raise ValueError("Workbook has no active sheet; pass --sheet.")
+            # Read-only sheets are parsed as they are iterated, so damage can surface here.
+            with _workbook_errors(path):
+                return list(ws.iter_rows(values_only=True))
+        finally:
+            wb.close()
+
+
+@contextmanager
+def _workbook_errors(path: str) -> Iterator[None]:
+    """Turn whatever openpyxl raises on a bad workbook into one ``ValueError``."""
+    try:
+        yield
+    except MemoryError:
+        raise
+    except Exception as exc:
+        # openpyxl has no error type of its own for a damaged file: BadZipFile, KeyError (a
+        # missing archive member), OSError (no workbook part), zlib.error, EOFError, XML
+        # ParseError, TypeError and others all escape it.
+        detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        raise ValueError(
+            f"Could not read Excel workbook '{path}': {str(detail) or type(exc).__name__}"
+        ) from exc
 
 
 def _read_csv_lines(
