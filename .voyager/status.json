@@ -2,113 +2,113 @@
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
   "northStar": "A feature-rich, fast, statistically rigorous A/B testing CLI \u2014 backed by a sleek, zero-bloat codebase \u2014 that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-03T14:27:00Z",
-  "headingDeg": 2,
+  "updatedAt": "2026-12-03T21:35:00Z",
+  "headingDeg": 5,
   "wind": "tailwind",
   "plan": {
-    "done": 6,
+    "done": 7,
     "total": 10,
     "driftPrs": 0
   },
   "receipts": [
     {
-      "number": 137,
-      "title": "fix(cuped): preserve precision on high-offset row-level covariates",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/137",
-      "bucket": "on_plan",
-      "waypoint": "W7",
-      "reason": "W7: centered row-level CUPED moments for large offsets",
-      "additions": 980,
-      "deletions": 233
+      "number": 150,
+      "title": "docs(voyager): tick the W7 hardening waypoint",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/150",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs: ticked the W7 hardening waypoint",
+      "additions": 1,
+      "deletions": 1
     },
     {
-      "number": 136,
-      "title": "fix(connectors): report a clean error on corrupt Excel workbooks",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/136",
+      "number": 149,
+      "title": "chore(release): 0.7.1",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/149",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Release: published v0.7.1 bugfix and hardening release",
+      "additions": 20,
+      "deletions": 8
+    },
+    {
+      "number": 148,
+      "title": "fix(engine): let data-quality problems reach the verdict and flag a guessed control",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/148",
       "bucket": "on_plan",
       "waypoint": "W7",
-      "reason": "W7: clean CLI errors on corrupt Excel workbooks",
-      "additions": 236,
+      "reason": "W7: data-quality verdict gate and control_inferred flag",
+      "additions": 98,
+      "deletions": 6
+    },
+    {
+      "number": 147,
+      "title": "feat(connectors): flag duplicate and cross-arm units with an optional unit column",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/147",
+      "bucket": "on_plan",
+      "waypoint": "W7",
+      "reason": "W7: duplicate and cross-arm unit exposure checks",
+      "additions": 139,
+      "deletions": 6
+    },
+    {
+      "number": 146,
+      "title": "fix(errors): make the errors and docs that misled the dogfooding agent explain the next step",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/146",
+      "bucket": "on_plan",
+      "waypoint": "W7",
+      "reason": "W7: actionable CLI errors and docs from dogfooding",
+      "additions": 41,
+      "deletions": 13
+    },
+    {
+      "number": 142,
+      "title": "fix(connectors): use the arm named control as the control when no is_control column says",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/142",
+      "bucket": "on_plan",
+      "waypoint": "W7",
+      "reason": "W7: resolve arm named control before row order",
+      "additions": 100,
       "deletions": 12
     },
     {
-      "number": 135,
-      "title": "docs(voyager): chart next-horizon waypoints and tighten reefs",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/135",
+      "number": 141,
+      "title": "fix(release): pin the PyPI page's links to the release tag",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/141",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Docs: charted next-horizon waypoints and reefs",
-      "additions": 8,
-      "deletions": 3
+      "reason": "Release: pin packaged README and PyPI URLs to release tag",
+      "additions": 70,
+      "deletions": 0
     },
     {
-      "number": 134,
-      "title": "docs(voyager): tick the v0.7.0 release waypoint",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/134",
+      "number": 140,
+      "title": "docs: replace the logo with a pixel AB mark",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/140",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Docs: ticked the release waypoint",
+      "reason": "Docs: replace README logo with compact pixel AB mark",
       "additions": 1,
-      "deletions": 1
+      "deletions": 16
     },
     {
-      "number": 133,
-      "title": "chore(release): 0.7.0",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/133",
-      "bucket": "on_plan",
-      "waypoint": "W6",
-      "reason": "W6: released v0.7.0",
-      "additions": 30,
-      "deletions": 18
-    },
-    {
-      "number": 132,
-      "title": "docs(voyager): tick the difference-in-differences waypoint",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/132",
+      "number": 139,
+      "title": "docs(readme): resync the README and shorten the package description",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/139",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Docs: ticked the DiD waypoint",
-      "additions": 1,
-      "deletions": 1
+      "reason": "Docs: resync README and shorten PyPI description",
+      "additions": 13,
+      "deletions": 4
     },
     {
-      "number": 131,
-      "title": "feat(did): add a difference-in-differences panel reader",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/131",
-      "bucket": "on_plan",
-      "waypoint": "W5",
-      "reason": "W5: difference-in-differences panel reader",
-      "additions": 1172,
-      "deletions": 7
-    },
-    {
-      "number": 130,
-      "title": "docs(voyager): tick the multivariate CUPED waypoint",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/130",
+      "number": 138,
+      "title": "docs(voyager): add monolith, numerical, schema, and release reefs",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/138",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Docs: ticked the multivariate CUPED waypoint",
-      "additions": 1,
-      "deletions": 1
-    },
-    {
-      "number": 128,
-      "title": "feat(cuped): add multivariate CUPED, K-fold cross-fitting, and CUPED planning (#53)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/128",
-      "bucket": "on_plan",
-      "waypoint": "W4",
-      "reason": "W4: multivariate CUPED, cross-fitting and planning",
-      "additions": 3862,
-      "deletions": 191
-    },
-    {
-      "number": 127,
-      "title": "docs: add the voyager north star",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/127",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Docs: added the North Star",
-      "additions": 25,
+      "reason": "Docs: add monolith, numerical, schema, and docs-drift reefs",
+      "additions": 5,
       "deletions": 0
     }
   ]
