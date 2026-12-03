@@ -12,11 +12,12 @@ from typing import Any, NoReturn
 
 import numpy as np
 
-from .models import CrossFitCupedPayload
+from .models import CrossFitCupedPayload, RowCupedMomentsPayload
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
     compute_cross_fitted_cuped,
+    row_level_cuped_moments,
     row_level_tail_diagnostics,
     winsorize_pooled,
 )
@@ -824,26 +825,35 @@ def _populate_covariate_fields(
     variant_obj: dict[str, Any], y_arr: np.ndarray, x_mat: np.ndarray
 ) -> None:
     """Attach single- or multi-covariate CUPED sufficient statistics to ``variant_obj``."""
-    if x_mat.shape[1] == 1:
-        x_arr = x_mat[:, 0]
-        variant_obj["covariate_sum"] = float(np.sum(x_arr))
-        variant_obj["covariate_sum_squares"] = float(np.sum(x_arr * x_arr))
-        variant_obj["outcome_covariate_sum"] = float(np.sum(y_arr * x_arr))
-    else:
-        gram = x_mat.T @ x_mat
-        gram = 0.5 * (gram + gram.T)
-        variant_obj["covariate_sums"] = [float(v) for v in np.sum(x_mat, axis=0)]
-        variant_obj["covariate_gram"] = [[float(v) for v in row] for row in gram]
-        variant_obj["outcome_covariate_sums"] = [float(v) for v in (x_mat.T @ y_arr)]
+    # Sums that overflow are rejected by the engine's magnitude check.
+    with np.errstate(over="ignore", invalid="ignore"):
+        if x_mat.shape[1] == 1:
+            x_arr = x_mat[:, 0]
+            variant_obj["covariate_sum"] = float(np.sum(x_arr))
+            variant_obj["covariate_sum_squares"] = float(np.sum(x_arr * x_arr))
+            variant_obj["outcome_covariate_sum"] = float(np.sum(y_arr * x_arr))
+        else:
+            gram = x_mat.T @ x_mat
+            gram = 0.5 * (gram + gram.T)
+            variant_obj["covariate_sums"] = [float(v) for v in np.sum(x_mat, axis=0)]
+            variant_obj["covariate_gram"] = [[float(v) for v in row] for row in gram]
+            variant_obj["outcome_covariate_sums"] = [float(v) for v in (x_mat.T @ y_arr)]
 
 
-def _attach_cross_fit_cuped(
+def _attach_row_cuped(
     extra_interpretation: dict[str, Any],
     arms_data: list[tuple[str, bool, np.ndarray, np.ndarray]],
-    cuped_folds: int,
+    cuped_folds: int | None,
     raw_seed: Any,
     cov_cols: list[str],
 ) -> None:
+    """Attach what only the raw rows can give: centred moments and any cross-fitting."""
+    # An arm with no usable rows has no moments; the engine rejects its zero visitors.
+    if all(y.size for _, _, y, _ in arms_data):
+        origin, moments = row_level_cuped_moments([(name, y, x) for name, _, y, x in arms_data])
+        extra_interpretation["_cuped_row_moments"] = RowCupedMomentsPayload(origin, moments)
+    if cuped_folds is None:
+        return
     seed = 7 if raw_seed is None else int(raw_seed)
     cf_arms, cf_diag = compute_cross_fitted_cuped(
         arms_data,
@@ -965,7 +975,7 @@ def _build_payload_from_row_level(
             if any(arr is None for arr in raw_cov):
                 _raise_first_invalid(table, names, rows_by_variant, tuple(cov_cols))
             cov_converted = [arr for arr in raw_cov if arr is not None]
-        cf_arms_data: list[tuple[str, bool, np.ndarray, np.ndarray]] = []
+        cuped_data: list[tuple[str, bool, np.ndarray, np.ndarray]] = []
         for name, v_rows, positions in zip(
             names, rows_by_variant, positions_by_variant, strict=True
         ):
@@ -979,13 +989,12 @@ def _build_payload_from_row_level(
             if cov_converted:
                 x_mat = np.column_stack([arr[positions] for arr in cov_converted])
                 _populate_covariate_fields(variant_obj, y_arr, x_mat)
-                if cuped_folds is not None:
-                    cf_arms_data.append((name, is_control_by_name[name], y_arr, x_mat))
+                cuped_data.append((name, is_control_by_name[name], y_arr, x_mat))
             variants.append(variant_obj)
-        if cuped_folds is not None and cf_arms_data:
-            _attach_cross_fit_cuped(
+        if cuped_data:
+            _attach_row_cuped(
                 extra_interpretation,
-                cf_arms_data,
+                cuped_data,
                 cuped_folds,
                 defaults.get("random_seed"),
                 cov_cols,
@@ -1044,7 +1053,7 @@ def _build_payload_from_row_level(
 
         extra_interpretation["arpu_tail_diagnostics"] = row_level_tail_diagnostics(arrays)
 
-        cf_arms_data = []
+        cuped_data = []
         for name, arr in arrays.items():
             variant_obj = {
                 "name": name,
@@ -1057,13 +1066,12 @@ def _build_payload_from_row_level(
             if cov_cols:
                 x_mat = cov_mats[name]
                 _populate_covariate_fields(variant_obj, arr, x_mat)
-                if cuped_folds is not None:
-                    cf_arms_data.append((name, is_control_by_name[name], arr, x_mat))
+                cuped_data.append((name, is_control_by_name[name], arr, x_mat))
             variants.append(variant_obj)
-        if cuped_folds is not None and cf_arms_data:
-            _attach_cross_fit_cuped(
+        if cuped_data:
+            _attach_row_cuped(
                 extra_interpretation,
-                cf_arms_data,
+                cuped_data,
                 cuped_folds,
                 defaults.get("random_seed"),
                 cov_cols,

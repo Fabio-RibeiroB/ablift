@@ -506,6 +506,236 @@ def _constant_shift_threshold(
     return max(_mean_rounding_error(n1, mean1, n2, mean2), 10.0 * hidden_se)
 
 
+# A row-level column whose spread is within this many ulps of its mean is constant up to
+# rounding (0.3 beside 0.1 + 0.2).
+_ROW_CONSTANT_ULPS = 4
+
+
+class _CentredArm(NamedTuple):
+    """One arm's centred CUPED moments, from uncentred aggregates or from raw rows.
+
+    Covariate means are also held as offsets from an origin shared by all arms (0 for
+    aggregates), so differences between arms keep full precision on a large constant offset.
+    """
+
+    name: str
+    is_control: bool
+    n: int
+    y_mean: float
+    s_yy: float
+    x_mean: np.ndarray
+    x_offset: np.ndarray
+    x_offset_sum: np.ndarray
+    s_xx: np.ndarray
+    s_xy: np.ndarray
+    # Rounding bounds: a centred sum of squares at or below these is not evidence of variance.
+    y_tol: float
+    x_tol: np.ndarray
+    # Rounding error of ``x_mean`` beyond what summing ``x_offset`` adds.
+    x_mean_floor: np.ndarray
+
+
+class _PooledArms(NamedTuple):
+    n: int
+    x_offset: np.ndarray
+    s_yy: float
+    s_xx: np.ndarray
+    s_xy: np.ndarray
+    y_tol: float
+    x_tol: np.ndarray
+
+
+def _pool_arms(arms: Sequence[_CentredArm]) -> _PooledArms:
+    """Within-arm sums of the centred moments, and the pooled covariate mean offset."""
+    p = arms[0].x_offset.size
+    total_n = 0
+    total_x = np.zeros(p, dtype=float)
+    s_yy = 0.0
+    s_xx = np.zeros((p, p), dtype=float)
+    s_xy = np.zeros(p, dtype=float)
+    y_tol = 0.0
+    x_tol = np.zeros(p, dtype=float)
+    for arm in arms:
+        total_n += arm.n
+        total_x += arm.x_offset_sum
+        s_yy += arm.s_yy
+        s_xx += arm.s_xx
+        s_xy += arm.s_xy
+        y_tol += arm.y_tol
+        x_tol += arm.x_tol
+    return _PooledArms(total_n, total_x / max(total_n, 1), s_yy, s_xx, s_xy, y_tol, x_tol)
+
+
+def _row_arm(
+    name: str,
+    is_control: bool,
+    n: int,
+    y_mean: float,
+    s_yy: float,
+    origin: np.ndarray,
+    x_offset: np.ndarray,
+    s_xx: np.ndarray,
+    s_xy: np.ndarray,
+) -> _CentredArm:
+    """A centred arm from moments of raw rows, whose only noise is that of the values."""
+    ulps = _ROW_CONSTANT_ULPS * _EPS
+    x_mean = origin + x_offset
+    x_floor = ulps * np.abs(x_mean)
+    # Squared by multiplying: a float ``**`` raises OverflowError, and connectors get here
+    # before the engine has rejected values of unsupported magnitude.
+    y_floor = ulps * abs(y_mean)
+    return _CentredArm(
+        name,
+        is_control,
+        n,
+        y_mean,
+        s_yy,
+        x_mean,
+        x_offset,
+        x_offset * n,
+        s_xx,
+        s_xy,
+        y_tol=n * y_floor * y_floor,
+        x_tol=n * x_floor**2,
+        x_mean_floor=x_floor,
+    )
+
+
+def _centre_columns(values: np.ndarray, origin: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Column means of ``values - origin`` and the residuals about them, centred in two passes.
+
+    The second pass removes the rounding error of the first mean. Constant columns are exact.
+    """
+    shifted = values - origin
+    first = shifted.mean(axis=0)
+    residuals = shifted - first
+    second = residuals.mean(axis=0)
+    residuals -= second
+    constant = values.min(axis=0) == values.max(axis=0)
+    residuals[:, constant] = 0.0
+    return np.where(constant, shifted[0], first + second), residuals
+
+
+def _centre_values(values: np.ndarray) -> tuple[float, np.ndarray]:
+    """The mean of a 1D array and the residuals about it, centred as in :func:`_centre_columns`."""
+    mean = float(np.mean(values))
+    _, residuals = _centre_columns(values[:, None], np.array([mean]))
+    return mean, residuals[:, 0]
+
+
+def _centre_rows(
+    name: str, is_control: bool, y: np.ndarray, x: np.ndarray, origin: np.ndarray
+) -> _CentredArm:
+    """Centre one arm's outcomes ``y`` (n,) and covariates ``x`` (n, p)."""
+    y_mean, yc = _centre_values(y)
+    x_offset, xc = _centre_columns(x, origin)
+    s_xx = xc.T @ xc
+    return _row_arm(
+        name,
+        is_control,
+        int(y.size),
+        y_mean,
+        float(yc @ yc),
+        origin,
+        x_offset,
+        0.5 * (s_xx + s_xx.T),
+        xc.T @ yc,
+    )
+
+
+def row_level_cuped_moments(
+    arms: Sequence[tuple[str, np.ndarray, np.ndarray]],
+) -> tuple[list[float], dict[str, dict[str, Any]]]:
+    """Centred CUPED moments of raw rows: ``(covariate_origin, {name: moments})``.
+
+    Each entry of ``arms`` is ``(name, y, x)`` with ``x`` of shape ``(n, p)``. Subtracting
+    ``sum(x) ** 2 / n`` from ``sum(x * x)`` loses the whole spread of a covariate with a large
+    constant offset (a timestamp, a high account balance), so rows are centred directly.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        origin = np.mean(np.vstack([x for _, _, x in arms]), axis=0)
+        moments: dict[str, dict[str, Any]] = {}
+        for name, y, x in arms:
+            arm = _centre_rows(name, False, y, x, origin)
+            moments[name] = {
+                "n": arm.n,
+                "s_yy": arm.s_yy,
+                "x_offset": arm.x_offset.tolist(),
+                "s_xx": arm.s_xx.tolist(),
+                "s_xy": arm.s_xy.tolist(),
+            }
+    return origin.tolist(), moments
+
+
+def compute_row_level_cuped(
+    variants: Sequence[CupedSums] | Sequence[MultiCupedSums],
+    covariate_origin: Sequence[float],
+    arm_moments: dict[str, dict[str, Any]],
+    *,
+    covariate_names: Sequence[str] | None = None,
+) -> tuple[dict[str, CupedArm], dict[str, Any]]:
+    """CUPED from :func:`row_level_cuped_moments` instead of the uncentred sums in ``variants``.
+
+    The sums are only checked for magnitude: on a large offset their rounding error exceeds the
+    covariate's spread, so they can neither give nor validate the centred moments.
+    """
+    origin = np.asarray(covariate_origin, dtype=float)
+    p = origin.size
+    multi = False
+    arms: list[_CentredArm] = []
+    for entry in variants:
+        label = f"Variant {entry.name!r}"
+        if isinstance(entry, MultiCupedSums):
+            multi = True
+            sums = [
+                ("covariate_sums", entry.x_sums),
+                ("outcome_covariate_sums", entry.xy_sums),
+                *(("covariate_gram", row) for row in entry.x_gram),
+            ]
+            if len(entry.x_sums) != p:
+                raise ValueError(f"{label}: row-level CUPED moments do not match covariate_sums.")
+        else:
+            sums = [
+                ("covariate_sum", [entry.x_sum]),
+                ("covariate_sum_squares", [entry.x_sum_sq]),
+                ("outcome_covariate_sum", [entry.xy_sum]),
+            ]
+            if p != 1:
+                raise ValueError(f"{label}: row-level CUPED moments do not match covariate_sum.")
+        for field_name, values in [
+            ("outcome_sum", [entry.y_sum]),
+            ("outcome_sum_squares", [entry.y_sum_sq]),
+            *sums,
+        ]:
+            for value in values:
+                _check_finite_scalar(value, f"{label}: {field_name}")
+        if entry.n < 2:
+            raise ValueError(f"{label}: CUPED requires at least 2 visitors, got {entry.n!r}.")
+        moments = arm_moments.get(entry.name)
+        if moments is None:
+            raise ValueError(f"Row-level CUPED moments are missing for variant {entry.name!r}.")
+        if moments["n"] != entry.n:
+            raise ValueError(
+                f"Row-level CUPED count for variant {entry.name!r} does not match visitors."
+            )
+        arms.append(
+            _row_arm(
+                entry.name,
+                entry.is_control,
+                entry.n,
+                entry.y_sum / entry.n,
+                float(moments["s_yy"]),
+                origin,
+                np.asarray(moments["x_offset"], dtype=float),
+                np.asarray(moments["s_xx"], dtype=float),
+                np.asarray(moments["s_xy"], dtype=float),
+            )
+        )
+    if multi:
+        return _adjust_multivariate(arms, origin, validate_covariate_names(covariate_names, p))
+    return _adjust_univariate(arms, origin)
+
+
 def compute_cuped_adjustment(
     variants: list[CupedSums],
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
@@ -516,37 +746,61 @@ def compute_cuped_adjustment(
     so ``theta_hat`` is invariant to treatment-effect shifts in Y. The adjusted treatment
     effects equal the treatment coefficients of an OLS fit ``Y ~ arm + X`` (ANCOVA).
     """
-    centered: list[tuple[str, bool, int, float, float, float, float, float, float]] = []
-    total_n = 0
-    total_x = 0.0
-    pooled_s_yy = 0.0
-    pooled_s_xx = 0.0
-    pooled_s_xy = 0.0
-    # Per-arm summation rounding bounds on the raw sums of squares: a pooled centred sum below
-    # this is rounding noise, not variance (issue #103). Purely relative, so unit-invariant.
-    y_tol = 0.0
-    x_tol = 0.0
-
+    arms: list[_CentredArm] = []
     for name, is_ctrl, n, y_sum, y_sum_sq, x_sum, x_sum_sq, xy_sum in variants:
         s_yy, s_xx, s_xy = validate_cuped_aggregates(
             n, y_sum, y_sum_sq, x_sum, x_sum_sq, xy_sum, label=f"Variant {name!r}"
         )
-        y_bar = y_sum / n
-        x_bar = x_sum / n
+        # Per-arm summation rounding bounds on the raw sums of squares: a pooled centred sum
+        # below this is rounding noise, not variance (issue #103). Purely relative.
         tol = _rounding_ss_tolerance(n)
-        arm_x_tol = tol * abs(x_sum_sq)
-        centered.append((name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy, arm_x_tol))
-        total_n += n
-        total_x += x_sum
-        pooled_s_yy += s_yy
-        pooled_s_xx += s_xx
-        pooled_s_xy += s_xy
-        y_tol += tol * abs(y_sum_sq)
-        x_tol += arm_x_tol
+        x_bar = np.array([x_sum / n])
+        arms.append(
+            _CentredArm(
+                name,
+                is_ctrl,
+                n,
+                y_sum / n,
+                s_yy,
+                x_bar,
+                x_bar,
+                np.array([float(x_sum)]),
+                np.array([[s_xx]]),
+                np.array([s_xy]),
+                y_tol=tol * abs(y_sum_sq),
+                x_tol=np.array([tol * abs(x_sum_sq)]),
+                x_mean_floor=np.zeros(1),
+            )
+        )
+    return _adjust_univariate(arms, np.zeros(1))
 
-    x_has_var = pooled_s_xx > x_tol
-    y_has_var = pooled_s_yy > y_tol
-    x_pool = total_x / max(total_n, 1)
+
+def _constant_covariate_threshold(control: _CentredArm, treatment: _CentredArm, j: int) -> float:
+    """Largest mean difference in covariate ``j`` that two constant-looking arms may show."""
+    return max(
+        _constant_shift_threshold(
+            control.n,
+            float(control.x_offset[j]),
+            float(control.x_tol[j]),
+            treatment.n,
+            float(treatment.x_offset[j]),
+            float(treatment.x_tol[j]),
+        ),
+        float(control.x_mean_floor[j]),
+        float(treatment.x_mean_floor[j]),
+    )
+
+
+def _adjust_univariate(
+    arms: Sequence[_CentredArm], origin: np.ndarray
+) -> tuple[dict[str, CupedArm], dict[str, Any]]:
+    pooled = _pool_arms(arms)
+    pooled_s_yy = pooled.s_yy
+    pooled_s_xx = float(pooled.s_xx[0, 0])
+    pooled_s_xy = float(pooled.s_xy[0])
+    x_has_var = pooled_s_xx > float(pooled.x_tol[0])
+    y_has_var = pooled_s_yy > pooled.y_tol
+    pool_offset = float(pooled.x_offset[0])
     theta = pooled_s_xy / pooled_s_xx if (x_has_var and y_has_var) else 0.0
 
     if x_has_var and y_has_var:
@@ -558,24 +812,26 @@ def compute_cuped_adjustment(
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
-    control_x: tuple[float, float, float, float, int] | None = None
-    treatment_xs: list[tuple[float, float, float, float, int]] = []
+    control: _CentredArm | None = None
+    treatments: list[_CentredArm] = []
 
-    for name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy, arm_x_tol in centered:
-        adj_mean = y_bar - theta * (x_bar - x_pool)
+    for arm in arms:
+        n = arm.n
+        s_yy, s_xx, s_xy = arm.s_yy, float(arm.s_xx[0, 0]), float(arm.s_xy[0])
+        adj_mean = arm.y_mean - theta * (float(arm.x_offset[0]) - pool_offset)
         adj_ss = max(s_yy - 2.0 * theta * s_xy + (theta * theta) * s_xx, 0.0)
         adj_var = adj_ss / (n - 1)
         x_var = s_xx / (n - 1)
         theta_x_se = abs(theta) * math.sqrt(x_var / n) if theta != 0.0 and x_var > 0.0 else 0.0
-        arm_stats[name] = CupedArm(
+        arm_stats[arm.name] = CupedArm(
             float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
         )
         total_adj_ss += adj_ss
 
-        if is_ctrl:
-            control_x = (x_bar, x_var, s_xx, arm_x_tol, n)
+        if arm.is_control:
+            control = arm
         else:
-            treatment_xs.append((x_bar, x_var, s_xx, arm_x_tol, n))
+            treatments.append(arm)
 
     if y_has_var:
         var_red_pct = min(max((1.0 - total_adj_ss / pooled_s_yy) * 100.0, 0.0), 100.0)
@@ -584,16 +840,21 @@ def compute_cuped_adjustment(
 
     # Pre-experiment covariate balance check (Bonferroni-adjusted across treatments).
     min_balance_p = 1.0
-    if control_x is not None and treatment_xs:
-        cx_bar, cx_var, cx_sxx, cx_tol, cn = control_x
-        n_treat = len(treatment_xs)
-        for tx_bar, tx_var, tx_sxx, tx_tol, tn in treatment_xs:
-            se_x_sq = (cx_var / cn) + (tx_var / tn)
-            diff_x = tx_bar - cx_bar
+    if control is not None and treatments:
+        cn = control.n
+        c_sxx = float(control.s_xx[0, 0])
+        n_treat = len(treatments)
+        for treatment in treatments:
+            tn = treatment.n
+            t_sxx = float(treatment.s_xx[0, 0])
+            se_x_sq = (c_sxx / (cn - 1) / cn) + (t_sxx / (tn - 1) / tn)
+            diff_x = float(treatment.x_offset[0]) - float(control.x_offset[0])
             # Per pair: another, much larger arm must not make these two look constant.
-            is_const = (cx_sxx <= cx_tol and tx_sxx <= tx_tol) or se_x_sq <= 0.0
+            is_const = (
+                c_sxx <= float(control.x_tol[0]) and t_sxx <= float(treatment.x_tol[0])
+            ) or se_x_sq <= 0.0
             if is_const:
-                shift = _constant_shift_threshold(cn, cx_bar, cx_tol, tn, tx_bar, tx_tol)
+                shift = _constant_covariate_threshold(control, treatment, 0)
                 raw_p = 1.0 if abs(diff_x) <= shift else 0.0
             else:
                 z = diff_x / math.sqrt(se_x_sq)
@@ -606,7 +867,7 @@ def compute_cuped_adjustment(
         "theta": float(theta),
         "r_squared": float(r_squared),
         "variance_reduction_pct": float(var_red_pct),
-        "pooled_covariate_mean": float(x_pool),
+        "pooled_covariate_mean": float(origin[0] + pool_offset),
         "covariate_balance_p_value": float(min_balance_p),
         "covariate_imbalanced": bool(min_balance_p < 0.001),
     }
@@ -939,25 +1200,26 @@ def _krishnamoorthy_yu_df(parts: list[tuple[np.ndarray, int]]) -> float:
 
 
 def _multivariate_balance_diagnostics(
-    control_x: tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray] | None,
-    treatment_xs: list[tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray]],
-    p: int,
+    control: _CentredArm | None,
+    treatments: Sequence[_CentredArm],
     pooled_s_xx: np.ndarray,
     pooled_dof: int,
 ) -> tuple[float, list[float]]:
     """Bonferroni-adjusted joint Hotelling T^2 / F balance p-value and per-covariate z-test p-values."""
+    p = pooled_s_xx.shape[0]
     min_joint_p = 1.0
     per_cov_p = [1.0] * p
-    if control_x is None or not treatment_xs:
+    if control is None or not treatments:
         return min_joint_p, per_cov_p
 
-    cx_bar, cx_sxx, cn, cx_tol, cx_bar_s = control_x
+    cn, cx_sxx, cx_tol = control.n, control.s_xx, control.x_tol
     c_cov_mean = cx_sxx / (cn * (cn - 1))
-    n_treat = len(treatment_xs)
+    n_treat = len(treatments)
     nd = NormalDist()
 
-    for tx_bar, tx_sxx, tn, tx_tol, tx_bar_s in treatment_xs:
-        d = tx_bar_s - cx_bar_s
+    for treatment in treatments:
+        tn, tx_sxx, tx_tol = treatment.n, treatment.s_xx, treatment.x_tol
+        d = treatment.x_offset - control.x_offset
         v_mat = c_cov_mean + tx_sxx / (tn * (tn - 1))
         v_mat = 0.5 * (v_mat + v_mat.T)
         diag_v = np.diag(v_mat)
@@ -970,9 +1232,7 @@ def _multivariate_balance_diagnostics(
                 float(cx_sxx[j, j]) <= float(cx_tol[j]) and float(tx_sxx[j, j]) <= float(tx_tol[j])
             ) or se_sq <= 0.0
             is_const[j] = const_j
-            mean_tol[j] = _constant_shift_threshold(
-                cn, float(cx_bar[j]), float(cx_tol[j]), tn, float(tx_bar[j]), float(tx_tol[j])
-            )
+            mean_tol[j] = _constant_covariate_threshold(control, treatment, j)
 
         # Per-covariate univariate normal z-test (matches single-covariate CUPED identically).
         for j in range(p):
@@ -1107,17 +1367,7 @@ def compute_multivariate_cuped_adjustment(
     p = len(first_sums)
     names = validate_covariate_names(covariate_names, p)
 
-    centered: list[
-        tuple[str, bool, int, float, np.ndarray, float, np.ndarray, np.ndarray, np.ndarray]
-    ] = []
-    total_n = 0
-    total_x = np.zeros(p, dtype=float)
-    pooled_s_yy = 0.0
-    pooled_s_xx = np.zeros((p, p), dtype=float)
-    pooled_s_xy = np.zeros(p, dtype=float)
-    y_tol = 0.0
-    x_tol = np.zeros(p, dtype=float)
-
+    arms: list[_CentredArm] = []
     for entry in variants:
         if (
             isinstance(entry.x_sums, (str, bytes))
@@ -1137,25 +1387,36 @@ def compute_multivariate_cuped_adjustment(
             label=f"Variant {entry.name!r}",
         )
         x_sums_arr = np.asarray(entry.x_sums, dtype=float)
-        y_bar = entry.y_sum / entry.n
         x_bar = x_sums_arr / entry.n
         tol = _rounding_ss_tolerance(entry.n)
         gram_diag = np.array([abs(float(entry.x_gram[j][j])) for j in range(p)], dtype=float)
-        arm_x_tol = tol * gram_diag
-        centered.append(
-            (entry.name, entry.is_control, entry.n, y_bar, x_bar, s_yy, s_xx, s_xy, arm_x_tol)
+        arms.append(
+            _CentredArm(
+                entry.name,
+                entry.is_control,
+                entry.n,
+                entry.y_sum / entry.n,
+                s_yy,
+                x_bar,
+                x_bar,
+                x_sums_arr,
+                s_xx,
+                s_xy,
+                y_tol=tol * abs(entry.y_sum_sq),
+                x_tol=tol * gram_diag,
+                x_mean_floor=np.zeros(p),
+            )
         )
-        total_n += entry.n
-        total_x += x_sums_arr
-        pooled_s_yy += s_yy
-        pooled_s_xx += s_xx
-        pooled_s_xy += s_xy
-        y_tol += tol * abs(entry.y_sum_sq)
-        x_tol += arm_x_tol
+    return _adjust_multivariate(arms, np.zeros(p), names)
 
-    n_arms = len(variants)
-    pooled_dof = total_n - n_arms
-    x_pool = total_x / max(total_n, 1)
+
+def _adjust_multivariate(
+    arms: Sequence[_CentredArm], origin: np.ndarray, names: list[str]
+) -> tuple[dict[str, CupedArm], dict[str, Any]]:
+    p = origin.size
+    total_n, pool_offset, pooled_s_yy, pooled_s_xx, pooled_s_xy, y_tol, x_tol = _pool_arms(arms)
+    pooled_dof = total_n - len(arms)
+    x_pool = origin + pool_offset
     y_has_var = pooled_s_yy > y_tol
 
     theta, effective_rank = _solve_scaled_ols(pooled_s_xx, pooled_s_xy, pooled_s_yy, y_tol, x_tol)
@@ -1175,11 +1436,12 @@ def compute_multivariate_cuped_adjustment(
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss_raw = 0.0
     total_adj_ss = 0.0
-    control_x: tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray] | None = None
-    treatment_xs: list[tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray]] = []
+    control: _CentredArm | None = None
+    treatments: list[_CentredArm] = []
 
-    for name, is_ctrl, n, y_bar, x_bar, s_yy, s_xx, s_xy, arm_x_tol in centered:
-        adj_mean = y_bar - float(theta @ (x_bar - x_pool))
+    for arm in arms:
+        n, s_yy, s_xx, s_xy = arm.n, arm.s_yy, arm.s_xx, arm.s_xy
+        adj_mean = arm.y_mean - float(theta @ (arm.x_offset - pool_offset))
         adj_ss_raw = max(
             s_yy - 2.0 * float(theta @ s_xy) + float(theta @ (s_xx @ theta)),
             0.0,
@@ -1188,18 +1450,18 @@ def compute_multivariate_cuped_adjustment(
         adj_var = adj_ss / (n - 1)
         var_theta_x = max(float(theta @ (s_xx @ theta)), 0.0) / (n * (n - 1))
         theta_x_se = math.sqrt(var_theta_x) if var_theta_x > 0.0 else 0.0
-        arm_stats[name] = CupedArm(
+        arm_stats[arm.name] = CupedArm(
             float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
         )
         total_adj_ss_raw += adj_ss_raw
         total_adj_ss += adj_ss
 
-        if is_ctrl:
-            control_x = (x_bar, s_xx, n, arm_x_tol, x_bar)
+        if arm.is_control:
+            control = arm
         else:
-            treatment_xs.append((x_bar, s_xx, n, arm_x_tol, x_bar))
+            treatments.append(arm)
 
-    if y_has_var:
+    if y_has_var and effective_rank > 0:
         r_squared = min(max(1.0 - total_adj_ss_raw / pooled_s_yy, 0.0), 1.0)
         adjusted_r_squared = 1.0 - total_adj_ss / pooled_s_yy
         var_red_pct = min(max(adjusted_r_squared * 100.0, 0.0), 100.0)
@@ -1209,7 +1471,7 @@ def compute_multivariate_cuped_adjustment(
         var_red_pct = 0.0
 
     min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
-        control_x, treatment_xs, p, pooled_s_xx, total_n - len(centered)
+        control, treatments, pooled_s_xx, pooled_dof
     )
     per_cov_diag = _per_covariate_diagnostics(
         names,
@@ -1241,12 +1503,8 @@ def compute_multivariate_cuped_adjustment(
     return arm_stats, diagnostics
 
 
-# Centered row-level sum-of-squares rounding factor: subtracting the sample mean before
-# squaring gives error O(eps^2 * sum(x^2)), avoiding catastrophic cancellation on large offsets
-# (1e6-1e9) while still screening exact constant columns cleanly.
-_CENTERED_SS_TOL = (64.0 * _EPS) ** 2
-
-
+# Overflow shows up as inf or NaN moments, which the engine rejects by name.
+@np.errstate(over="ignore", invalid="ignore", divide="ignore")
 def compute_cross_fitted_cuped(
     arms_data: Sequence[tuple[str, bool, np.ndarray, np.ndarray]],
     *,
@@ -1322,110 +1580,79 @@ def compute_cross_fitted_cuped(
     fold_ranks: list[int] = []
 
     for f in range(n_folds):
-        # Shift by training-fold origin before forming sums and Gram matrices so large
-        # covariate/outcome offsets (1e6-1e9) suffer zero catastrophic cancellation.
+        # Centre about the training-fold origin, so large covariate offsets lose no precision.
         x_origin_f = np.mean(
             np.vstack([x_arr[fold_ids[name] != f] for name, _, _, x_arr in parsed_arms]),
             axis=0,
         )
-        tr_total_n = 0
-        tr_total_x_s = np.zeros(p, dtype=float)
-        tr_s_yy = 0.0
-        tr_s_xx = np.zeros((p, p), dtype=float)
-        tr_s_xy = np.zeros(p, dtype=float)
-        tr_y_tol = 0.0
-        tr_x_tol = np.zeros(p, dtype=float)
+        train = _pool_arms(
+            [
+                _centre_rows(
+                    name,
+                    is_ctrl,
+                    y_arr[fold_ids[name] != f],
+                    x_arr[fold_ids[name] != f],
+                    x_origin_f,
+                )
+                for name, is_ctrl, y_arr, x_arr in parsed_arms
+            ]
+        )
 
-        for name, _, y_arr, x_arr in parsed_arms:
-            tr_mask = fold_ids[name] != f
-            y_tr = y_arr[tr_mask]
-            x_tr = x_arr[tr_mask]
-            n_tr = int(y_tr.size)
-            yc = y_tr - float(np.mean(y_tr))
-            x_tr_s = x_tr - x_origin_f
-            xc = x_tr_s - np.mean(x_tr_s, axis=0)
-            tr_total_n += n_tr
-            tr_total_x_s += np.sum(x_tr_s, axis=0)
-            tr_s_yy += float(yc @ yc)
-            tr_s_xx += xc.T @ xc
-            tr_s_xy += xc.T @ yc
-            tr_y_tol += _CENTERED_SS_TOL * float(np.sum(y_tr * y_tr))
-            tr_x_tol += _CENTERED_SS_TOL * np.sum(x_tr * x_tr, axis=0)
-
-        tr_s_xx = 0.5 * (tr_s_xx + tr_s_xx.T)
-        tr_dof = tr_total_n - n_arms
-        theta_f, rank_f = _solve_scaled_ols(tr_s_xx, tr_s_xy, tr_s_yy, tr_y_tol, tr_x_tol)
+        tr_dof = train.n - n_arms
+        theta_f, rank_f = _solve_scaled_ols(
+            train.s_xx, train.s_xy, train.s_yy, train.y_tol, train.x_tol
+        )
         if rank_f > 0 and tr_dof <= rank_f:
             raise ValueError(
                 f"Cross-fitted CUPED with {p} covariates (rank {rank_f}) and {n_folds} folds "
                 f"has too many covariates for the training-fold sample size "
                 f"(pooled training degrees of freedom {tr_dof} must exceed {rank_f})."
             )
-        x_pool_f_s = tr_total_x_s / max(tr_total_n, 1)
         fold_thetas.append(theta_f)
         fold_ranks.append(rank_f)
 
         for name, _, y_arr, x_arr in parsed_arms:
             val_mask = fold_ids[name] == f
-            g_val = ((x_arr[val_mask] - x_origin_f) - x_pool_f_s) @ theta_f
+            g_val = ((x_arr[val_mask] - x_origin_f) - train.x_offset) @ theta_f
             g_hat_by_arm[name][val_mask] = g_val
             y_adj_by_arm[name][val_mask] = y_arr[val_mask] - g_val
 
     # Full-sample moments for diagnostics and balance test, plus out-of-fold CupedArm summaries.
     x_origin_all = np.mean(np.vstack([x_arr for _, _, _, x_arr in parsed_arms]), axis=0)
+    arms = [
+        _centre_rows(name, is_ctrl, y_arr, x_arr, x_origin_all)
+        for name, is_ctrl, y_arr, x_arr in parsed_arms
+    ]
+    total_n, pool_offset, pooled_s_yy, pooled_s_xx, pooled_s_xy, y_tol, x_tol = _pool_arms(arms)
     arm_stats: dict[str, CupedArm] = {}
-    total_n = 0
-    total_x_s = np.zeros(p, dtype=float)
-    pooled_s_yy = 0.0
-    pooled_s_xx = np.zeros((p, p), dtype=float)
-    pooled_s_xy = np.zeros(p, dtype=float)
-    y_tol = 0.0
-    x_tol = np.zeros(p, dtype=float)
     total_adj_ss = 0.0
-    control_x: tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray] | None = None
-    treatment_xs: list[tuple[np.ndarray, np.ndarray, int, np.ndarray, np.ndarray]] = []
+    control: _CentredArm | None = None
+    treatments: list[_CentredArm] = []
 
-    for name, is_ctrl, y_arr, x_arr in parsed_arms:
-        n_k = int(y_arr.size)
-        yc = y_arr - float(np.mean(y_arr))
-        x_arr_s = x_arr - x_origin_all
-        x_bar_s = np.mean(x_arr_s, axis=0)
-        x_bar = x_origin_all + x_bar_s
-        xc = x_arr_s - x_bar_s
-        s_yy_k = float(yc @ yc)
-        s_xx_k = 0.5 * (xc.T @ xc + (xc.T @ xc).T)
-        s_xy_k = xc.T @ yc
-        arm_x_tol = _CENTERED_SS_TOL * np.sum(x_arr * x_arr, axis=0)
-        total_n += n_k
-        total_x_s += np.sum(x_arr_s, axis=0)
-        pooled_s_yy += s_yy_k
-        pooled_s_xx += s_xx_k
-        pooled_s_xy += s_xy_k
-        y_tol += _CENTERED_SS_TOL * float(np.sum(y_arr * y_arr))
-        x_tol += arm_x_tol
-
-        y_adj = y_adj_by_arm[name]
-        g_hat = g_hat_by_arm[name]
-        adj_mean = float(np.mean(y_adj))
-        adj_c = y_adj - adj_mean
+    for arm in arms:
+        n_k = arm.n
+        y_adj = y_adj_by_arm[arm.name]
+        g_hat = g_hat_by_arm[arm.name]
+        # Centred like the outcomes, so an unadjusted arm's two sums of squares agree.
+        adj_mean, adj_c = _centre_values(y_adj)
         adj_ss = float(adj_c @ adj_c)
         adj_var = adj_ss / (n_k - 1)
-        g_c = g_hat - float(np.mean(g_hat))
+        _, g_c = _centre_values(g_hat)
         var_g = float(g_c @ g_c) / (n_k * (n_k - 1))
         theta_x_se = math.sqrt(var_g) if var_g > 0.0 else 0.0
-        arm_stats[name] = CupedArm(adj_mean, adj_var, adj_ss, n_k, theta_x_se)
+        arm_stats[arm.name] = CupedArm(adj_mean, adj_var, adj_ss, n_k, theta_x_se)
         total_adj_ss += adj_ss
 
-        if is_ctrl:
-            control_x = (x_bar, s_xx_k, n_k, arm_x_tol, x_bar_s)
+        if arm.is_control:
+            control = arm
         else:
-            treatment_xs.append((x_bar, s_xx_k, n_k, arm_x_tol, x_bar_s))
+            treatments.append(arm)
 
-    x_pool = x_origin_all + total_x_s / max(total_n, 1)
+    x_pool = x_origin_all + pool_offset
     theta_avg = np.mean(fold_thetas, axis=0)
     effective_rank = int(round(float(np.mean(fold_ranks))))
-    y_has_var = pooled_s_yy > y_tol
-    if y_has_var:
+    # With no usable covariate in any fold the outcomes are unadjusted: exactly no reduction.
+    if pooled_s_yy > y_tol and any(fold_ranks):
         oof_r2 = 1.0 - total_adj_ss / pooled_s_yy
         r_squared = min(max(oof_r2, 0.0), 1.0)
         var_red_pct = min(max(oof_r2 * 100.0, 0.0), 100.0)
@@ -1435,7 +1662,7 @@ def compute_cross_fitted_cuped(
         var_red_pct = 0.0
 
     min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
-        control_x, treatment_xs, p, pooled_s_xx, total_n - n_arms
+        control, treatments, pooled_s_xx, total_n - n_arms
     )
     per_cov_diag = _per_covariate_diagnostics(
         names,

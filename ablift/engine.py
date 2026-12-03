@@ -29,6 +29,7 @@ from .models import (
     InteractionResult,
     NigPrior,
     Recommendation,
+    RowCupedMomentsPayload,
     SecondaryMetricInput,
     SecondaryMetricResult,
     SrmResult,
@@ -54,6 +55,7 @@ from .stats import (
     chi2_survival,
     compute_cuped_adjustment,
     compute_multivariate_cuped_adjustment,
+    compute_row_level_cuped,
     default_guardrail_sequential_tau,
     default_sequential_tau,
     default_sequential_tau_is_degenerate,
@@ -249,16 +251,7 @@ def _compute_cuped_for_input(
                     xy_sums=variant.outcome_covariate_sums,
                 )
             )
-        cross_fit = _load_cross_fit_cuped(inp)
-        if cross_fit is not None:
-            # Still validate aggregate sufficient statistics for consistency.
-            compute_multivariate_cuped_adjustment(
-                multi_entries, covariate_names=inp.covariate_names
-            )
-            return cross_fit
-        return compute_multivariate_cuped_adjustment(
-            multi_entries, covariate_names=inp.covariate_names
-        )
+        return _adjust_cuped(inp, multi_entries)
 
     if inp.covariate_names is not None:
         validate_covariate_names(inp.covariate_names, 1)
@@ -291,11 +284,30 @@ def _compute_cuped_for_input(
                 xy_sum=variant.outcome_covariate_sum,
             )
         )
+    return _adjust_cuped(inp, entries)
+
+
+def _adjust_cuped(
+    inp: AnalysisInput, entries: list[CupedSums] | list[MultiCupedSums]
+) -> tuple[dict[str, CupedArm], dict[str, Any]]:
+    """Adjust from the raw rows' centred moments when present, else from the aggregates.
+
+    Cross-fitted results replace the in-sample ones, which are computed first either way so
+    that inconsistent or oversized inputs are rejected by name.
+    """
+    rows = inp.cuped_row_moments
+    if rows is not None:
+        in_sample = compute_row_level_cuped(
+            entries, rows.covariate_origin, rows.arms, covariate_names=inp.covariate_names
+        )
+    elif _has_multi_cuped(inp.variants):
+        in_sample = compute_multivariate_cuped_adjustment(
+            cast("list[MultiCupedSums]", entries), covariate_names=inp.covariate_names
+        )
+    else:
+        in_sample = compute_cuped_adjustment(cast("list[CupedSums]", entries))
     cross_fit = _load_cross_fit_cuped(inp)
-    if cross_fit is not None:
-        compute_cuped_adjustment(entries)
-        return cross_fit
-    return compute_cuped_adjustment(entries)
+    return in_sample if cross_fit is None else cross_fit
 
 
 def _ratio_mean_and_var(variant: VariantInput) -> tuple[float, float]:
@@ -668,14 +680,31 @@ def _aggregate_variants_from_strata(strata: list[StratumInput]) -> list[VariantI
     return aggregated
 
 
+# ``input_interpretation`` keys that carry row-level results from connectors to the engine.
+# Only the Python carrier type is accepted, so JSON input can never supply them.
+_INTERNAL_CARRIERS: dict[str, tuple[type, str]] = {
+    "_cuped_cross_fit": (CrossFitCupedPayload, "cross-fitting"),
+    "_cuped_row_moments": (RowCupedMomentsPayload, "CUPED moments"),
+}
+
+
+def _reserved_key_error(key: str) -> ValueError:
+    return ValueError(
+        f"'{key}' is reserved for internal row-level {_INTERNAL_CARRIERS[key][1]} and "
+        "cannot be supplied in JSON."
+    )
+
+
+def _public_interpretation(interpretation: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in interpretation.items() if k not in _INTERNAL_CARRIERS}
+
+
 def _parse_payload(payload: dict) -> AnalysisInput:
     if not isinstance(payload, dict):
         raise ValueError("Input must be a JSON object.")
-    if "_cuped_cross_fit" in payload:
-        raise ValueError(
-            "'_cuped_cross_fit' is reserved for internal row-level cross-fitting and "
-            "cannot be supplied in JSON."
-        )
+    for key in _INTERNAL_CARRIERS:
+        if key in payload:
+            raise _reserved_key_error(key)
     unknown_top = sorted(set(payload) - _ALLOWED_PAYLOAD_KEYS)
     if unknown_top:
         raise ValueError(
@@ -757,22 +786,17 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     threshold_payload = payload.get("decision_thresholds")
     method = payload.get("method") or "bayesian"
     raw_interpretation = payload.get("input_interpretation") or {}
-    cross_fit_cuped: CrossFitCupedPayload | None = None
-    if isinstance(raw_interpretation, dict) and "_cuped_cross_fit" in raw_interpretation:
-        raw_cf = raw_interpretation["_cuped_cross_fit"]
-        if not isinstance(raw_cf, CrossFitCupedPayload):
-            raise ValueError(
-                "'_cuped_cross_fit' is reserved for internal row-level cross-fitting and "
-                "cannot be supplied in JSON."
-            )
-        cross_fit_cuped = raw_cf
-        input_interpretation = {
-            k: v for k, v in raw_interpretation.items() if k != "_cuped_cross_fit"
-        }
+    carriers: dict[str, Any] = {}
+    if isinstance(raw_interpretation, dict):
+        for key, (carrier_type, _) in _INTERNAL_CARRIERS.items():
+            if key in raw_interpretation:
+                if not isinstance(raw_interpretation[key], carrier_type):
+                    raise _reserved_key_error(key)
+                carriers[key] = raw_interpretation[key]
+        input_interpretation = _public_interpretation(raw_interpretation)
     else:
-        input_interpretation = (
-            dict(raw_interpretation) if isinstance(raw_interpretation, dict) else raw_interpretation
-        )
+        input_interpretation = raw_interpretation
+    cross_fit_cuped: CrossFitCupedPayload | None = carriers.get("_cuped_cross_fit")
     _reject_unused_sampling_settings(
         payload, method, input_interpretation, cross_fit_cuped=cross_fit_cuped
     )
@@ -832,6 +856,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         strata=strata,
         covariate_names=payload.get("covariate_names"),
         cross_fit_cuped=cross_fit_cuped,
+        cuped_row_moments=carriers.get("_cuped_row_moments"),
     )
 
 
@@ -1236,6 +1261,12 @@ def validate_input(inp: AnalysisInput) -> None:
         if not _has_cuped(inp.variants):
             raise ValueError("Cross-fitted CUPED requires CUPED covariate fields on variants.")
 
+    if inp.cuped_row_moments is not None:
+        if not isinstance(inp.cuped_row_moments, RowCupedMomentsPayload):
+            raise ValueError("Invalid row-level CUPED moments.")
+        if not _has_cuped(inp.variants):
+            raise ValueError("Row-level CUPED moments require CUPED covariate fields on variants.")
+
     for item in inp.guardrails:
         _validate_guardrail_item(inp, item)
 
@@ -1305,6 +1336,9 @@ def compute_input_hash(inp: AnalysisInput) -> str:
             "seed": inp.cross_fit_cuped.seed,
             "arms": inp.cross_fit_cuped.arms,
         }
+    if inp.cuped_row_moments is not None:
+        # The uncentred sums on the variants cannot tell apart large-offset covariates.
+        canonical_payload["cuped_row_moments"] = asdict(inp.cuped_row_moments)
     canonical_json = json.dumps(
         canonical_payload,
         sort_keys=True,
@@ -1613,8 +1647,7 @@ def _analyze(
         )
     )
 
-    input_interpretation = dict(inp.input_interpretation)
-    input_interpretation.pop("_cuped_cross_fit", None)
+    input_interpretation = _public_interpretation(inp.input_interpretation)
     data_risk_flags: list[str] = []
     if not srm_result.passed:
         data_risk_flags.append("srm_detected")
@@ -3310,7 +3343,7 @@ def build_analysis_settings(
         inp.method, raw_interpretation or {}, cross_fit_cuped=inp.cross_fit_cuped
     )
     interpretation = (
-        {k: v for k, v in raw_interpretation.items() if k != "_cuped_cross_fit"}
+        _public_interpretation(raw_interpretation)
         if isinstance(raw_interpretation, dict)
         else raw_interpretation
     )
