@@ -1,1 +1,0 @@
-Updated `docs/pipeline-example.md` to use built-in sequential `--state` persistence in S3, tightened `AGENTS.md` with targeted `<important if>` blocks, and improved CI and local workflow efficiency (PR CI concurrency cancellation, parallel `make test` / `make test-fast`, and `PIE`/`C4`/`SIM` ruff lint checks).
