@@ -224,3 +224,22 @@ def test_readme_tagline_is_the_short_package_description() -> None:
     ]
     assert len(description) <= 100, f"description is {len(description)} chars; keep it <= 100"
     assert f"**{description}**" in README.read_text(encoding="utf-8")
+
+
+def test_release_pins_readme_links_to_the_tag() -> None:
+    """The PyPI page must show the released version's files, not whatever is on main."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from pin_readme_links import pin
+
+    readme = README.read_text(encoding="utf-8")
+    pinned = pin(readme, "v9.9.9")
+    assert "Fabio-RibeiroB/ablift/blob/main/" in readme
+    assert not re.search(r"Fabio-RibeiroB/ablift/(?:(?:blob|tree)/)?main/", pinned)
+    assert "raw.githubusercontent.com/Fabio-RibeiroB/ablift/v9.9.9/docs/logo.svg" in pinned
+    assert "astral-sh/ruff/main/" in pinned  # other repos' links are left alone
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "/tree/main/docs" in project
+    assert not re.search(r"Fabio-RibeiroB/ablift/(?:blob|tree)/main/", pin(project, "v9.9.9"))
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    pin_step = workflow.index("scripts/pin_readme_links.py")
+    assert pin_step < workflow.index("uv build"), "pin the README before building"

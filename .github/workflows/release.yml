@@ -45,8 +45,19 @@ jobs:
           uv sync --locked
           uv run pytest -q
 
+      - name: Pin README and project URLs to this tag, so the PyPI page matches the release
+        run: uv run python scripts/pin_readme_links.py "${GITHUB_REF_NAME}"
+
       - name: Build sdist and wheel
         run: uv build
+
+      - name: Check the PyPI description has no links to main
+        run: |
+          unzip -p dist/*.whl '*/METADATA' > metadata.txt
+          if grep -nE 'Fabio-RibeiroB/ablift/((blob|tree)/)?main/' metadata.txt; then
+            echo "The packaged README still links to main." >&2
+            exit 1
+          fi
 
       - name: Smoke-test the wheel in a clean environment
         run: |
