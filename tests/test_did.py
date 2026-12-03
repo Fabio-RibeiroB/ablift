@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,10 +13,12 @@ from scipy import stats as sps
 from test_schema import validate_json_schema
 
 from ablift.cli import cli
-from ablift.did import PANEL_ROLES, Panel, analyze_panel, build_panel
+from ablift.did import PANEL_ROLES, Panel, analyze_panel, build_panel, validate_panel
 from ablift.schemas import get_schema
 
 HEADERS = {role: role for role in PANEL_ROLES}
+GEO_CSV = str(Path(__file__).resolve().parents[1] / "examples" / "geo_panel.csv")
+GEO_ARGS = ["did", GEO_CSV, "--columns", "unit=region,period=week,outcome=sales,treated=live"]
 
 
 def _panel(outcome: np.ndarray, treated: np.ndarray) -> Panel:
@@ -361,3 +364,134 @@ def test_real_noise_on_a_huge_common_offset_is_not_zero_variance():
     assert "zero_variance" not in shifted["risk_flags"]
     flat = _geo(np.random.default_rng(10), noise=0.0)
     assert "zero_variance" in analyze_panel(_panel(flat.outcome + 1e9, flat.treated))["risk_flags"]
+
+
+SHARED_KEYS = ("schema_version", "method", "design", "alpha", "panel", "pre_trend")
+
+
+@pytest.mark.parametrize(
+    "panel",
+    [
+        _geo(np.random.default_rng(2)),
+        _geo(np.random.default_rng(2), trend=1.0),
+        _geo(np.random.default_rng(2), pre=1),
+        _geo(np.random.default_rng(2), n_treated=2),
+        _switchback(np.random.default_rng(7)),
+    ],
+    ids=["geo", "pre-trend-failed", "pre-trend-untested", "few-units", "switchback"],
+)
+def test_validate_agrees_with_the_analysis_without_estimating(panel):
+    checked, full = validate_panel(panel, alpha=0.1), analyze_panel(panel, alpha=0.1)
+    assert validate_json_schema(checked, get_schema("did-validate-output")) == []
+    assert checked["valid"] is True and "effect" not in checked
+    assert {k: checked[k] for k in SHARED_KEYS} == {k: full[k] for k in SHARED_KEYS}
+    assert checked["risk_flags"] == full["risk_flags"]
+
+
+def test_validate_never_fits_the_effect(monkeypatch):
+    def no_fit(panel):
+        raise AssertionError("validate_panel must not fit the effect")
+
+    monkeypatch.setattr("ablift.did._fit", no_fit)
+    assert validate_panel(_geo(np.random.default_rng(2)))["valid"] is True
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        lambda i, t: np.zeros((i.size, t.size)),
+        lambda i, t: np.full((i.size, t.size), 7.3),
+        lambda i, t: 1e9 + 0.1 * i[:, None] + 0.7 * t[None, :],
+    ],
+    ids=["zero", "constant", "additive-on-a-huge-offset"],
+)
+def test_validate_flags_an_outcome_with_nothing_left_to_explain(outcome):
+    treated = _geo(np.random.default_rng(0)).treated
+    panel = _panel(outcome(np.arange(14.0), np.arange(10.0)), treated)
+    assert "zero_variance" in validate_panel(panel)["risk_flags"]
+    assert "zero_variance" in analyze_panel(panel)["risk_flags"]
+
+
+@pytest.mark.parametrize("offset", [0.0, 1e14])
+def test_validate_does_not_call_real_noise_zero_variance(offset):
+    panel = _geo(np.random.default_rng(10))
+    assert (
+        "zero_variance"
+        not in validate_panel(_panel(panel.outcome + offset, panel.treated))["risk_flags"]
+    )
+
+
+@pytest.mark.parametrize("scale", [1e-300, 1e140])
+def test_validate_does_not_depend_on_the_unit(scale):
+    panel = _geo(np.random.default_rng(9), trend=1.0)
+    base = validate_panel(panel)
+    other = validate_panel(_panel(panel.outcome * scale, panel.treated))
+    assert other["risk_flags"] == base["risk_flags"]
+    expected = base["pre_trend"]["slope_difference"] * scale
+    assert other["pre_trend"]["slope_difference"] == pytest.approx(expected, rel=1e-9, abs=0)
+
+
+@pytest.mark.parametrize("run", [validate_panel, analyze_panel])
+@pytest.mark.parametrize("bad", [math.nan, math.inf, 1e200])
+def test_unusable_outcomes_are_rejected(run, bad):
+    panel = _geo(np.random.default_rng(0))
+    panel.outcome[0, 0] = bad
+    with pytest.raises(ValueError, match="finite"):
+        run(panel)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0, math.nan])
+def test_validate_rejects_a_bad_alpha(alpha):
+    with pytest.raises(ValueError, match="alpha"):
+        validate_panel(_geo(np.random.default_rng(0)), alpha=alpha)
+
+
+@pytest.mark.parametrize(
+    ("treated", "message"),
+    [
+        ([[0, 1, 1, 1], [0, 0, 1, 1], [0] * 4, [0] * 4], "Staggered"),
+        ([[0, 0, 1, 1], [0] * 4, [0] * 4, [0] * 4], "alone determines"),
+    ],
+)
+def test_validate_rejects_unsupported_designs(treated, message):
+    d = np.array(treated, dtype=bool)
+    with pytest.raises(ValueError, match=message):
+        validate_panel(_panel(np.random.default_rng(0).standard_normal(d.shape), d))
+
+
+def test_cli_validate_only_on_the_example_panel(tmp_path):
+    out = tmp_path / "check.json"
+    res = CliRunner().invoke(cli, [*GEO_ARGS, "--validate-only", "--output", str(out)])
+    assert res.exit_code == 0, res.output
+    result = json.loads(out.read_text())
+    assert validate_json_schema(result, get_schema("did-validate-output")) == []
+    assert result["valid"] is True and result["design"] == "common_timing"
+    assert "effect" not in result
+
+
+@pytest.mark.parametrize(
+    ("panel", "flag"),
+    [
+        (_switchback(np.random.default_rng(7)), None),
+        (_geo(np.random.default_rng(2), trend=1.0), "pre_trend_violation"),
+    ],
+    ids=["switchback", "pre-trend-failed"],
+)
+def test_cli_validate_only_exits_zero_on_a_valid_panel(tmp_path, panel, flag):
+    path = tmp_path / "panel.csv"
+    _write_csv(path, _rows(panel))
+    res = CliRunner().invoke(cli, ["did", str(path), "--validate-only"])
+    assert res.exit_code == 0, res.output
+    result = json.loads(res.output)
+    assert validate_json_schema(result, get_schema("did-validate-output")) == []
+    assert "effect" not in result
+    assert flag is None or flag in result["risk_flags"]
+
+
+def test_cli_validate_only_exits_one_on_a_bad_panel(tmp_path):
+    path = tmp_path / "panel.csv"
+    _write_csv(path, _rows(_geo(np.random.default_rng(8)))[:-1])
+    out = tmp_path / "check.json"
+    res = CliRunner().invoke(cli, ["did", str(path), "--validate-only", "--output", str(out)])
+    assert res.exit_code == 1 and "unbalanced" in res.output
+    assert isinstance(res.exception, SystemExit) and not out.exists()

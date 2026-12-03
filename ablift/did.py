@@ -213,6 +213,17 @@ def _design(panel: Panel) -> str:
 
 
 @dataclass(frozen=True)
+class _Weights:
+    """What the treatment schedule alone determines, whatever the outcomes are."""
+
+    d: np.ndarray  # double-demeaned treatment
+    s: float  # sum of d squared
+    c: np.ndarray  # CR2 adjustment of each unit's score
+    df: float
+    negative_weight_share: float
+
+
+@dataclass(frozen=True)
 class _Fit:
     estimate: float
     standard_error: float
@@ -221,12 +232,9 @@ class _Fit:
     negative_weight_share: float
 
 
-def _fit(panel: Panel) -> _Fit:
-    """Two-way fixed-effects estimate with its CR2 standard error and Bell-McCaffrey df."""
+def _design_weights(panel: Panel) -> _Weights:
+    """CR2 weights, Bell-McCaffrey df and negative-weight share; unidentified effects raise."""
     d = _demean(panel.treated.astype(float))
-    # Subtracting each unit's first value is absorbed by its fixed effect and keeps precision
-    # when units sit at large, different levels.
-    y = _demean(panel.outcome - panel.outcome[:, :1])
     n_units = d.shape[0]
     s = float(np.sum(d * d))
     if s <= 1e-9:
@@ -234,8 +242,6 @@ def _fit(panel: Panel) -> _Fit:
             "'treated' is explained entirely by the unit and period effects, so the effect is "
             "not identified."
         )
-    tau = float(np.sum(d * y)) / s
-    residual = y - tau * d
     leverage = np.sum(d * d, axis=1)
     informative = leverage > 1e-12 * s
     denom = 1.0 - 1.0 / n_units - leverage / s
@@ -248,8 +254,6 @@ def _fit(panel: Panel) -> _Fit:
             "the untreated units instead; ablift does not do these."
         )
     c = np.where(informative, 1.0 / np.sqrt(np.where(informative, denom, 1.0)), 0.0)
-    scores = c * np.sum(d * residual, axis=1)
-    se = math.sqrt(float(np.sum(scores * scores))) / s
 
     # Bell-McCaffrey df = tr(P)^2 / tr(P^2) with P = diag(delta) - W W', where tr(P) = s.
     delta = c * c * leverage
@@ -259,14 +263,46 @@ def _fit(panel: Panel) -> _Fit:
     trace_sq = float(np.sum(delta**2) - 2.0 * np.sum(delta * np.sum(w * w, axis=1)))
     trace_sq += float(np.vdot(gram, gram))
     df = s * s / trace_sq
-
-    # Rounding already in the stored values, plus that of the arithmetic on their changes.
-    anchored = float(np.abs(panel.outcome - panel.outcome[:, :1]).max())
-    noise = _EPS * (float(np.abs(panel.outcome).max()) + 16.0 * anchored)
-    rounding = noise * float(np.abs(d).sum()) / s
     # Treated cells with a negative demeaned treatment get negative weight in the estimate.
     negative = max(0.0, float(-np.sum(d[panel.treated & (d < -1e-12)])) / s)
-    return _Fit(tau, se, df, se <= rounding, negative)
+    return _Weights(d, s, c, df, negative)
+
+
+def _changes(panel: Panel) -> tuple[np.ndarray, float]:
+    """Each unit's outcome relative to its first period, and the rounding noise in those values.
+
+    Subtracting the first value is absorbed by the unit fixed effect and keeps precision when
+    units sit at large, different levels.
+    """
+    changes = panel.outcome - panel.outcome[:, :1]
+    # Rounding already in the stored values, plus that of the arithmetic on their changes.
+    largest = float(np.abs(panel.outcome).max())
+    return changes, _EPS * (largest + 16.0 * float(np.abs(changes).max()))
+
+
+def _no_residual_variation(panel: Panel) -> bool:
+    """Do all units move identically over time (a constant outcome included)?
+
+    Unit and period effects then explain every value, so no standard error can exist. This
+    needs no look at the treatment, which makes it safe for ``validate_panel``.
+    """
+    changes, noise = _changes(panel)
+    return bool(np.ptp(changes, axis=0).max() <= noise)
+
+
+def _fit(panel: Panel) -> _Fit:
+    """Two-way fixed-effects estimate with its CR2 standard error and Bell-McCaffrey df."""
+    weights = _design_weights(panel)
+    d, s = weights.d, weights.s
+    changes, noise = _changes(panel)
+    y = _demean(changes)
+    tau = float(np.sum(d * y)) / s
+    residual = y - tau * d
+    scores = weights.c * np.sum(d * residual, axis=1)
+    se = math.sqrt(float(np.sum(scores * scores))) / s
+    rounding = noise * float(np.abs(d).sum()) / s
+    zero_variance = se <= rounding or _no_residual_variation(panel)
+    return _Fit(tau, se, weights.df, zero_variance, weights.negative_weight_share)
 
 
 def _group_df(n1: int, n2: int) -> float:
@@ -359,18 +395,104 @@ def _pre_trend(panel: Panel, alpha: float) -> dict[str, Any]:
     return report
 
 
-def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
-    """The ``ablift did`` result for a validated panel (``ablift schema did-output``)."""
-    # Work near 1 so that squares neither underflow nor overflow. A power of two is exact.
-    largest = float(np.abs(panel.outcome).max())
-    scale = math.ldexp(1.0, math.frexp(largest)[1] - 1) if largest > 0.0 else 1.0
-    panel = replace(panel, outcome=panel.outcome / scale)
+def _normalise(panel: Panel, alpha: float) -> tuple[Panel, float]:
+    """Check ``alpha`` and the outcomes; return the panel rescaled to near 1, and the scale."""
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be between 0 and 1, got {alpha!r}.")
+    largest = float(np.abs(panel.outcome).max())
+    if not largest <= _MAX_MAGNITUDE:  # also catches NaN
+        raise ValueError(f"Outcomes must be finite and at most {_MAX_MAGNITUDE:g} in magnitude.")
+    # Work near 1 so that squares neither underflow nor overflow. A power of two is exact.
+    scale = math.ldexp(1.0, math.frexp(largest)[1] - 1) if largest > 0.0 else 1.0
+    return replace(panel, outcome=panel.outcome / scale), scale
+
+
+def _pre_trend_report(panel: Panel, design: str, alpha: float, scale: float) -> dict[str, Any]:
+    """The ``pre_trend`` object, with the slope difference in the outcome's own unit."""
+    if design != "common_timing":
+        return {
+            "status": "not_applicable",
+            "n_pre_periods": None,
+            "p_value": None,
+            "slope_difference": None,
+            "slope_p_value": None,
+            "joint_p_value": None,
+            "reason": "Units do not share one treatment schedule with a never-treated group.",
+        }
+    report = _pre_trend(panel, alpha)
+    if report["slope_difference"] is not None:
+        report["slope_difference"] *= scale
+    return report
+
+
+def _panel_summary(panel: Panel, design: str, negative_weight_share: float) -> dict[str, Any]:
+    ever = panel.treated.any(axis=1)
+    start = None
+    if design == "common_timing":
+        start = panel.periods[int(np.argmax(panel.treated[ever][0]))]
+    return {
+        "n_units": len(panel.units),
+        "n_periods": len(panel.periods),
+        "n_observations": int(panel.outcome.size),
+        "n_ever_treated_units": int(ever.sum()),
+        "n_never_treated_units": int((~ever).sum()),
+        "n_treated_observations": int(panel.treated.sum()),
+        "first_period": panel.periods[0],
+        "last_period": panel.periods[-1],
+        "treatment_start": start,
+        "negative_weight_share": negative_weight_share,
+    }
+
+
+def _risk_flags(
+    summary: Mapping[str, Any], pre_trend: Mapping[str, Any], df: float, zero_variance: bool
+) -> list[str]:
+    smallest = min(summary["n_ever_treated_units"], summary["n_never_treated_units"])
+    # Only a common_timing design has a treatment start.
+    few_in_a_group = summary["treatment_start"] is not None and smallest < _FEW_UNITS
+    flags = []
+    if pre_trend["status"] == "failed":
+        flags.append("pre_trend_violation")
+    if pre_trend["status"] == "not_testable":
+        flags.append("pre_trend_untested")
+    if df < _FEW_DF or few_in_a_group:
+        flags.append("few_clusters")
+    if zero_variance:
+        flags.append("zero_variance")
+    if summary["negative_weight_share"] > _NEGATIVE_WEIGHT_SHARE:
+        flags.append("negative_weights")
+    return flags
+
+
+def validate_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
+    """The ``ablift did --validate-only`` result (``ablift schema did-validate-output``).
+
+    Checks that the effect is identified and runs the diagnostics that need no effect estimate.
+    ``zero_variance`` is raised here only when all units move identically over time;
+    ``analyze_panel`` also raises it when the model fits the panel exactly with the treatment.
+    """
+    panel, scale = _normalise(panel, alpha)
+    design = _design(panel)
+    weights = _design_weights(panel)
+    summary = _panel_summary(panel, design, weights.negative_weight_share)
+    pre_trend = _pre_trend_report(panel, design, alpha, scale)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "valid": True,
+        "method": "did",
+        "design": design,
+        "alpha": alpha,
+        "panel": summary,
+        "pre_trend": pre_trend,
+        "risk_flags": _risk_flags(summary, pre_trend, weights.df, _no_residual_variation(panel)),
+    }
+
+
+def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
+    """The ``ablift did`` result for a validated panel (``ablift schema did-output``)."""
+    panel, scale = _normalise(panel, alpha)
     design = _design(panel)
     fit = _fit(panel)
-    ever = panel.treated.any(axis=1)
-    n_treated, n_never = int(ever.sum()), int((~ever).sum())
     treated_mean = float(panel.outcome[panel.treated].mean())
     counterfactual = treated_mean - fit.estimate
 
@@ -401,41 +523,15 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
             significant=p_value < alpha,
         )
 
-    pre_trend: dict[str, Any]
-    if design == "common_timing":
-        pre_trend = _pre_trend(panel, alpha)
-        start = panel.periods[int(np.argmax(panel.treated[ever][0]))]
-    else:
-        pre_trend = {
-            "status": "not_applicable",
-            "n_pre_periods": None,
-            "p_value": None,
-            "slope_difference": None,
-            "slope_p_value": None,
-            "joint_p_value": None,
-            "reason": "Units do not share one treatment schedule with a never-treated group.",
-        }
-        start = None
-
-    flags = []
-    if pre_trend["status"] == "failed":
-        flags.append("pre_trend_violation")
-    if pre_trend["status"] == "not_testable":
-        flags.append("pre_trend_untested")
-    if fit.df < _FEW_DF or (design == "common_timing" and min(n_treated, n_never) < _FEW_UNITS):
-        flags.append("few_clusters")
-    if fit.zero_variance:
-        flags.append("zero_variance")
-    if fit.negative_weight_share > _NEGATIVE_WEIGHT_SHARE:
-        flags.append("negative_weights")
+    summary = _panel_summary(panel, design, fit.negative_weight_share)
+    pre_trend = _pre_trend_report(panel, design, alpha, scale)
+    flags = _risk_flags(summary, pre_trend, fit.df, fit.zero_variance)
 
     # Back to the outcome's unit.
     in_unit = ("estimate", "standard_error", "ci_low", "ci_high")
     for name in (*in_unit, "treated_mean", "counterfactual_mean"):
         if effect[name] is not None:
             effect[name] *= scale
-    if pre_trend["slope_difference"] is not None:
-        pre_trend["slope_difference"] *= scale
 
     result = {
         "schema_version": SCHEMA_VERSION,
@@ -444,18 +540,7 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
         "alpha": alpha,
         "standard_error_type": "cluster_robust_cr2",
         "effect": effect,
-        "panel": {
-            "n_units": len(panel.units),
-            "n_periods": len(panel.periods),
-            "n_observations": int(panel.outcome.size),
-            "n_ever_treated_units": n_treated,
-            "n_never_treated_units": n_never,
-            "n_treated_observations": int(panel.treated.sum()),
-            "first_period": panel.periods[0],
-            "last_period": panel.periods[-1],
-            "treatment_start": start,
-            "negative_weight_share": fit.negative_weight_share,
-        },
+        "panel": summary,
         "pre_trend": pre_trend,
         "risk_flags": flags,
     }

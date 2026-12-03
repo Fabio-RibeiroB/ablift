@@ -2478,6 +2478,7 @@ DID_EPILOG = """\b
 Examples:
   ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
   ablift did panel.xlsx --sheet Panel --output result.json
+  ablift did panel.csv --validate-only
   cat panel.csv | ablift did -
 """
 
@@ -2502,6 +2503,11 @@ Examples:
 @click.option("--sheet", default=None, help="Excel sheet name.")
 @click.option("--alpha", type=float, default=0.05, show_default=True, help="Significance level.")
 @click.option(
+    "--validate-only",
+    is_flag=True,
+    help="Check the panel and run pre-flight diagnostics without estimating the effect.",
+)
+@click.option(
     "--output",
     "output_path",
     type=click.Path(allow_dash=True),
@@ -2514,11 +2520,12 @@ def did(
     columns: str | None,
     sheet: str | None,
     alpha: float,
+    validate_only: bool,
     output_path: str | None,
 ) -> None:
     """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
     from .connectors import ColumnMapping, parse_column_mapping, read_csv_text, read_table
-    from .did import PANEL_ROLES, analyze_panel, build_panel
+    from .did import PANEL_ROLES, analyze_panel, build_panel, validate_panel
     from .table import UsageOptionError
 
     input_path = _resolve_analyze_input(input_arg, input_opt)
@@ -2539,7 +2546,8 @@ def did(
             rows = read_csv_text(_read_stdin(), mapping)
         else:
             rows = read_table(input_path, sheet, mapping)
-        result = analyze_panel(build_panel(rows, headers), alpha=alpha)
+        run = validate_panel if validate_only else analyze_panel
+        result = run(build_panel(rows, headers), alpha=alpha)
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
     except (OSError, ValueError) as exc:
@@ -2563,6 +2571,7 @@ Examples:
   ablift schema power-output
   ablift schema srm-output
   ablift schema did-output
+  ablift schema did-validate-output
   ablift schema sequential-state
   ablift schema --all
   ablift schema analyze-input --output analyze-input.schema.json
