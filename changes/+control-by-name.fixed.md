@@ -1,0 +1,1 @@
+CSV/XLSX input without an `is_control` column now uses the variant named `control` as the control, instead of whichever arm came first, which silently flipped every lift when an export listed another arm first. `analysis_settings.input_interpretation.control_source` reports how the control was chosen.
