@@ -20,6 +20,8 @@ DURATION = ["duration", "--method", "fixed", "--baseline-rate", "0.04", "--relat
 DURATION += ["--daily-traffic", "10000"]
 POWER = ["power", "--method", "fixed", "--baseline-rate", "0.04", "--n-per-variant", "20000"]
 POWER += ["--relative-mde", "0.05"]
+DID = ["did", str(Path(CHECKOUT).with_name("geo_panel.csv"))]
+DID += ["--columns", "unit=region,period=week,outcome=sales,treated=live"]
 
 
 def invoke(args: list[str], stdin: str | None = None) -> Result:
@@ -111,6 +113,9 @@ WRITE_ARGS = [
     [*POWER, "--output"],
     ["schema", "--all", "--output"],
     ["srm", "--visitors", "50000,48500", "--output"],
+    [*DID, "--output"],
+    [*DID, "--report"],
+    [*DID, "--validate-only", "--output"],
 ]
 WRITE_IDS = [
     "analyze-output",
@@ -119,6 +124,9 @@ WRITE_IDS = [
     "power-output",
     "schema-output",
     "srm-output",
+    "did-output",
+    "did-report",
+    "did-validate-output",
 ]
 
 

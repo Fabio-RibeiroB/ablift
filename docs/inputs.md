@@ -351,6 +351,8 @@ Columns with these names are used as they are; map other headers with `--columns
 ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
 ```
 
+Add `--validate-only` to check the panel and its [pre-flight diagnostics](methods.md#difference-in-differences-for-geo-and-switchback-panels) without estimating the effect, or `--report report.md` for a Markdown summary beside the JSON.
+
 ### Bundled examples
 
 - [examples/checkout_test.csv](../examples/checkout_test.csv): 3-variant conversion rate with a clear winner (the README demo)

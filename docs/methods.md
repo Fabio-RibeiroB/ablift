@@ -137,6 +137,8 @@ echo '{"visitors": [50000, 48500], "expected_split": [1, 1]}' | ablift srm --inp
 ```bash
 ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
 ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live --alpha 0.1 --output did.json
+ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live --validate-only
+ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live --output did.json --report did.md
 ```
 
 - **Estimator:** two-way fixed effects, `y = unit effect + period effect + tau * treated`. `effect.estimate` is `tau` in outcome units per unit-period; units are weighted equally, whatever their size. `relative_lift` divides it by `counterfactual_mean`, the mean of the treated cells minus `tau`, and is `null` when that is not positive.
@@ -148,7 +150,11 @@ ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sale
 - **Pre-trend check** (`common_timing` only): before treatment starts, `pre_trend` compares each unit's linear slope between the groups, and, with at least 3 pre-periods and at least `2 x (pre-periods - 1)` units in each group, also jointly tests that the group gap is the same in every pre-period. The p-value is Bonferroni-adjusted over the tests that ran; below `--alpha`, `status` is `failed` and `pre_trend_violation` is raised. Passing does not prove the groups would have stayed parallel, especially with few units or periods; when only the slope test runs, it has little power against a jump in one period. With a small and much noisier treated group it can fail a parallel panel slightly more often than `--alpha` (about 7% at 5%). With one pre-period, `pre_trend_untested` is raised.
 - **Zero variance:** if the data fit the model exactly, `p_value` and the interval are `null` and `zero_variance` is raised.
 
-The full contract is `ablift schema did-output`.
+- **Pre-flight (`--validate-only`):** checks the panel and the design and runs the pre-trend, `few_clusters` and `negative_weights` diagnostics without estimating the effect (no estimate, t statistic, p-value or interval). A bad panel or unsupported design exits `1`; a valid one exits `0` even when flags are raised, so check `risk_flags`. Here `zero_variance` is raised only when every unit's outcome moves identically over time (a constant outcome included); the full run also raises it when the data fit the model exactly once the treatment is in it.
+
+- **Report (`--report PATH`):** also writes a Markdown summary: an executive summary that leads with any `pre_trend_violation`, `zero_variance`, `few_clusters` or `negative_weights` warning, then the panel, effect, pre-trend check and risk flags. `--report -` prints it to stdout and requires `--output FILE` for the JSON (otherwise exit `2`); `--validate-only` rejects `--report`. As with `analyze`, both files are replaced atomically, or neither is.
+
+The full contract is `ablift schema did-output`, or `ablift schema did-validate-output` under `--validate-only`.
 
 ## A/A validation (`--aa`)
 

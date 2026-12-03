@@ -148,6 +148,14 @@ def _emit_analysis(
     _write_outputs(writes)
 
 
+def _reject_report_on_json_stdout(output_path: str | None, report_path: str | None) -> None:
+    if report_path == "-" and (not output_path or output_path == "-"):
+        raise click.UsageError(
+            "--report '-' writes Markdown to stdout, which would collide with JSON output. "
+            "Pass --output FILE to write the JSON to a file."
+        )
+
+
 # `--help` sections for commands with many options. Order here is the order in --help.
 IO = "Input/Output"
 METHOD = "Method"
@@ -1480,11 +1488,7 @@ def analyze(
                 f"--stratum-column cannot be combined with {', '.join(strat_conflicts)}."
             )
 
-    if report_path == "-" and (not output_path or output_path == "-"):
-        raise click.UsageError(
-            "--report '-' writes Markdown to stdout, which would collide with JSON output. "
-            "Pass --output FILE to write the JSON to a file."
-        )
+    _reject_report_on_json_stdout(output_path, report_path)
     if force and state_path is None:
         raise click.UsageError("--force overrides --state checks, so it requires --state PATH.")
     if state_path is not None:
@@ -2478,6 +2482,8 @@ DID_EPILOG = """\b
 Examples:
   ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
   ablift did panel.xlsx --sheet Panel --output result.json
+  ablift did panel.csv --validate-only
+  ablift did panel.csv --output did.json --report did.md
   cat panel.csv | ablift did -
 """
 
@@ -2502,11 +2508,23 @@ Examples:
 @click.option("--sheet", default=None, help="Excel sheet name.")
 @click.option("--alpha", type=float, default=0.05, show_default=True, help="Significance level.")
 @click.option(
+    "--validate-only",
+    is_flag=True,
+    help="Check the panel and run pre-flight diagnostics without estimating the effect.",
+)
+@click.option(
     "--output",
     "output_path",
     type=click.Path(allow_dash=True),
     default=None,
     help="Path to output JSON. If omitted or '-', writes to stdout.",
+)
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(allow_dash=True),
+    default=None,
+    help="Optional path to output Markdown report ('-' for stdout).",
 )
 def did(
     input_arg: str | None,
@@ -2514,13 +2532,19 @@ def did(
     columns: str | None,
     sheet: str | None,
     alpha: float,
+    validate_only: bool,
     output_path: str | None,
+    report_path: str | None,
 ) -> None:
     """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
     from .connectors import ColumnMapping, parse_column_mapping, read_csv_text, read_table
-    from .did import PANEL_ROLES, analyze_panel, build_panel
+    from .did import PANEL_ROLES, analyze_panel, build_panel, validate_panel
+    from .reporting import render_did_report
     from .table import UsageOptionError
 
+    if validate_only and report_path is not None:
+        raise click.UsageError("--validate-only cannot be combined with --report.")
+    _reject_report_on_json_stdout(output_path, report_path)
     input_path = _resolve_analyze_input(input_arg, input_opt)
     _validate_sheet_option(input_path, None, sheet)
     if not 0.0 < alpha < 1.0:
@@ -2539,13 +2563,17 @@ def did(
             rows = read_csv_text(_read_stdin(), mapping)
         else:
             rows = read_table(input_path, sheet, mapping)
-        result = analyze_panel(build_panel(rows, headers), alpha=alpha)
+        run = validate_panel if validate_only else analyze_panel
+        result = run(build_panel(rows, headers), alpha=alpha)
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
     except (OSError, ValueError) as exc:
         source = "stdin" if input_path == "-" else input_path
         raise click.ClickException(f"Could not analyse {source}: {exc}") from exc
-    _write_text(output_path or "-", json.dumps(result, indent=2, allow_nan=False) + "\n")
+    writes = [(output_path or "-", json.dumps(result, indent=2, allow_nan=False) + "\n")]
+    if report_path:
+        writes.append((report_path, render_did_report(result)))
+    _write_outputs(writes)
 
 
 @cli.command("example-input")
@@ -2563,6 +2591,7 @@ Examples:
   ablift schema power-output
   ablift schema srm-output
   ablift schema did-output
+  ablift schema did-validate-output
   ablift schema sequential-state
   ablift schema --all
   ablift schema analyze-input --output analyze-input.schema.json

@@ -17,6 +17,7 @@ ablift schema duration-output
 ablift schema power-output
 ablift schema srm-output
 ablift schema did-output
+ablift schema did-validate-output
 ablift schema sequential-state
 ablift schema --all
 ablift schema analyze-output --output analyze-output.schema.json
@@ -24,7 +25,7 @@ ablift schema analyze-output --output analyze-output.schema.json
 
 ## Agent playbook
 
-1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `validate-output` / `duration-input` / `duration-output` / `power-output` / `srm-output` / `did-output` / `sequential-state`).
+1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `validate-output` / `duration-input` / `duration-output` / `power-output` / `srm-output` / `did-output` / `did-validate-output` / `sequential-state`).
 2. Before running expensive inference or mutating a `--state` file, you can run a fast dry-run check with `ablift analyze <file> --validate-only` (optionally with `--state <experiment>.state.json` to check continuity read-only without creating or writing the state file). For pre-period randomization checks before launching an experiment, run `ablift analyze <file> --aa` and inspect `aa_check.passed` (see [A/A validation](methods.md#aa-validation---aa)).
 3. Run `ablift analyze <file>` (or `ablift analyze --input <file>`) with a JSON, CSV, or XLSX file, or pipe JSON/CSV into `ablift analyze -` (or `ablift analyze --input -`) without temporary files. Stdin is only read when you pass `-`, so a run with no input exits 2 at once instead of waiting on an open stdin; stdin auto-detects JSON vs CSV when `--input-format` is omitted. Tag looks with `--look-id <id>` (or JSON `look_id`) so downstream logs can correlate runs alongside `analysis_settings.input_hash` and `analysis_settings.run_at`; note that supplying `--look-id` with `--method fixed` adds `fixed_horizon_peeking` to `risk_flags` (use `--method sequential --state` for repeated looks). Pass `--report report.md` for a Markdown summary, or `--report - --output result.json` to print Markdown to stdout while writing JSON to a file (passing `--report -` without `--output FILE` exits with code 2). Every `--output` also accepts `-` for stdout.
 4. For CSV/XLSX (or piped CSV), format data with positional columns (see [CSV/XLSX input](inputs.md#csvxlsx-input)), or map the headers of a wide export with `--columns variant=arm,visitors=users,conversions=orders` (see [Named columns](inputs.md#named-columns-for-wide-exports)).
@@ -57,7 +58,7 @@ Common errors and fixes:
 
 ## Agent output contract
 
-Output JSON starts with `"schema_version": "1"` (for `analyze`, `analyze --validate-only`, `duration`, `power`, `srm` and `doctor`).
+Output JSON starts with `"schema_version": "1"` (for `analyze`, `analyze --validate-only`, `did`, `did --validate-only`, `duration`, `power`, `srm` and `doctor`).
 
 `analysis_settings` includes `multiple_comparisons` (`correction`, `n_comparisons`, and for sequential/fixed `error_rate` and `alpha_per_comparison`; see [Multiple comparisons](methods.md#multiple-comparisons)), `sequential_tau`, `samples`, `random_seed`, `priors`, `rope` (`[low, high]` on the absolute-lift scale when configured in Bayesian mode, otherwise `null`), `decision_policy`, `input_interpretation`, `input_hash`, `sequential_state`, `config_source`, `look_id`, and `run_at`. With Bayesian thresholds, `decision_policy.thresholds` holds `bayes_prob_beats_control`, `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` (`null` when absolute) and `max_expected_loss`, the absolute cutoff applied (`null` when a relative threshold meets a control value of 0). `samples` and `random_seed` are `null` when nothing was sampled: `samples` is set only for `bayesian`, and `random_seed` only for `bayesian`, when a row-level `--bootstrap-samples` CI used it, or when row-level `--cuped-folds` cross-fitting used it. For multivariate or cross-fitted CUPED, `analysis_settings.input_interpretation.cuped` also reports `n_covariates`, `effective_rank`, `cross_fitted`, `folds`, `adjusted_r_squared`, and per-covariate diagnostics in `covariates`.
 
@@ -84,6 +85,10 @@ Look identity fields in `analysis_settings`:
 - `risk_flags`: stratified risk flags (`stratum_srm_detected`, `subgroup_interaction_detected`), also merged into top-level `risk_flags`.
 
 `ablift analyze --validate-only` skips inference and emits JSON matching `ablift schema validate-output`: `schema_version`, `valid` (`true`), `experiment_name`, `method`, `primary_metric`, `control_variant`, `variants` (`name`, `visitors`, `is_control`), `input_hash`, `look_id`, `run_at`, `config_source`, `srm`, `cuped` (or `null`), `arpu_tail_diagnostics` (or `null`), and `risk_flags` (including `stratum_srm_detected` when any stratum fails SRM). Cannot be combined with `--report` or `--aa`.
+
+`ablift did --report report.md` writes a Markdown summary beside the JSON, with the same `--report -` and `--output FILE` rules as `analyze`; decide from the JSON.
+
+`ablift did --validate-only` is the same dry run for geo and switchback panels. It estimates no effect and emits JSON matching `ablift schema did-validate-output`: `schema_version`, `valid` (`true`), `method` (`did`), `design`, `alpha`, `panel` and `pre_trend` (both as in `ablift schema did-output`) and `risk_flags` (`pre_trend_violation`, `pre_trend_untested`, `few_clusters`, `negative_weights`, `zero_variance`). A valid panel exits `0` even with flags; `zero_variance` here means only that all units move identically over time (see [Difference-in-differences](methods.md#difference-in-differences-for-geo-and-switchback-panels)). Cannot be combined with `--report`.
 
 Each entry in `comparisons` has:
 - `control_rate`, `treatment_rate`, `absolute_lift`, `relative_lift` (`absolute_lift / |control_rate|`, using the unadjusted control mean under CUPED). `relative_lift`, `relative_ci_low` and `relative_ci_high` are `null` when the control mean is 0 (or within summation rounding of 0), since a change relative to 0 is undefined; use `absolute_lift` and `ci_low`/`ci_high` then
