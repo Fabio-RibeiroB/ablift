@@ -231,6 +231,13 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
             "- **Status**: Data quality warning — sample ratio mismatch detected; "
             "treat results with caution (no decision policy enabled)."
         )
+    unit_flags = [f for f in ("duplicate_units", "cross_arm_units") if f in result.risk_flags]
+    if unit_flags:
+        return (
+            "- **Status**: Data quality warning — units repeat or appear in more than one arm "
+            f"({', '.join(f'`{f}`' for f in unit_flags)}); treat results with caution "
+            "(no decision policy enabled)."
+        )
     if not result.guardrails_passed:
         return "- **Status**: Caution — one or more guardrails failed (no decision policy enabled)."
     if focal is None:

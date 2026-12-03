@@ -58,7 +58,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
 - **Stdout report pairing:** `--report -` requires `--output FILE` (otherwise exit 2) so Markdown and JSON never collide on stdout.
 - **Heavy-tailed revenue:** pass row-level ARPU data with `--winsorize Q` (e.g. `0.99`) when whales dominate revenue; aggregated ARPU cannot be winsorized after aggregation.
 - **Expected-loss units:** `--max-expected-loss` (default `0.001`) is in metric units, so it is far too strict for dollar ARPU and toothless for rare conversions. Prefer `--max-relative-expected-loss 0.01` (1% of the control value) and read the applied cutoff from `analysis_settings.decision_policy.thresholds.max_expected_loss`.
-- **Which arm is control:** without an `is_control` column, the variant named `control` is the control, otherwise the first row. If `analysis_settings.input_interpretation.control_source` is `first_variant`, confirm `control_variant` before reading any lift.
+- **Which arm is control:** without an `is_control` column, the variant named `control` is the control, otherwise the first row. If `control_inferred` is in `risk_flags`, the control was guessed from row order: confirm `control_variant` before reading any lift.
 - **Zero control rate:** `relative_lift` and relative CIs are `null` when `control_rate == 0`; evaluate `absolute_lift` and `ci_low`/`ci_high`.
 - **Unverified runtime:** run `ablift doctor --strict` once in CI or a fresh sandbox to verify the installation.
 
