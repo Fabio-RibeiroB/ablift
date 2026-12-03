@@ -23,6 +23,10 @@
 - **R4:** Automated ship/wait/rollback recommendations stay opt-in.
 - **R5:** Deferred issues (#35, #40, #41) stay parked until deliberately promoted for a real workflow — completing a release wave does not auto-promote them.
 - **R6:** No speculative library migrations or rewrites unless they preserve `schema_version` 1, cold-start speed, and install weight.
+- **R7:** Do not pile new subsystems into `engine.py` or `cli.py`, or add eager top-level imports that slow CLI cold start.
+- **R8:** Never silently degrade a requested adjustment or check into a no-op due to float cancellation or scale offsets, and never leak raw Python tracebacks on malformed user inputs.
+- **R9:** Do not add parallel public JSON input representations (such as `mean`/`sd` alongside `sum`/`sum_squares`) when internal numerical fixes can solve the problem without doubling validation surface area.
+- **R10:** No release treadmill — do not cut releases for isolated paper cuts or internal refactors; let releases bake, batch non-urgent fixes on `main`, and release only for real user blockers or intentional milestones.
 
 ## Course Notes
 
