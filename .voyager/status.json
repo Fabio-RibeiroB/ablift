@@ -2,15 +2,35 @@
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
   "northStar": "A lean, statistically rigorous A/B testing CLI that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-03T09:06:00Z",
-  "headingDeg": 3,
+  "updatedAt": "2026-12-03T13:31:00Z",
+  "headingDeg": 2,
   "wind": "tailwind",
   "plan": {
-    "done": 5,
+    "done": 6,
     "total": 6,
     "driftPrs": 0
   },
   "receipts": [
+    {
+      "number": 134,
+      "title": "docs(voyager): tick the v0.7.0 release waypoint",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/134",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs: ticked the release waypoint",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "number": 133,
+      "title": "chore(release): 0.7.0",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/133",
+      "bucket": "on_plan",
+      "waypoint": "W6",
+      "reason": "W6: released v0.7.0",
+      "additions": 30,
+      "deletions": 18
+    },
     {
       "number": 132,
       "title": "docs(voyager): tick the difference-in-differences waypoint",
@@ -90,26 +110,6 @@
       "reason": "W2: hardened agent contract",
       "additions": 1451,
       "deletions": 54
-    },
-    {
-      "number": 123,
-      "title": "fix(bayesian): make ARPU/CUPED NIG prior scale-invariant",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/123",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Bugfix: scale-invariant Bayesian ARPU prior",
-      "additions": 903,
-      "deletions": 54
-    },
-    {
-      "number": 122,
-      "title": "fix(engine): use max of pooled and unpooled SE for sequential conversion tests",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/122",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Bugfix: sequential standard error on uneven splits",
-      "additions": 249,
-      "deletions": 58
     }
   ]
 }
