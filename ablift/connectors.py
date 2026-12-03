@@ -1519,7 +1519,8 @@ _RATIO_SUM_ROLES = (
 _AGGREGATED_ROLES = ("visitors", "conversions", "revenue_sum", "revenue_sum_squares")
 _AGGREGATED_ROLES += _RATIO_SUM_ROLES
 _ROW_LEVEL_ROLES = ("outcome", "numerator", "denominator", "covariate")
-COLUMN_ROLES = ("variant", *_AGGREGATED_ROLES, *_ROW_LEVEL_ROLES, "stratum", "is_control")
+# ``unit`` comes last: it is read for data checks and dropped before the positional reader.
+COLUMN_ROLES = ("variant", *_AGGREGATED_ROLES, *_ROW_LEVEL_ROLES, "stratum", "is_control", "unit")
 
 
 def parse_column_mapping(
@@ -1686,6 +1687,10 @@ def resolve_column_mapping(
             "aggregated data or outcome= for row-level data."
         )
 
+    if "unit" in roles and not row_level:
+        raise UsageOptionError(
+            "--columns unit= is for row-level data (one row per unit), not aggregated tables."
+        )
     metric = defaults.get("primary_metric")
     hint = ""
     if row_level:
@@ -1754,6 +1759,34 @@ def resolve_column_mapping(
     return ColumnMapping(ordered, shape, metric)
 
 
+def _unit_checks(table: Table, unit_col: str) -> dict[str, Any]:
+    """Count rows repeating a (unit, variant) pair and units seen in more than one variant.
+
+    Row-level statistics assume one row per randomized unit in one arm. Raw exposure exports
+    break that silently (users logged twice, or exposed to both arms); the counts let
+    ``analyze`` flag it. Blank unit cells and rows without a variant are not counted.
+    """
+    column = table.columns[unit_col]
+    factor = (
+        column if isinstance(column, Factor) else Factor.from_values(column.cells(), typed=False)
+    )
+    names, variant_codes = table.variant_codes()
+    keep = variant_codes < len(names)
+    blank = factor.blank()
+    if blank is not None:
+        keep &= ~blank
+    units = factor.codes[keep].astype(np.int64)
+    arms = variant_codes[keep].astype(np.int64)
+    pairs = np.unique(units * (len(names) + 1) + arms)
+    arms_per_unit = np.bincount(pairs // (len(names) + 1))
+    return {
+        "unit_column": unit_col,
+        "units": int(np.count_nonzero(arms_per_unit)),
+        "duplicate_rows": int(units.size - pairs.size),
+        "cross_arm_units": int(np.count_nonzero(arms_per_unit > 1)),
+    }
+
+
 def _build_payload_from_mapped(
     rows: Sequence[dict[str, Any]], mapping: ColumnMapping, defaults: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1780,7 +1813,15 @@ def _build_payload_from_mapped(
         "stratum_column": mapping.roles.get("stratum"),
     }
     if mapping.shape == "row_level":
-        return _build_payload_from_row_level(table, defaults)
+        unit_col = mapping.roles.get("unit")
+        if unit_col is None:
+            return _build_payload_from_row_level(table, defaults)
+        checks = _unit_checks(table, unit_col)
+        roles = {role: hdr for role, hdr in mapping.roles.items() if role != "unit"}
+        columns = {key: col for key, col in table.columns.items() if key != unit_col}
+        payload = _build_payload_from_row_level(Table(columns, table.n_rows, roles), defaults)
+        payload["input_interpretation"]["unit_checks"] = checks
+        return payload
     stratum_col = mapping.roles.get("stratum")
     if stratum_col is not None:
         repeated_pairs = _repeated_stratum_variant_pairs(
