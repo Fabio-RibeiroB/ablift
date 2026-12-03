@@ -23,7 +23,7 @@ repos:
         entry: uv run pytest -q tests/test_docs.py
         language: system
         pass_filenames: false
-        files: ^(README\.md|docs/|ablift/cli\.py|ablift/reporting\.py|pyproject\.toml|scripts/render_demo\.py|examples/)
+        files: ^(README\.md|docs/|ablift/cli.*\.py|ablift/reporting\.py|pyproject\.toml|scripts/render_demo\.py|examples/)
       - id: pytest
         name: pytest (fast; CI also runs the slow tests)
         entry: uv run pytest -m "not slow" -n auto
