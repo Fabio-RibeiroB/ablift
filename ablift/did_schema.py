@@ -49,6 +49,7 @@ def build_did_output_schema() -> dict[str, Any]:
             "first_period": text,
             "last_period": text,
             "treatment_start": {"type": ["string", "null"]},
+            "negative_weight_share": {"type": "number", "minimum": 0},
         }
     )
     pre_trend = _object(
@@ -92,6 +93,7 @@ def build_did_output_schema() -> dict[str, Any]:
                             "pre_trend_untested",
                             "few_clusters",
                             "zero_variance",
+                            "negative_weights",
                         ],
                     },
                 },

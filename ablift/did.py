@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Any
 
@@ -30,6 +30,8 @@ _EPS = float(np.finfo(float).eps)
 _MAX_MAGNITUDE = 1e150
 _FEW_UNITS = 5
 _FEW_DF = 4.0
+# Small randomized switchbacks often reach a few percent by chance; flag only more than that.
+_NEGATIVE_WEIGHT_SHARE = 0.05
 _TREATED_WORDS = {"1": True, "true": True, "yes": True, "y": True}
 _UNTREATED_WORDS = {"0": False, "false": False, "no": False, "n": False}
 
@@ -188,19 +190,20 @@ def _design(panel: Panel) -> str:
     schedules = np.unique(d[ever], axis=0)
     if len(schedules) == 1 and not ever.all() and not schedules[0, 0]:
         return "common_timing"
-    if (d[:, 1:] >= d[:, :-1]).all():
-        starts = sorted({int(j) for j in np.argmax(d[ever], axis=1)})
-        if len(starts) > 1:
+    changes = d[:, 1:] != d[:, :-1]
+    if (changes.sum(axis=1) <= 1).all():
+        # Each unit switches at most once: on (adoption) or off (rollback), never back.
+        switched = changes.any(axis=1)
+        times = sorted({int(j) + 1 for j in np.argmax(changes[switched], axis=1)})
+        always = d.all(axis=1)  # treated throughout: it adopted before the first period
+        if len(times) > 1 or always.any():
             raise ValueError(
-                "Staggered adoption is not supported: units switch treatment on in different "
-                f"periods ({', '.join(repr(panel.periods[j]) for j in starts[:5])}) and keep it "
-                "on, where two-way fixed effects can be badly biased. Analyse one adoption "
-                "cohort at a time against never-treated units."
+                "Staggered adoption or rollback is not supported: units switch treatment once, "
+                f"at different times ({', '.join(repr(panel.periods[j]) for j in times[:5])}"
+                f"{', or before the first period' if always.any() else ''}), "
+                "where two-way fixed effects can be badly biased. Analyse one cohort at a "
+                "time against units whose treatment never changes."
             )
-        raise ValueError(
-            "Treated units are treated in every period or switch on together with no "
-            "never-treated unit; DiD needs periods before treatment and an untreated group."
-        )
     return "switchback"
 
 
@@ -210,6 +213,7 @@ class _Fit:
     standard_error: float
     df: float
     zero_variance: bool
+    negative_weight_share: float
 
 
 def _fit(panel: Panel) -> _Fit:
@@ -243,13 +247,19 @@ def _fit(panel: Panel) -> _Fit:
     # Bell-McCaffrey df = tr(P)^2 / tr(P^2) with P = diag(delta) - W W', where tr(P) = s.
     delta = c * c * leverage
     w = np.column_stack([c[:, None] * d / math.sqrt(n_units), c * leverage / math.sqrt(s)])
-    gram = w.T @ w
+    # ||W'W||_F = ||WW'||_F, so build whichever product is smaller.
+    gram = w.T @ w if w.shape[1] <= w.shape[0] else w @ w.T
     trace_sq = float(np.sum(delta**2) - 2.0 * np.sum(delta * np.sum(w * w, axis=1)))
-    trace_sq += float(np.sum(gram * gram))
+    trace_sq += float(np.vdot(gram, gram))
     df = s * s / trace_sq
 
-    rounding = 16.0 * _EPS * float(np.abs(panel.outcome).max()) * float(np.abs(d).sum()) / s
-    return _Fit(tau, se, df, se <= rounding)
+    # Rounding already in the stored values, plus that of the arithmetic on their changes.
+    anchored = float(np.abs(panel.outcome - panel.outcome[:, :1]).max())
+    noise = _EPS * (float(np.abs(panel.outcome).max()) + 16.0 * anchored)
+    rounding = noise * float(np.abs(d).sum()) / s
+    # Treated cells with a negative demeaned treatment get negative weight in the estimate.
+    negative = max(0.0, float(-np.sum(d[panel.treated & (d < -1e-12)])) / s)
+    return _Fit(tau, se, df, se <= rounding, negative)
 
 
 def _group_df(n1: int, n2: int) -> float:
@@ -287,7 +297,7 @@ def _pre_trend(panel: Panel, alpha: float) -> dict[str, Any]:
 
     raw = panel.outcome[:, :start]
     y = raw - raw[:, :1]
-    rounding = 64.0 * _EPS * float(np.abs(raw).max())
+    rounding = _EPS * (float(np.abs(raw).max()) + 64.0 * float(np.abs(y).max()))
     time = np.arange(start) - (start - 1) / 2.0
     slopes = y @ time / float(time @ time)
     groups = [slopes[ever], slopes[~ever]]
@@ -344,6 +354,10 @@ def _pre_trend(panel: Panel, alpha: float) -> dict[str, Any]:
 
 def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     """The ``ablift did`` result for a validated panel (``ablift schema did-output``)."""
+    # Work near 1 so that squares neither underflow nor overflow. A power of two is exact.
+    largest = float(np.abs(panel.outcome).max())
+    scale = math.ldexp(1.0, math.frexp(largest)[1] - 1) if largest > 0.0 else 1.0
+    panel = replace(panel, outcome=panel.outcome / scale)
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be between 0 and 1, got {alpha!r}.")
     design = _design(panel)
@@ -380,6 +394,7 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
             significant=p_value < alpha,
         )
 
+    pre_trend: dict[str, Any]
     if design == "common_timing":
         pre_trend = _pre_trend(panel, alpha)
         start = panel.periods[int(np.argmax(panel.treated[ever][0]))]
@@ -404,6 +419,16 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
         flags.append("few_clusters")
     if fit.zero_variance:
         flags.append("zero_variance")
+    if fit.negative_weight_share > _NEGATIVE_WEIGHT_SHARE:
+        flags.append("negative_weights")
+
+    # Back to the outcome's unit.
+    in_unit = ("estimate", "standard_error", "ci_low", "ci_high")
+    for name in (*in_unit, "treated_mean", "counterfactual_mean"):
+        if effect[name] is not None:
+            effect[name] *= scale
+    if pre_trend["slope_difference"] is not None:
+        pre_trend["slope_difference"] *= scale
 
     result = {
         "schema_version": SCHEMA_VERSION,
@@ -422,6 +447,7 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
             "first_period": panel.periods[0],
             "last_period": panel.periods[-1],
             "treatment_start": start,
+            "negative_weight_share": fit.negative_weight_share,
         },
         "pre_trend": pre_trend,
         "risk_flags": flags,

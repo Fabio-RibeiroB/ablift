@@ -309,3 +309,55 @@ def test_cli_errors(tmp_path, args, code, message):
     _write_csv(path, _rows(_geo(np.random.default_rng(8))))
     res = CliRunner().invoke(cli, ["did", str(path), *args])
     assert res.exit_code == code and message in res.output
+
+
+def test_staggered_rollback_is_rejected_but_a_crossover_is_not():
+    off, on = [0, 0, 0, 0], [1, 1, 1, 1]
+    _design_error([[1, 0, 0, 0], [1, 1, 0, 0], off, off], "Staggered")
+    _design_error([[1, 1, 0, 0], [1, 1, 1, 0], on, off], "Staggered")
+    crossover = np.array([[0, 1], [0, 1], [1, 0], [1, 0]], dtype=bool)
+    y = np.random.default_rng(0).standard_normal(crossover.shape)
+    result = analyze_panel(_panel(y, crossover))
+    assert result["design"] == "switchback"
+    assert result["panel"]["negative_weight_share"] == 0.0
+
+
+def test_near_staggered_adoption_flags_negative_weights():
+    starts = [1, 1, 3, 3, 5, 5, 8, 8]
+    d = np.array([[t >= s for t in range(8)] for s in starts])
+    d[0, 6] = False  # one reversed cell makes it look like a switchback
+    y = np.random.default_rng(0).standard_normal(d.shape)
+    result = analyze_panel(_panel(y, d))
+    assert result["panel"]["negative_weight_share"] > 0.05
+    assert "negative_weights" in result["risk_flags"]
+
+
+def test_many_periods_do_not_build_a_period_by_period_matrix():
+    import tracemalloc
+
+    panel = _switchback(np.random.default_rng(0), n=4, t=20_000)
+    tracemalloc.start()
+    analyze_panel(panel)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 100e6
+
+
+@pytest.mark.parametrize("scale", [1e-300, 1e-170, 1e140])
+def test_results_do_not_depend_on_the_unit(scale):
+    panel = _geo(np.random.default_rng(9))
+    base = analyze_panel(panel)
+    other = analyze_panel(_panel(panel.outcome * scale, panel.treated))
+    assert other["risk_flags"] == base["risk_flags"]
+    assert other["effect"]["p_value"] == pytest.approx(base["effect"]["p_value"], rel=1e-9)
+    expected = base["effect"]["estimate"] * scale
+    assert other["effect"]["estimate"] == pytest.approx(expected, rel=1e-9, abs=0)
+    assert other["pre_trend"]["p_value"] == pytest.approx(base["pre_trend"]["p_value"], rel=1e-9)
+
+
+def test_real_noise_on_a_huge_common_offset_is_not_zero_variance():
+    panel = _geo(np.random.default_rng(10), noise=1.0)
+    shifted = analyze_panel(_panel(panel.outcome + 1e14, panel.treated))
+    assert "zero_variance" not in shifted["risk_flags"]
+    flat = _geo(np.random.default_rng(10), noise=0.0)
+    assert "zero_variance" in analyze_panel(_panel(flat.outcome + 1e9, flat.treated))["risk_flags"]
