@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from .engine import nig_prior_beta0, sample_mean_posterior_from_moments
+from .bayesian import nig_prior_beta0, sample_mean_posterior_from_moments
 from .models import DEFAULT_MAX_EXPECTED_LOSS
 from .stats import default_sequential_tau
 

@@ -1,0 +1,698 @@
+"""Frequentist and sequential (mSPRT) comparisons, corrections, and test primitives."""
+
+from __future__ import annotations
+
+import math
+import sys
+from collections.abc import Callable
+from statistics import NormalDist
+from typing import TYPE_CHECKING
+
+from .comparison import _EPS, _comparison, _ratio_mean_and_var
+from .models import AnalysisInput, ComparisonResult, SrmResult, VariantInput
+from .parsing import effective_correction, resolve_expected_proportions
+from .stats import (
+    CupedArm,
+    adjust_p_values,
+    check_count_magnitude,
+    chi2_survival,
+    default_sequential_tau,
+    default_sequential_tau_is_degenerate,
+    delta_ratio_z_test,
+    e_bh_adjusted_p_values,
+    e_value_threshold,
+)
+
+if TYPE_CHECKING:
+    from .state import TauPins
+
+
+def evaluate_srm(
+    variants: list[VariantInput],
+    expected_split: list[float] | dict[str, float] | None = None,
+) -> SrmResult:
+    for variant in variants:
+        check_count_magnitude(variant.visitors, f"visitors for {variant.name}")
+    proportions = resolve_expected_proportions(variants, expected_split)
+    observed = [v.visitors for v in variants]
+    total = float(sum(observed))
+    expected = [total * p for p in proportions]
+    chi2 = 0.0
+    for obs, exp in zip(observed, expected, strict=True):
+        if exp > 0:
+            chi2 += ((obs - exp) ** 2) / exp
+    p_value = chi2_survival(chi2, max(len(observed) - 1, 1))  # already in [0, 1]
+    passed = p_value >= 0.001
+    return SrmResult(
+        passed=passed,
+        p_value=p_value,
+        observed=observed,
+        expected=expected,
+        expected_proportions=proportions,
+        reason=(
+            f"No strong SRM evidence: p = {p_value:.3g} >= 0.001, the SRM threshold."
+            if passed
+            else f"Potential sample ratio mismatch: p = {p_value:.3g} < 0.001, the SRM threshold."
+        ),
+    )
+
+
+# (metric, control mean, treatment mean, se) -> the mSPRT tau used when none is given.
+DefaultTau = Callable[[str, float, float, float], float]
+
+
+def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
+    """mSPRT likelihood ratio statistic (Johari et al. 2017).
+
+    Reject H0 when this exceeds 1/alpha.
+    tau is the prior standard deviation on the effect size (mixing parameter).
+    """
+    if se <= 0 or tau <= 0:
+        return 1.0
+    # sqrt(v / (v + t2)) * exp(d^2 t2 / (2 v (v + t2))) with v = se^2 and t2 = tau^2 is
+    # (se / h) * exp(a^2 / 2) with h = sqrt(v + t2) and a = (|d| / se) (tau / h). Ratios rather
+    # than squares, so nothing overflows or underflows at extreme scales, and no logs, whose
+    # rounding exp would amplify.
+    h = math.hypot(se, tau)
+    a = (abs(delta_hat) / se) * (tau / h)
+    if not math.isfinite(a):
+        # |d| / se overflowed: in logs, a is either beyond the cap or a product of extremes.
+        log_a = math.log(abs(delta_hat)) + math.log(tau) - math.log(se) - math.log(h)
+        a = math.inf if log_a > _LOG_SQRT_1400 else math.exp(log_a)
+    exponent = 0.5 * a * a if a < _SQRT_1400 else _MAX_EXPONENT
+    shrink = se / h
+    if shrink >= sys.float_info.min:
+        return shrink * math.exp(exponent)
+    # se is negligible next to tau: shrink has underflowed, but exp(exponent) may restore it.
+    return math.exp(math.log(se) - math.log(h) + exponent)
+
+
+# exp(700) is close to the largest double; the mSPRT exponent is capped there.
+_MAX_EXPONENT = 700.0
+_SQRT_1400 = math.sqrt(2.0 * _MAX_EXPONENT)
+_LOG_SQRT_1400 = math.log(_SQRT_1400)
+
+
+def always_valid_ci_margin(se: float, tau: float, alpha: float) -> float:
+    """Half-width of always-valid confidence interval (Johari et al. 2017)."""
+    if se <= 0 or tau <= 0:
+        return float("inf")
+    # se * sqrt((1 + rho2) / rho2 * 2 log(sqrt(1 + rho2) / alpha)) with rho2 = tau^2 / se^2,
+    # written with h = sqrt(se^2 + tau^2) so that no square overflows or underflows.
+    h = math.hypot(se, tau)
+    inner = h / se / alpha
+    log_inner = (
+        math.log(inner) if math.isfinite(inner) else math.log(h) - math.log(se) - math.log(alpha)
+    )
+    if log_inner <= 0.0:
+        return float("inf")
+    return se * (h / tau) * math.sqrt(2.0 * log_inner)
+
+
+def per_comparison_alpha(alpha: float, n_comparisons: int) -> float:
+    """Bonferroni-adjusted alpha so the family-wise error rate stays at ``alpha``."""
+    return alpha / max(n_comparisons, 1)
+
+
+def interval_alpha(alpha: float, n_comparisons: int, correction: str) -> float:
+    """Per-comparison alpha of the confidence intervals.
+
+    Holm and the FDR procedures have no matching per-comparison interval, so they keep the
+    simultaneous Bonferroni intervals: still valid, though a comparison those procedures call
+    significant can have an interval that touches zero. ``none`` gives unadjusted intervals.
+    """
+    return alpha if correction == "none" else per_comparison_alpha(alpha, n_comparisons)
+
+
+def _frequentist_comparisons(
+    inp: AnalysisInput,
+    control: VariantInput,
+    treatments: list[VariantInput],
+    cuped_arms: dict[str, CupedArm] | None = None,
+    *,
+    sequential_taus: TauPins | None = None,
+    default_tau: DefaultTau = default_sequential_tau,
+) -> list[ComparisonResult]:
+    """Multiplicity-adjusted comparisons of each treatment with the control.
+
+    ``sequential_taus`` holds each treatment's mSPRT tau pinned at earlier looks (used unless
+    ``sequential_tau`` is set) and records the tau this look used, and whether to pin it.
+
+    ``sequential`` runs the always-valid mSPRT (Johari et al. 2017). ``fixed`` runs a
+    two-proportion z-test (Fisher's exact test for sparse tables) with Newcombe intervals
+    for conversion rates, a Delta-method z-test for ratios, and Welch's t-test for ARPU and
+    every CUPED-adjusted metric.
+    """
+    metric = inp.primary_metric
+    correction = effective_correction(inp)
+    alpha_adj = interval_alpha(inp.alpha, len(treatments), correction)
+    z_crit = NormalDist().inv_cdf(1.0 - alpha_adj / 2.0)
+
+    def moments(v: VariantInput) -> tuple[float, float, int]:
+        """Mean, per-unit sample variance (for a ratio, the estimator's variance) and n."""
+        if cuped_arms is not None:
+            arm = cuped_arms[v.name]
+            return arm.mean, arm.var, arm.n
+        if metric == "ratio":
+            return *_ratio_mean_and_var(v), v.visitors
+        if metric == "arpu":
+            return (
+                *mean_and_var_from_aggregates(
+                    v.visitors, float(v.revenue_sum or 0.0), float(v.revenue_sum_squares or 0.0)
+                ),
+                v.visitors,
+            )
+        return v.conversions / v.visitors, 0.0, v.visitors
+
+    c_mean, c_var, c_n = moments(control)
+    out: list[ComparisonResult] = []
+    for treatment in treatments:
+        t_mean, t_var, t_n = moments(treatment)
+        diff = t_mean - c_mean
+
+        if inp.method == "sequential":
+            exact = False
+            if cuped_arms is None and metric == "conversion_rate":
+                se = sequential_conversion_se(control.conversions, c_n, treatment.conversions, t_n)
+            elif cuped_arms is None and metric == "arpu" and (c_n < 2 or t_n < 2):
+                # The variance cannot be estimated; se=0 makes the mSPRT report "no evidence"
+                # rather than certainty.
+                se = 0.0
+            else:
+                # The variance of the difference (a ratio's variance is already per estimator).
+                var = (
+                    c_var + t_var
+                    if cuped_arms is None and metric == "ratio"
+                    else (c_var / c_n + t_var / t_n)
+                )
+                # No absolute floor, so the verdict does not depend on the unit (issue #81).
+                # Variance that survived the zero-variance rules is real, and at large n it can
+                # be far below the rounding bound on the means, so it is used as it is. With
+                # zero variance in both arms the rounding term makes any difference beyond
+                # rounding error decisive, and a rounding-sized difference no evidence at all.
+                # se is 0 only when both means are 0 too (or below the smallest double): no
+                # evidence, and an interval collapsed onto the difference and 0.
+                se = math.sqrt(var) if var > 0.0 else _mean_rounding_error(c_n, c_mean, t_n, t_mean)
+                exact = se == 0.0
+            pinned = sequential_taus.pinned(treatment.name) if sequential_taus is not None else None
+            own_default = default_tau(metric, c_mean, t_mean, se)
+            if inp.sequential_tau is not None:
+                tau = inp.sequential_tau
+            elif pinned is not None:
+                tau = pinned
+            else:
+                tau = own_default
+            if sequential_taus is not None:
+                # A default from data with no signal yet is recomputed at the next look.
+                pinnable = _default_tau_is_pinnable(metric, control, treatment, c_mean, t_mean)
+                sequential_taus.use(
+                    treatment.name,
+                    tau,
+                    pin=inp.sequential_tau is not None or pinned is not None or pinnable,
+                    explicit=inp.sequential_tau is not None,
+                    default=own_default if pinnable else None,
+                )
+            e_val = msprt_statistic(diff, se, tau)
+            margin = always_valid_ci_margin(se, tau, alpha_adj)
+            diff_lo = diff_hi = diff
+            if exact:
+                margin, diff_lo, diff_hi = 0.0, min(diff, 0.0), max(diff, 0.0)
+            # An infinite margin means the variance could not be estimated; report no interval
+            # rather than +/-inf, which is not valid JSON.
+            finite = math.isfinite(margin)
+            out.append(
+                _comparison(
+                    control,
+                    treatment,
+                    metric,
+                    c_mean,
+                    t_mean,
+                    # Always-valid p-value; _apply_correction adjusts it and sets the verdict.
+                    raw_p_value=min(1.0, 1.0 / e_val) if e_val > 0 else 1.0,
+                    e_value=float(e_val),
+                    ci_low=float(diff_lo - margin) if finite else None,
+                    ci_high=float(diff_hi + margin) if finite else None,
+                    sequential_tau=float(tau),
+                )
+            )
+            continue
+
+        df: float | None = None
+        ci: tuple[float, float] | None
+        if cuped_arms is None and metric == "conversion_rate":
+            counts = (control.conversions, c_n, treatment.conversions, t_n)
+            stat: float | None
+            if _is_sparse_table(control, treatment):
+                raw_p, stat = fisher_exact_p_value(*counts), None
+            else:
+                raw_p, stat, _ = two_proportion_test(*counts)
+            ci = newcombe_diff_ci(*counts, z_crit)
+        elif cuped_arms is None and metric == "ratio":
+            raw_p, stat, se = delta_ratio_z_test(c_mean, c_var, t_mean, t_var)
+            ci = (diff, diff) if se <= 0.0 else (diff - z_crit * se, diff + z_crit * se)
+        else:
+            raw_p, stat, df, se = welch_t_test_from_moments(c_n, c_mean, c_var, t_n, t_mean, t_var)
+            if df is None:
+                ci = None
+            elif se <= 0.0:
+                # Zero variance in both arms. When the means agree to within rounding (p = 1)
+                # the interval spans 0 and the rounding difference, so it agrees with "not
+                # significant".
+                ci = (min(diff, 0.0), max(diff, 0.0)) if raw_p == 1.0 else (diff, diff)
+            else:
+                t_crit = student_t_ppf(1.0 - alpha_adj / 2.0, df)
+                ci = (diff - t_crit * se, diff + t_crit * se)
+        out.append(
+            _comparison(
+                control,
+                treatment,
+                metric,
+                c_mean,
+                t_mean,
+                raw_p_value=float(raw_p),
+                test_statistic=float(stat) if stat is not None else None,
+                degrees_of_freedom=float(df) if df is not None else None,
+                ci_low=float(ci[0]) if ci is not None else None,
+                ci_high=float(ci[1]) if ci is not None else None,
+            )
+        )
+    _apply_correction(out, correction, inp.alpha, sequential=inp.method == "sequential")
+    return out
+
+
+def _apply_correction(
+    comparisons: list[ComparisonResult], correction: str, alpha: float, *, sequential: bool
+) -> None:
+    """Set each comparison's adjusted ``p_value`` and its ``significant`` verdict.
+
+    Fixed-horizon comparisons are significant when ``p_value <= alpha``. Sequential ones are
+    decided on the e-values: ``e_threshold`` is the cut-off the procedure applied and
+    ``significant`` is exactly ``e_value >= e_threshold`` (see ``e_value_threshold``), so an
+    exact tie such as ``e = m/alpha`` is never lost to rounding in ``1/e``. Their ``p_value``
+    agrees with ``p_value <= alpha`` except, at such a tie, in the last floating-point digit.
+    """
+    m = len(comparisons)
+    if sequential:
+        e_values = [c.e_value if c.e_value is not None else 1.0 for c in comparisons]
+        threshold = e_value_threshold(e_values, alpha, correction)
+        if correction in {"none", "bonferroni"}:
+            # The arithmetic of the Bonferroni-only releases, so default output is unchanged
+            # to the last bit.
+            alpha_adj = alpha if correction == "none" else per_comparison_alpha(alpha, m)
+            adjusted = [min(1.0, (alpha / alpha_adj) / e) if e > 0 else 1.0 for e in e_values]
+        elif correction == "holm":
+            adjusted = adjust_p_values(raw_p_values(comparisons), "holm")
+        else:  # bh and ebh coincide on the always-valid p-values min(1, 1/e)
+            adjusted = e_bh_adjusted_p_values(e_values)
+        for comp, e, p in zip(comparisons, e_values, adjusted, strict=True):
+            comp.p_value = float(p)
+            comp.e_threshold = float(threshold)
+            comp.significant = bool(e >= threshold)
+        return
+    for comp, p in zip(
+        comparisons, adjust_p_values(raw_p_values(comparisons), correction), strict=True
+    ):
+        comp.p_value = float(p)
+        comp.significant = bool(p <= alpha)
+
+
+def _decide_on_e_values(
+    comparisons: list[ComparisonResult],
+    e_values: dict[str, float],
+    correction: str,
+    alpha: float,
+) -> None:
+    """Re-decide sequential comparisons on ``e_values`` (e.g. running maxima), by treatment.
+
+    ``raw_p_value``, ``p_value``, ``e_threshold`` and ``significant`` follow ``e_values``; the
+    always-valid p-value of Johari et al. (2017) is itself the running minimum of ``1/e``.
+    ``e_value`` stays this look's statistic.
+    """
+    current = [c.e_value for c in comparisons]
+    for comp in comparisons:
+        e = e_values[comp.treatment]
+        comp.e_value = e
+        comp.raw_p_value = min(1.0, 1.0 / e) if e > 0 else 1.0
+    _apply_correction(comparisons, correction, alpha, sequential=True)
+    for comp, e in zip(comparisons, current, strict=True):
+        comp.e_value = e
+
+
+def raw_p_values(comparisons: list[ComparisonResult]) -> list[float]:
+    return [c.raw_p_value if c.raw_p_value is not None else 1.0 for c in comparisons]
+
+
+def adjusted_difference_se(x1: int, n1: int, x2: int, n2: int) -> float:
+    """Agresti-Caffo standard error for a difference in proportions.
+
+    Adds one success and one failure to each arm before estimating the variance, so arms
+    with 0% or 100% conversion (common at tiny sample sizes) never yield a zero standard
+    error. For realistic sample sizes it is indistinguishable from the unpooled SE.
+    """
+    p1 = (x1 + 1) / (n1 + 2)
+    p2 = (x2 + 1) / (n2 + 2)
+    return math.sqrt(p1 * (1 - p1) / (n1 + 2) + p2 * (1 - p2) / (n2 + 2))
+
+
+def sequential_conversion_se(x1: int, n1: int, x2: int, n2: int) -> float:
+    """Standard error for a sequential (mSPRT) difference in proportions.
+
+    Takes the larger of the Laplace-smoothed pooled null SE and the unpooled Agresti-Caffo SE:
+
+    - Under H0 with an uneven traffic split and rare events, early looks often have 0 or 1
+      events in the smaller arm, collapsing its unpooled variance estimate and inflating
+      Type I error (issue #119). The pooled null SE prevents that collapse.
+    - When the smaller arm spikes high (right-skewness under H0 at extreme splits, or a real
+      lift under H1 where the smaller arm has the higher rate), the pooled SE is dominated by
+      the larger arm and understates the true variance, breaking always-valid CI coverage
+      under H1 and inflating Type I error at extreme splits. Taking the max with the unpooled
+      SE prevents that underestimation too.
+    """
+    total = n1 + n2 + 2
+    p_pool = (x1 + x2 + 1) / total
+    q_pool = (n1 - x1 + n2 - x2 + 1) / total
+    pooled_se = math.sqrt(p_pool * q_pool * (1.0 / n1 + 1.0 / n2))
+    return max(pooled_se, adjusted_difference_se(x1, n1, x2, n2))
+
+
+def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, float, float]:
+    p1 = x1 / n1
+    p2 = x2 / n2
+
+    pooled = (x1 + x2) / (n1 + n2)
+    se = math.sqrt(max(pooled * (1 - pooled) * (1 / n1 + 1 / n2), 1e-18))
+
+    z = (p2 - p1) / se
+    p_value = 2 * (1 - NormalDist().cdf(abs(z)))
+
+    unpooled_se = math.sqrt(max((p1 * (1 - p1) / n1) + (p2 * (1 - p2) / n2), 1e-18))
+
+    return p_value, z, unpooled_se
+
+
+_ZERO_VARIANCE_ULPS = 64
+
+
+def mean_and_var_from_aggregates(
+    n: int, value_sum: float, value_sum_squares: float
+) -> tuple[float, float]:
+    """Mean and sample variance from ``n``, the sum and the sum of squares.
+
+    For an arm where every user spent the same amount, the centred sum of squares is pure
+    rounding error: a few ulps of ``value_sum_squares`` when the aggregates come from pairwise
+    summation (``np.sum``, warehouses). Below ``_ZERO_VARIANCE_ULPS * eps * value_sum_squares``
+    it is reported as zero variance, so 1000 x 0.70 is exact rather than a round-off variance of
+    about 1e-13 and a Welch t of about 1e9. The bound must stay this tight: one scaled by ``n``
+    would erase real variance at A/B scale (1e6 users paying 9.99, ~100 paying 10.00).
+    Rounding that slips past it still gives a huge t, and so p of about 0 or 1, not a crash.
+    """
+    mean = value_sum / max(n, 1)
+    if n <= 1:
+        return mean, 0.0
+    centered = value_sum_squares - (value_sum * value_sum) / n
+    if centered <= _ZERO_VARIANCE_ULPS * _EPS * abs(value_sum_squares):
+        return mean, 0.0
+    return mean, centered / (n - 1)
+
+
+def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
+    """Bound on the rounding error of ``mean2 - mean1`` when each mean is ``sum / n``.
+
+    Two arms where every user spent the same amount can have means a few ulps apart
+    (999 x 0.70 vs 1000 x 0.70); a difference this small is not a real difference.
+    """
+    return (n1 + n2) * _EPS * max(abs(mean1), abs(mean2))
+
+
+def _betacf(x: float, a: float, b: float) -> float:
+    """Continued fraction for the regularized incomplete beta function (Lentz's method)."""
+    max_iter = 200
+    eps = 3.0e-15
+    fpmin = 1.0e-300
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < fpmin:
+        d = fpmin
+    d = 1.0 / d
+    h = d
+    for m in range(1, max_iter + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < eps:
+            break
+    return h
+
+
+def _softplus(r: float) -> float:
+    """``log(1 + exp(r))`` without overflow for large ``r`` or underflow for very negative ``r``."""
+    if r > 0.0:
+        return r + math.log1p(math.exp(-r))
+    return math.log1p(math.exp(r))
+
+
+def _log_gamma_ratio_half(a: float) -> float:
+    """``log(Gamma(a + 1/2) / Gamma(a))``, accurate to about 1e-15 for every ``a > 0``.
+
+    Subtracting two ``lgamma`` values loses ``eps * lgamma(a)`` absolute accuracy, about 1e-8
+    at ``a = 5e6``, so large ``a`` uses the difference of the two Stirling series instead.
+    """
+    if a < 100.0:
+        return math.lgamma(a + 0.5) - math.lgamma(a)
+
+    def stirling_tail(z: float) -> float:
+        z2 = z * z
+        return (1.0 / 12.0 - (1.0 / 360.0 - 1.0 / (1260.0 * z2)) / z2) / z
+
+    return (
+        a * math.log1p(0.5 / a)
+        - 0.5
+        + 0.5 * math.log(a)
+        + stirling_tail(a + 0.5)
+        - stirling_tail(a)
+    )
+
+
+# Above this many degrees of freedom the continued fraction loses accuracy (about 3e-11 relative
+# at df = 1e6 and worse beyond), while Hill's expansion is accurate to about 1e-13.
+_STUDENT_T_LARGE_DF = 1e5
+
+
+def student_t_two_sided_p(t_stat: float, df: float) -> float:
+    """Two-sided p-value ``P(|T| >= |t_stat|)`` for Student's t with ``df`` degrees of freedom.
+
+    Finite with a relative accuracy of a few 1e-12 for any ``df > 0`` (including ``df < 1`` and
+    ``df = inf``) and any ``t_stat``: it tends to 1 as ``t_stat -> 0`` and to 0 (underflowing
+    to 0.0 below the smallest double) as ``|t_stat| -> inf``.
+    """
+    if df <= 0:
+        return 1.0
+    if not math.isfinite(t_stat):
+        return 0.0
+    t = abs(t_stat)
+    if t == 0.0:
+        return 1.0
+    if math.isinf(df):
+        return math.erfc(t / math.sqrt(2.0))
+    # Squaring t overflows above 1e154 and underflows below 1e-154, so work with
+    # r = log(t^2 / df) instead.
+    r = 2.0 * math.log(t) - math.log(df)
+    if df >= _STUDENT_T_LARGE_DF:
+        # Hill (1970), CACM Algorithm 395: a normal deviate z with P(|T| >= t) = P(|Z| >= z).
+        a = df - 0.5
+        b = 48.0 * a * a
+        y = a * _softplus(r)  # a * log(1 + t^2 / df)
+        if y > 1e4:
+            # z > 100, far past where erfc underflows to 0.0 (z > 38.5).
+            return 0.0
+        z = (
+            ((((-0.4 * y - 3.3) * y - 24.0) * y - 85.5) / (0.8 * y * y + 100.0 + b) + y + 3.0) / b
+            + 1.0
+        ) * math.sqrt(y)
+        return math.erfc(z / math.sqrt(2.0))
+
+    # p = I_x(df/2, 1/2) with x = df / (df + t^2) and y = 1 - x. Forming x and y directly
+    # rounds y to 1 for huge t and x to 1 for tiny t, so take their logs from r.
+    log_x = -_softplus(r)
+    log_y = -_softplus(-r)
+    x = math.exp(log_x)
+    y = math.exp(log_y)
+    a = df / 2.0
+    b = 0.5
+    log_beta = 0.5 * math.log(math.pi) - _log_gamma_ratio_half(a)
+    front = math.exp(a * log_x + b * log_y - log_beta)
+    if x < (a + 1.0) / (a + b + 2.0):
+        p = front * _betacf(x, a, b) / a
+    else:
+        p = 1.0 - front * _betacf(y, b, a) / b
+    return min(1.0, max(0.0, p))
+
+
+def student_t_ppf(q: float, df: float) -> float:
+    """Quantile (inverse CDF) of Student's t distribution at probability ``q``."""
+    if not (0.0 < q < 1.0):
+        raise ValueError(f"Probability q must be in (0, 1), got {q!r}.")
+    if q == 0.5:
+        return 0.0
+    if q < 0.5:
+        return -student_t_ppf(1.0 - q, df)
+    if df > 1e7:
+        return NormalDist().inv_cdf(q)
+    if df == 1.0:
+        return math.tan(math.pi * (q - 0.5))
+    if df == 2.0:
+        u = 2.0 * q - 1.0
+        return math.sqrt(2.0 * u * u / (1.0 - u * u))
+
+    target = 2.0 * (1.0 - q)
+    z = NormalDist().inv_cdf(q)
+    lo = max(0.0, z * 0.9)
+    while student_t_two_sided_p(lo, df) < target:
+        lo *= 0.5
+    hi = max(z * 1.1, 1.0)
+    while student_t_two_sided_p(hi, df) > target:
+        hi *= 2.0
+
+    log_norm = math.lgamma((df + 1.0) / 2.0) - math.lgamma(df / 2.0) - 0.5 * math.log(df * math.pi)
+    t_val = min(max(z, lo), hi)
+    for _ in range(60):
+        p = student_t_two_sided_p(t_val, df)
+        err = p - target
+        if err > 0.0:
+            lo = t_val
+        else:
+            hi = t_val
+        if abs(err) <= 1e-15 * max(target, 1e-15) or (hi - lo) <= 1e-14 * max(1.0, t_val):
+            break
+        log_pdf = log_norm - ((df + 1.0) / 2.0) * math.log1p((t_val * t_val) / df)
+        deriv = -2.0 * math.exp(log_pdf)
+        cand = t_val - err / deriv if deriv != 0.0 else 0.5 * (lo + hi)
+        t_val = cand if lo < cand < hi else 0.5 * (lo + hi)
+    return t_val
+
+
+def welch_t_test_from_moments(
+    n1: int,
+    mean1: float,
+    var1: float,
+    n2: int,
+    mean2: float,
+    var2: float,
+) -> tuple[float, float | None, float | None, float]:
+    """Welch's two-sample t-test from sample sizes, means, and sample variances.
+
+    Returns ``(raw_p_value, t_statistic, welch_satterthwaite_df, standard_error)``.
+    """
+    diff = mean2 - mean1
+
+    if n1 < 2 or n2 < 2:
+        return 1.0, None, None, 0.0
+
+    v1 = var1 / n1
+    v2 = var2 / n2
+    v = v1 + v2
+    if v <= 0.0:
+        # Zero variance in both arms: every user in an arm has the same value, so the
+        # difference in means is known exactly. It is certain (p = 0, interval collapsed to
+        # the difference) unless the means agree to within rounding (p = 1).
+        df = float(n1 + n2 - 2)
+        if abs(diff) <= _mean_rounding_error(n1, mean1, n2, mean2):
+            return 1.0, 0.0, df, 0.0
+        return 0.0, None, df, 0.0
+
+    se = math.sqrt(v)
+    t_stat = diff / se
+    # Welch-Satterthwaite df, (v1 + v2)^2 / (v1^2 / (n1 - 1) + v2^2 / (n2 - 1)), written in
+    # shares of v so that squaring tiny variances cannot underflow to 0 / 0. The shares sum to
+    # 1, so the denominator is at least 1 / (4 * (max(n1, n2) - 1)).
+    w1 = v1 / v
+    w2 = v2 / v
+    df = 1.0 / ((w1 * w1) / (n1 - 1) + (w2 * w2) / (n2 - 1))
+    raw_p = student_t_two_sided_p(t_stat, df)
+    return raw_p, t_stat, df, se
+
+
+def _wilson_interval(x: int, n: int, z: float) -> tuple[float, float]:
+    p = x / n
+    denom = 1.0 + z * z / n
+    center = (p + z * z / (2.0 * n)) / denom
+    half = z * math.sqrt(p * (1.0 - p) / n + z * z / (4.0 * n * n)) / denom
+    return center - half, center + half
+
+
+def newcombe_diff_ci(x1: int, n1: int, x2: int, n2: int, z: float) -> tuple[float, float]:
+    """Newcombe (1998) method 10 hybrid score interval for ``p2 - p1``.
+
+    Unlike the Wald interval it stays non-degenerate at 0% or 100% and keeps near-nominal
+    coverage for rare events; at large counts the two agree.
+    """
+    p1, p2 = x1 / n1, x2 / n2
+    l1, u1 = _wilson_interval(x1, n1, z)
+    l2, u2 = _wilson_interval(x2, n2, z)
+    diff = p2 - p1
+    return (
+        diff - math.sqrt((p2 - l2) ** 2 + (u1 - p1) ** 2),
+        diff + math.sqrt((u2 - p2) ** 2 + (p1 - l1) ** 2),
+    )
+
+
+def fisher_exact_p_value(x1: int, n1: int, x2: int, n2: int) -> float:
+    """Two-sided Fisher exact p-value for a 2x2 table, summing tables no likelier than observed."""
+    successes = x1 + x2
+    total = n1 + n2
+
+    def log_prob(k: int) -> float:  # P(arm 2 has k successes | margins)
+        return _log_comb(n2, k) + _log_comb(n1, successes - k) - _log_comb(total, successes)
+
+    k_min, k_max = max(0, successes - n1), min(successes, n2)
+    observed = log_prob(x2)
+    p = sum(math.exp(lp) for k in range(k_min, k_max + 1) if (lp := log_prob(k)) <= observed + 1e-7)
+    return min(1.0, p)
+
+
+def _log_comb(n: int, k: int) -> float:
+    return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+
+
+def _default_tau_is_pinnable(
+    metric: str, control: VariantInput, treatment: VariantInput, c_mean: float, t_mean: float
+) -> bool:
+    """Whether this look's default tau may be fixed for the later looks of a ``--state`` test.
+
+    Not from data with no signal: both means 0, or a conversion tau at its floor
+    (``default_sequential_tau_is_degenerate``). Nor from sparse conversions, where an expected
+    2x2 cell is below 5 (``_is_sparse_table``, the rule that sends a fixed-horizon test to
+    Fisher's exact test): one conversion in 2,000 visitors would otherwise pin a tau of 5e-5,
+    blind to any realistic lift. Such a default is recomputed at each look until it can be
+    pinned.
+    """
+    if default_sequential_tau_is_degenerate(metric, c_mean, t_mean):
+        return False
+    return metric != "conversion_rate" or not _is_sparse_table(control, treatment)
+
+
+def _is_sparse_table(control: VariantInput, treatment: VariantInput) -> bool:
+    """True when any expected 2x2 cell under the pooled null is below 5."""
+    n1, n2 = control.visitors, treatment.visitors
+    pooled = (control.conversions + treatment.conversions) / (n1 + n2)
+    return min(n1, n2) * min(pooled, 1.0 - pooled) < 5.0

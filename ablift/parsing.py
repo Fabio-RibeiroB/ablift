@@ -1,0 +1,1258 @@
+"""Payload parsing and input validation for ``ablift analyze``.
+
+Turns a raw JSON payload into an :class:`AnalysisInput` and rejects malformed or
+inconsistent input before any statistics run.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import asdict, replace
+from typing import Any, TypeGuard, cast
+
+from .models import (
+    AnalysisInput,
+    BayesianPriors,
+    BetaPrior,
+    CrossFitCupedPayload,
+    DecisionPolicy,
+    DecisionThresholds,
+    GuardrailInput,
+    NigPrior,
+    RowCupedMomentsPayload,
+    SecondaryMetricInput,
+    StratumInput,
+    VariantInput,
+)
+from .stats import (
+    CORRECTIONS,
+    check_aggregate_magnitude,
+    check_count_magnitude,
+    validate_ratio_aggregates,
+)
+
+SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio"}
+
+
+# Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
+# per array; the default of 50,000 samples is far below this.
+MAX_POSTERIOR_DRAWS = 20_000_000
+
+
+_RATIO_FIELDS = (
+    "numerator_sum",
+    "numerator_sum_squares",
+    "denominator_sum",
+    "denominator_sum_squares",
+    "numerator_denominator_sum",
+)
+
+
+def _is_finite_number(value: object) -> TypeGuard[int | float]:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _check_revenue_sums(variant: VariantInput, label: str) -> None:
+    """ARPU sums must be finite numbers small enough to square without overflow."""
+    for field_name in ("revenue_sum", "revenue_sum_squares"):
+        value = getattr(variant, field_name)
+        if not _is_finite_number(value):
+            raise ValueError(f"{label}{field_name} must be a finite number for {variant.name}.")
+        check_aggregate_magnitude(value, f"{label}{field_name} for {variant.name}")
+
+
+def _check_counts(variant: VariantInput, label: str) -> None:
+    """Visitors and conversions must be small enough to square without overflow."""
+    for field_name in ("visitors", "conversions"):
+        check_count_magnitude(
+            getattr(variant, field_name), f"{label}{field_name} for {variant.name}"
+        )
+
+
+def _split_arms(variants: list[VariantInput]) -> tuple[VariantInput, list[VariantInput]]:
+    """The control and the treatments, in input order."""
+    return next(v for v in variants if v.is_control), [v for v in variants if not v.is_control]
+
+
+def _has_single_cuped(variants: list[VariantInput]) -> bool:
+    return any(
+        v.covariate_sum is not None
+        or v.covariate_sum_squares is not None
+        or v.outcome_covariate_sum is not None
+        for v in variants
+    )
+
+
+def _has_multi_cuped(variants: list[VariantInput]) -> bool:
+    return any(
+        v.covariate_sums is not None
+        or v.covariate_gram is not None
+        or v.outcome_covariate_sums is not None
+        for v in variants
+    )
+
+
+def _has_cuped(variants: list[VariantInput]) -> bool:
+    return _has_single_cuped(variants) or _has_multi_cuped(variants)
+
+
+def parse_payload(payload: dict) -> AnalysisInput:
+    try:
+        return _parse_payload(payload)
+    except KeyError as exc:
+        raise ValueError(f"Input is missing required field {exc}.") from exc
+    except TypeError as exc:
+        raise ValueError(f"Invalid input structure: {exc}") from exc
+
+
+def _parse_submetric_variants(
+    raw_variants: Any,
+    *,
+    metric: str | None,
+    primary_by_name: dict[str, VariantInput],
+    label: str,
+) -> list[VariantInput]:
+    if not isinstance(raw_variants, list) or not raw_variants:
+        raise ValueError(f"{label} must provide a non-empty 'variants' list.")
+
+    parsed: list[VariantInput] = []
+    for row in raw_variants:
+        if not isinstance(row, dict):
+            raise ValueError(f"{label} variants entries must be JSON objects.")
+        row_copy: dict[str, Any] = dict(row)
+        name = row_copy.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{label} variant entry requires a non-empty string 'name'.")
+        primary = primary_by_name.get(name)
+        if primary is None:
+            raise ValueError(
+                f"{label} contains unknown variant(s): {name}. "
+                f"Expected: {', '.join(primary_by_name)}."
+            )
+        if row_copy.get("visitors") is None:
+            row_copy["visitors"] = primary.visitors
+        if "is_control" not in row_copy or row_copy["is_control"] is None:
+            row_copy["is_control"] = primary.is_control
+        elif bool(row_copy["is_control"]) != primary.is_control:
+            raise ValueError(
+                f"{label} variant {name!r} has is_control={bool(row_copy['is_control'])}, "
+                f"which contradicts primary variant is_control={primary.is_control}."
+            )
+        if metric == "conversion_rate" and row_copy.get("conversions") is None:
+            raise ValueError(
+                f"{label}: conversion_rate requires 'conversions' for variant {name!r}."
+            )
+        parsed.append(VariantInput(**row_copy))
+    return parsed
+
+
+_ALLOWED_PAYLOAD_KEYS = frozenset(
+    {
+        "experiment_name",
+        "method",
+        "primary_metric",
+        "alpha",
+        "correction",
+        "sequential_tau",
+        "variants",
+        "strata",
+        "expected_split",
+        "guardrails",
+        "secondary_metrics",
+        "decision_policy",
+        "decision_thresholds",
+        "samples",
+        "random_seed",
+        "priors",
+        "rope",
+        "input_interpretation",
+        "look_id",
+        "covariate_names",
+    }
+)
+
+
+def _validate_look_id(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("look_id must be a non-empty string.")
+    return value.strip()
+
+
+_BETA_PRIOR_KEYS = frozenset({"alpha_prior", "beta_prior"})
+_NIG_PRIOR_KEYS = frozenset({"mu0", "kappa0", "alpha0", "beta0"})
+
+
+def _require_finite_float(value: object, label: str, *, positive: bool = False) -> float:
+    if not _is_finite_number(value):
+        qual = "positive finite" if positive else "finite"
+        raise ValueError(f"{label} must be a {qual} number, got {value!r}.")
+    out = float(value)
+    if positive and out <= 0.0:
+        raise ValueError(f"{label} must be a positive finite number, got {value!r}.")
+    return out
+
+
+def _parse_priors(raw: Any) -> BayesianPriors | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("'priors' must be a JSON object.")
+    if not raw:
+        raise ValueError("'priors' cannot be empty; specify 'beta' or 'nig'.")
+    unknown = sorted(str(k) for k in set(raw) - {"beta", "nig"})
+    if unknown:
+        raise ValueError(
+            f"'priors' contains unknown key(s): {', '.join(unknown)}. Expected 'beta' or 'nig'."
+        )
+
+    beta: BetaPrior | None = None
+    if "beta" in raw:
+        raw_beta = raw["beta"]
+        if not isinstance(raw_beta, dict):
+            raise ValueError("'priors.beta' must be a JSON object.")
+        beta_keys = set(raw_beta)
+        if beta_keys != _BETA_PRIOR_KEYS:
+            missing = sorted(_BETA_PRIOR_KEYS - beta_keys)
+            extra = sorted(str(k) for k in beta_keys - _BETA_PRIOR_KEYS)
+            parts: list[str] = []
+            if missing:
+                parts.append(f"missing {', '.join(missing)}")
+            if extra:
+                parts.append(f"unexpected {', '.join(extra)}")
+            raise ValueError(
+                f"'priors.beta' must have exact keys alpha_prior and beta_prior ({'; '.join(parts)})."
+            )
+        beta = BetaPrior(
+            alpha_prior=_require_finite_float(
+                raw_beta["alpha_prior"], "priors.beta.alpha_prior", positive=True
+            ),
+            beta_prior=_require_finite_float(
+                raw_beta["beta_prior"], "priors.beta.beta_prior", positive=True
+            ),
+        )
+
+    nig: NigPrior | None = None
+    if "nig" in raw:
+        raw_nig = raw["nig"]
+        if not isinstance(raw_nig, dict):
+            raise ValueError("'priors.nig' must be a JSON object.")
+        nig_keys = set(raw_nig)
+        if nig_keys != _NIG_PRIOR_KEYS:
+            missing = sorted(_NIG_PRIOR_KEYS - nig_keys)
+            extra = sorted(str(k) for k in nig_keys - _NIG_PRIOR_KEYS)
+            parts = []
+            if missing:
+                parts.append(f"missing {', '.join(missing)}")
+            if extra:
+                parts.append(f"unexpected {', '.join(extra)}")
+            raise ValueError(
+                "'priors.nig' must have exact keys mu0, kappa0, alpha0, and beta0 "
+                f"({'; '.join(parts)})."
+            )
+        nig = NigPrior(
+            mu0=_require_finite_float(raw_nig["mu0"], "priors.nig.mu0"),
+            kappa0=_require_finite_float(raw_nig["kappa0"], "priors.nig.kappa0", positive=True),
+            alpha0=_require_finite_float(raw_nig["alpha0"], "priors.nig.alpha0", positive=True),
+            beta0=_require_finite_float(raw_nig["beta0"], "priors.nig.beta0", positive=True),
+        )
+
+    return BayesianPriors(beta=beta, nig=nig)
+
+
+def _parse_rope(raw: object) -> tuple[float, float] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError("'rope' must be a 2-element list [low, high] with low < high.")
+    low = _require_finite_float(raw[0], "rope[0]")
+    high = _require_finite_float(raw[1], "rope[1]")
+    if low >= high:
+        raise ValueError(f"'rope' requires low < high, got [{low}, {high}].")
+    return (low, high)
+
+
+DEFAULT_SAMPLES = 50000
+DEFAULT_RANDOM_SEED = 7
+
+
+def _uses_random_seed(
+    method: str,
+    input_interpretation: dict[str, Any],
+    *,
+    cross_fit_cuped: CrossFitCupedPayload | None = None,
+) -> bool:
+    """Posterior sampling (bayesian), bootstrap CI, or cross-fitted CUPED consumes the seed."""
+    return (
+        method == "bayesian"
+        or bool(input_interpretation.get("bootstrap_ci"))
+        or cross_fit_cuped is not None
+    )
+
+
+def _reject_unused_sampling_settings(
+    payload: dict,
+    method: str,
+    input_interpretation: dict[str, Any],
+    *,
+    cross_fit_cuped: CrossFitCupedPayload | None = None,
+) -> None:
+    """Mirror the CLI: explicit settings the chosen method would ignore are errors."""
+    if method == "bayesian":
+        return
+    if payload.get("samples") is not None:
+        raise ValueError(
+            f"samples only applies when method is 'bayesian' (posterior sampling); "
+            f"remove it for method '{method}'."
+        )
+    if payload.get("random_seed") is not None and not _uses_random_seed(
+        method, input_interpretation, cross_fit_cuped=cross_fit_cuped
+    ):
+        raise ValueError(
+            f"random_seed only applies when method is 'bayesian', a bootstrap CI is "
+            f"requested, or cross-fitted CUPED is used; remove it for method '{method}'."
+        )
+
+
+_STRATUM_ADDITIVE_FLOAT_FIELDS = (
+    "revenue_sum",
+    "revenue_sum_squares",
+    *_RATIO_FIELDS,
+    "covariate_sum",
+    "covariate_sum_squares",
+    "outcome_covariate_sum",
+)
+
+
+def _parse_strata(
+    raw_strata: Any,
+    *,
+    primary_metric: str,
+    primary_by_name: dict[str, VariantInput] | None,
+) -> list[StratumInput]:
+    if raw_strata is None:
+        return []
+    if not isinstance(raw_strata, list):
+        raise ValueError("'strata' must be a list.")
+    parsed: list[StratumInput] = []
+    for idx, entry in enumerate(raw_strata):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Stratum entry at index {idx} must be a JSON object.")
+        entry_dict = cast(dict[str, Any], entry)
+        unknown_keys = sorted(str(k) for k in set(entry_dict) - {"name", "variants"})
+        if unknown_keys:
+            raise ValueError(
+                f"Stratum entry has unknown field(s): {', '.join(unknown_keys)}. "
+                "Expected 'name' and 'variants'."
+            )
+        name = entry_dict.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"Stratum entry at index {idx} requires a non-empty string 'name'.")
+        s_name = name.strip()
+        raw_variants = entry_dict.get("variants")
+        if not isinstance(raw_variants, list) or not raw_variants:
+            raise ValueError(f"Stratum {s_name!r} must provide a non-empty 'variants' list.")
+        s_variants: list[VariantInput] = []
+        for row in raw_variants:
+            if not isinstance(row, dict):
+                raise ValueError(f"Stratum {s_name!r} variants entries must be JSON objects.")
+            row_copy: dict[str, Any] = dict(row)
+            v_name = row_copy.get("name")
+            if not isinstance(v_name, str) or not v_name.strip():
+                raise ValueError(
+                    f"Stratum {s_name!r} variant entry requires a non-empty string 'name'."
+                )
+            if primary_by_name is not None and v_name in primary_by_name:
+                primary = primary_by_name[v_name]
+                if "is_control" not in row_copy or row_copy["is_control"] is None:
+                    row_copy["is_control"] = primary.is_control
+                elif bool(row_copy["is_control"]) != primary.is_control:
+                    raise ValueError(
+                        f"Stratum {s_name!r} variant {v_name!r} has "
+                        f"is_control={bool(row_copy['is_control'])}, which contradicts top-level "
+                        f"variant is_control={primary.is_control}."
+                    )
+            if primary_metric == "conversion_rate" and row_copy.get("conversions") is None:
+                raise ValueError(
+                    f"Stratum {s_name!r}: conversion_rate requires 'conversions' for variant "
+                    f"{v_name!r}."
+                )
+            s_variants.append(VariantInput(**row_copy))
+        parsed.append(StratumInput(name=s_name, variants=s_variants))
+    return parsed
+
+
+def _aggregate_variants_from_strata(strata: list[StratumInput]) -> list[VariantInput]:
+    first = strata[0]
+    first_names = [v.name for v in first.variants]
+    if len(set(first_names)) != len(first_names):
+        raise ValueError(f"Stratum {first.name!r} contains duplicate variant names.")
+    expected_set = set(first_names)
+    first_by_name = {v.name: v for v in first.variants}
+
+    per_stratum_maps: list[dict[str, VariantInput]] = [first_by_name]
+    for stratum in strata[1:]:
+        s_names = [v.name for v in stratum.variants]
+        if len(set(s_names)) != len(s_names):
+            raise ValueError(f"Stratum {stratum.name!r} contains duplicate variant names.")
+        s_set = set(s_names)
+        unknown = sorted(s_set - expected_set)
+        if unknown:
+            raise ValueError(
+                f"Stratum {stratum.name!r} contains unknown variant(s): {', '.join(unknown)}. "
+                f"Expected: {', '.join(first_names)}."
+            )
+        missing = [n for n in first_names if n not in s_set]
+        if missing:
+            raise ValueError(
+                f"Stratum {stratum.name!r} is missing variant(s): {', '.join(missing)}."
+            )
+        s_map = {v.name: v for v in stratum.variants}
+        for v_name in first_names:
+            if s_map[v_name].is_control != first_by_name[v_name].is_control:
+                raise ValueError(
+                    f"Stratum {stratum.name!r} variant {v_name!r} has "
+                    f"is_control={s_map[v_name].is_control}, which disagrees with stratum "
+                    f"{first.name!r} (is_control={first_by_name[v_name].is_control})."
+                )
+            if s_map[v_name].expected_share != first_by_name[v_name].expected_share:
+                raise ValueError(
+                    f"Stratum {stratum.name!r} variant {v_name!r} has "
+                    f"expected_share={s_map[v_name].expected_share}, which disagrees with "
+                    f"stratum {first.name!r} (expected_share={first_by_name[v_name].expected_share})."
+                )
+        per_stratum_maps.append(s_map)
+
+    if any(_has_cuped(stratum.variants) for stratum in strata):
+        raise ValueError("Stratified analysis cannot be combined with CUPED covariates.")
+
+    aggregated: list[VariantInput] = []
+    for v_name in first_names:
+        matching = [m[v_name] for m in per_stratum_maps]
+        kwargs: dict[str, Any] = {
+            "name": v_name,
+            "visitors": sum(v.visitors for v in matching),
+            "conversions": sum(v.conversions for v in matching),
+            "is_control": first_by_name[v_name].is_control,
+            "expected_share": first_by_name[v_name].expected_share,
+        }
+        for field_name in _STRATUM_ADDITIVE_FLOAT_FIELDS:
+            vals = [getattr(v, field_name) for v in matching]
+            if all(val is None for val in vals):
+                kwargs[field_name] = None
+            elif any(val is None for val in vals):
+                raise ValueError(
+                    f"Variant {v_name!r}: field '{field_name}' must be provided in all strata "
+                    "or omitted in all strata."
+                )
+            else:
+                if any(not _is_finite_number(val) for val in vals):
+                    raise ValueError(
+                        f"Variant {v_name!r}: field '{field_name}' must be a finite number in "
+                        "every stratum."
+                    )
+                kwargs[field_name] = float(sum(vals))
+        aggregated.append(VariantInput(**kwargs))
+    return aggregated
+
+
+# ``input_interpretation`` keys that carry row-level results from connectors to the engine.
+# Only the Python carrier type is accepted, so JSON input can never supply them.
+_INTERNAL_CARRIERS: dict[str, tuple[type, str]] = {
+    "_cuped_cross_fit": (CrossFitCupedPayload, "cross-fitting"),
+    "_cuped_row_moments": (RowCupedMomentsPayload, "CUPED moments"),
+}
+
+
+def _reserved_key_error(key: str) -> ValueError:
+    return ValueError(
+        f"'{key}' is reserved for internal row-level {_INTERNAL_CARRIERS[key][1]} and "
+        "cannot be supplied in JSON."
+    )
+
+
+def _unit_risk_flags(interpretation: dict[str, Any]) -> list[str]:
+    """``duplicate_units`` and ``cross_arm_units`` from a ``--columns unit=`` check."""
+    checks = interpretation.get("unit_checks")
+    if not isinstance(checks, dict):
+        return []
+    flags = []
+    if checks.get("duplicate_rows"):
+        flags.append("duplicate_units")
+    if checks.get("cross_arm_units"):
+        flags.append("cross_arm_units")
+    return flags
+
+
+def _input_risk_flags(interpretation: dict[str, Any]) -> list[str]:
+    """Risk flags about how the input was read: unit checks and a guessed control."""
+    flags = _unit_risk_flags(interpretation)
+    if interpretation.get("control_source") == "first_variant":
+        flags.append("control_inferred")
+    return flags
+
+
+def _public_interpretation(interpretation: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in interpretation.items() if k not in _INTERNAL_CARRIERS}
+
+
+def _parse_payload(payload: dict) -> AnalysisInput:
+    if not isinstance(payload, dict):
+        raise ValueError("Input must be a JSON object.")
+    for key in _INTERNAL_CARRIERS:
+        if key in payload:
+            raise _reserved_key_error(key)
+    unknown_top = sorted(set(payload) - _ALLOWED_PAYLOAD_KEYS)
+    if unknown_top:
+        raise ValueError(
+            f"Unknown top-level field(s): {', '.join(str(k) for k in unknown_top)}. "
+            f"Expected any of: {', '.join(sorted(_ALLOWED_PAYLOAD_KEYS))}."
+        )
+    primary_metric = payload.get("primary_metric") or "conversion_rate"
+    raw_variants = payload.get("variants")
+    raw_strata = payload.get("strata")
+
+    if raw_variants is not None and raw_variants != []:
+        if not isinstance(raw_variants, list):
+            raise ValueError("'variants' must be a list.")
+        variants = [VariantInput(**row) for row in raw_variants]
+        if primary_metric == "conversion_rate":
+            for row in raw_variants:
+                if isinstance(row, dict) and row.get("conversions") is None:
+                    raise ValueError(
+                        f"conversion_rate requires 'conversions' for variant {row.get('name')!r}."
+                    )
+        primary_by_name = {v.name: v for v in variants}
+        strata = _parse_strata(
+            raw_strata, primary_metric=primary_metric, primary_by_name=primary_by_name
+        )
+    elif raw_strata is not None and raw_strata != []:
+        strata = _parse_strata(raw_strata, primary_metric=primary_metric, primary_by_name=None)
+        variants = _aggregate_variants_from_strata(strata)
+        primary_by_name = {v.name: v for v in variants}
+    else:
+        variants = [VariantInput(**row) for row in payload["variants"]]
+        primary_by_name = {v.name: v for v in variants}
+        strata = _parse_strata(
+            raw_strata, primary_metric=primary_metric, primary_by_name=primary_by_name
+        )
+
+    raw_guardrails = payload.get("guardrails")
+    if raw_guardrails is not None and not isinstance(raw_guardrails, list):
+        raise ValueError("'guardrails' must be a list.")
+
+    guardrails: list[GuardrailInput] = []
+    for row in raw_guardrails or []:
+        if not isinstance(row, dict):
+            raise ValueError("Each guardrail entry must be a JSON object.")
+        row = dict(row)
+        if row.get("variants") is not None:
+            row["variants"] = _parse_submetric_variants(
+                row["variants"],
+                metric=row.get("metric"),
+                primary_by_name=primary_by_name,
+                label=f"Guardrail {row.get('name') or '<unnamed>'!r}",
+            )
+        guardrails.append(GuardrailInput(**row))
+
+    raw_secondary = payload.get("secondary_metrics")
+    if raw_secondary is not None and not isinstance(raw_secondary, list):
+        raise ValueError("'secondary_metrics' must be a list.")
+
+    secondary_metrics: list[SecondaryMetricInput] = []
+    for row in raw_secondary or []:
+        if not isinstance(row, dict):
+            raise ValueError("Each secondary_metrics entry must be a JSON object.")
+        unknown_keys = sorted(set(row) - {"name", "metric", "variants", "sequential_tau"})
+        if unknown_keys:
+            raise ValueError(
+                f"Secondary metric entry has unknown field(s): {', '.join(unknown_keys)}."
+            )
+        s_name, s_metric = row["name"], row["metric"]
+        s_variants = _parse_submetric_variants(
+            row["variants"],
+            metric=s_metric,
+            primary_by_name=primary_by_name,
+            label=f"Secondary metric {s_name!r}",
+        )
+        secondary_metrics.append(
+            SecondaryMetricInput(s_name, s_metric, s_variants, row.get("sequential_tau"))
+        )
+
+    decision_policy_payload = payload.get("decision_policy")
+    threshold_payload = payload.get("decision_thresholds")
+    method = payload.get("method") or "bayesian"
+    raw_interpretation = payload.get("input_interpretation") or {}
+    carriers: dict[str, Any] = {}
+    if isinstance(raw_interpretation, dict):
+        for key, (carrier_type, _) in _INTERNAL_CARRIERS.items():
+            if key in raw_interpretation:
+                if not isinstance(raw_interpretation[key], carrier_type):
+                    raise _reserved_key_error(key)
+                carriers[key] = raw_interpretation[key]
+        input_interpretation = _public_interpretation(raw_interpretation)
+    else:
+        input_interpretation = raw_interpretation
+    cross_fit_cuped: CrossFitCupedPayload | None = carriers.get("_cuped_cross_fit")
+    _reject_unused_sampling_settings(
+        payload, method, input_interpretation, cross_fit_cuped=cross_fit_cuped
+    )
+
+    if decision_policy_payload is not None:
+        if not isinstance(decision_policy_payload, dict):
+            raise ValueError("'decision_policy' must be a JSON object.")
+        enabled = bool(decision_policy_payload.get("enabled", True))
+        if method == "bayesian" and enabled:
+            prob_raw = decision_policy_payload.get("bayes_prob_beats_control")
+            thresholds = DecisionThresholds(
+                bayes_prob_beats_control=0.95 if prob_raw is None else prob_raw,
+                max_expected_loss=decision_policy_payload.get("max_expected_loss"),
+                max_relative_expected_loss=decision_policy_payload.get(
+                    "max_relative_expected_loss"
+                ),
+            )
+        else:
+            thresholds = None
+        decision_policy = DecisionPolicy(
+            enabled=enabled,
+            thresholds=thresholds,
+            source="decision_policy",
+        )
+    elif threshold_payload is not None and method == "bayesian":
+        decision_policy = DecisionPolicy(
+            enabled=True,
+            thresholds=DecisionThresholds(**threshold_payload),
+            source="decision_thresholds",
+        )
+    else:
+        decision_policy = DecisionPolicy(enabled=False, thresholds=None, source="none")
+
+    samples = payload.get("samples")
+    random_seed = payload.get("random_seed")
+    look_id = _validate_look_id(payload.get("look_id"))
+    priors = _parse_priors(payload.get("priors"))
+    rope = _parse_rope(payload.get("rope"))
+    return AnalysisInput(
+        experiment_name=payload.get("experiment_name") or "experiment",
+        method=method,
+        variants=variants,
+        primary_metric=payload.get("primary_metric", "conversion_rate"),
+        alpha=payload.get("alpha", 0.05),
+        sequential_tau=payload.get("sequential_tau"),
+        correction=payload.get("correction"),
+        guardrails=guardrails,
+        secondary_metrics=secondary_metrics,
+        decision_policy=decision_policy,
+        random_seed=DEFAULT_RANDOM_SEED if random_seed is None else random_seed,
+        samples=DEFAULT_SAMPLES if samples is None else samples,
+        input_interpretation=input_interpretation,
+        expected_split=payload.get("expected_split"),
+        look_id=look_id,
+        priors=priors,
+        rope=rope,
+        strata=strata,
+        covariate_names=payload.get("covariate_names"),
+        cross_fit_cuped=cross_fit_cuped,
+        cuped_row_moments=carriers.get("_cuped_row_moments"),
+    )
+
+
+def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: str) -> None:
+    if metric not in SUPPORTED_METRICS:
+        raise ValueError(
+            f"{label} metric must be 'conversion_rate', 'arpu', or 'ratio', got {metric!r}."
+        )
+    for variant in variants:
+        if isinstance(variant.visitors, bool) or variant.visitors <= 0:
+            raise ValueError(f"{label}: visitors must be positive for {variant.name}.")
+        _check_counts(variant, f"{label}: ")
+        if metric == "conversion_rate":
+            if isinstance(variant.conversions, bool) or variant.conversions < 0:
+                raise ValueError(f"{label}: conversions must be non-negative for {variant.name}.")
+            if variant.conversions > variant.visitors:
+                raise ValueError(
+                    f"{label}: conversions cannot exceed visitors for {variant.name}. "
+                    "This usually means the success metric is not binary per denominator unit."
+                )
+        elif metric == "arpu":
+            if variant.revenue_sum is None or variant.revenue_sum_squares is None:
+                raise ValueError(
+                    f"{label}: ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
+                )
+            _check_revenue_sums(variant, f"{label}: ")
+        else:
+            values = [getattr(variant, f) for f in _RATIO_FIELDS]
+            missing = [f for f, val in zip(_RATIO_FIELDS, values, strict=True) if val is None]
+            if missing:
+                raise ValueError(
+                    f"{label}: ratio metric requires {', '.join(missing)} for {variant.name}."
+                )
+            validate_ratio_aggregates(variant.visitors, *values, label=f"{label} ({variant.name})")
+
+
+def _resolve_submetric_variants(
+    primary_variants: list[VariantInput],
+    sub_variants: list[VariantInput],
+    metric: str,
+    label: str,
+) -> tuple[list[VariantInput], VariantInput, list[VariantInput]]:
+    primary_names = [v.name for v in primary_variants]
+    if len(set(primary_names)) != len(primary_names):
+        raise ValueError(f"{label} cannot be matched when primary variant names are not unique.")
+
+    sub_names = [v.name for v in sub_variants]
+    if len(set(sub_names)) != len(sub_names):
+        raise ValueError(f"{label} contains duplicate variant names.")
+
+    primary_set = set(primary_names)
+    sub_set = set(sub_names)
+    unknown = sorted(sub_set - primary_set)
+    if unknown:
+        raise ValueError(
+            f"{label} contains unknown variant(s): {', '.join(unknown)}. "
+            f"Expected: {', '.join(primary_names)}."
+        )
+    missing = [name for name in primary_names if name not in sub_set]
+    if missing:
+        raise ValueError(f"{label} is missing variant(s): {', '.join(missing)}.")
+
+    sub_by_name = {v.name: v for v in sub_variants}
+    ordered = [replace(sub_by_name[p.name], is_control=p.is_control) for p in primary_variants]
+    _validate_variant_metrics(ordered, metric, label)
+    return ordered, *_split_arms(ordered)
+
+
+def _validate_sequential_tau(value: object, method: str, label: str = "") -> None:
+    """An explicit tau must be a positive finite number, and only sequential mode uses it."""
+    if value is None:
+        return
+    prefix = f"{label}: " if label else ""
+    if not _is_finite_number(value) or value <= 0:
+        raise ValueError(f"{prefix}sequential_tau must be positive and finite, got {value!r}.")
+    if method != "sequential":
+        raise ValueError(f"{prefix}sequential_tau only applies when method is 'sequential'.")
+
+
+def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
+    if not isinstance(item.name, str) or not item.name.strip():
+        raise ValueError("Guardrail 'name' must be a non-empty string.")
+    label = f"Guardrail {item.name!r}"
+    direction = item.direction.lower().strip()
+    if direction not in {"increase", "decrease"}:
+        raise ValueError(f"guardrail direction must be 'increase' or 'decrease' for {item.name}.")
+    if not _is_finite_number(item.max_relative_change) or item.max_relative_change < 0:
+        raise ValueError(f"{label}: max_relative_change must be a finite non-negative number.")
+
+    if item.variants is not None:
+        if item.control is not None or item.treatment is not None:
+            raise ValueError(
+                f"{label}: statistical guardrail cannot specify both 'variants' and scalar "
+                "'control'/'treatment'."
+            )
+        if item.metric is None:
+            raise ValueError(
+                f"{label}: statistical guardrail with 'variants' requires 'metric' "
+                "('conversion_rate', 'arpu', or 'ratio')."
+            )
+        _validate_sequential_tau(item.sequential_tau, inp.method, label)
+        _resolve_submetric_variants(inp.variants, item.variants, item.metric, label)
+    else:
+        if item.metric is not None:
+            raise ValueError(f"{label}: 'metric' requires 'variants' for a statistical guardrail.")
+        if item.sequential_tau is not None:
+            raise ValueError(
+                f"{label}: 'sequential_tau' requires 'variants' for a statistical guardrail."
+            )
+        if item.control is None or item.treatment is None:
+            raise ValueError(
+                f"{label}: threshold guardrail requires numeric 'control' and 'treatment'."
+            )
+        for field_name in ("control", "treatment"):
+            if not _is_finite_number(getattr(item, field_name)):
+                raise ValueError(f"{label}: {field_name} must be a finite number.")
+
+
+def _validate_priors(inp: AnalysisInput) -> None:
+    if inp.priors is None:
+        return
+    if inp.method != "bayesian":
+        raise ValueError(
+            f"priors only apply when method is 'bayesian'; remove them for method '{inp.method}'."
+        )
+    if not isinstance(inp.priors, BayesianPriors):
+        raise ValueError("'priors' must be a BayesianPriors instance.")
+    if inp.priors.beta is None and inp.priors.nig is None:
+        raise ValueError("'priors' cannot be empty; specify 'beta' or 'nig'.")
+
+    if inp.priors.beta is not None:
+        if not isinstance(inp.priors.beta, BetaPrior):
+            raise ValueError("'priors.beta' must be a BetaPrior instance.")
+        _require_finite_float(inp.priors.beta.alpha_prior, "priors.beta.alpha_prior", positive=True)
+        _require_finite_float(inp.priors.beta.beta_prior, "priors.beta.beta_prior", positive=True)
+
+    if inp.priors.nig is not None:
+        if not isinstance(inp.priors.nig, NigPrior):
+            raise ValueError("'priors.nig' must be a NigPrior instance.")
+        _require_finite_float(inp.priors.nig.mu0, "priors.nig.mu0")
+        _require_finite_float(inp.priors.nig.kappa0, "priors.nig.kappa0", positive=True)
+        _require_finite_float(inp.priors.nig.alpha0, "priors.nig.alpha0", positive=True)
+        _require_finite_float(inp.priors.nig.beta0, "priors.nig.beta0", positive=True)
+
+    if _has_cuped(inp.variants):
+        if inp.priors.beta is not None:
+            raise ValueError(
+                "CUPED-adjusted Bayesian analysis uses a Normal-Inverse-Gamma model "
+                "('priors.nig'), not a Beta prior ('priors.beta')."
+            )
+    elif inp.primary_metric == "conversion_rate":
+        if inp.priors.nig is not None:
+            raise ValueError(
+                "Bayesian conversion_rate analysis uses a Beta prior ('priors.beta'), "
+                "not a Normal-Inverse-Gamma prior ('priors.nig')."
+            )
+    elif inp.primary_metric == "arpu":
+        if inp.priors.beta is not None:
+            raise ValueError(
+                "Bayesian ARPU analysis uses a Normal-Inverse-Gamma prior ('priors.nig'), "
+                "not a Beta prior ('priors.beta')."
+            )
+    else:
+        raise ValueError(
+            "Custom Bayesian priors are not supported for 'ratio' metrics because Bayesian "
+            "ratio mode uses an asymptotic Delta-method normal approximation."
+        )
+
+
+def _validate_rope(inp: AnalysisInput) -> None:
+    if inp.rope is None:
+        return
+    if inp.method != "bayesian":
+        raise ValueError(
+            f"rope only applies when method is 'bayesian'; remove it for method '{inp.method}'."
+        )
+    if not isinstance(inp.rope, (tuple, list)) or len(inp.rope) != 2:
+        raise ValueError("'rope' must be a 2-element (low, high) pair with low < high.")
+    low = _require_finite_float(inp.rope[0], "rope[0]")
+    high = _require_finite_float(inp.rope[1], "rope[1]")
+    if low >= high:
+        raise ValueError(f"'rope' requires low < high, got [{low}, {high}].")
+
+
+def _ordered_stratum_variants(
+    primary_variants: list[VariantInput],
+    stratum: StratumInput,
+    primary_by_name: dict[str, VariantInput] | None = None,
+) -> list[VariantInput]:
+    """Align a stratum's variants to primary_variants order, inheriting expected_share if omitted."""
+    p_map = (
+        primary_by_name if primary_by_name is not None else {v.name: v for v in primary_variants}
+    )
+    s_map = {v.name: v for v in stratum.variants}
+    ordered: list[VariantInput] = []
+    for p in primary_variants:
+        sv = s_map[p.name]
+        share = sv.expected_share if sv.expected_share is not None else p_map[p.name].expected_share
+        ordered.append(replace(sv, is_control=p.is_control, expected_share=share))
+    return ordered
+
+
+def _validate_strata(inp: AnalysisInput) -> None:
+    if not inp.strata:
+        return
+    if len(inp.strata) < 2:
+        raise ValueError("Stratified analysis requires at least 2 strata.")
+    if _has_cuped(inp.variants) or any(_has_cuped(s.variants) for s in inp.strata):
+        raise ValueError("Stratified analysis cannot be combined with CUPED covariates.")
+
+    primary_names = [v.name for v in inp.variants]
+    if len(set(primary_names)) != len(primary_names):
+        raise ValueError("Stratified analysis requires unique primary variant names.")
+    primary_set = set(primary_names)
+    primary_by_name = {v.name: v for v in inp.variants}
+
+    seen_strata: set[str] = set()
+    per_stratum_maps: list[dict[str, VariantInput]] = []
+    for stratum in inp.strata:
+        if not isinstance(stratum.name, str) or not stratum.name.strip():
+            raise ValueError("Each stratum 'name' must be a non-empty string.")
+        if stratum.name in seen_strata:
+            raise ValueError(f"Duplicate stratum name: {stratum.name!r}.")
+        seen_strata.add(stratum.name)
+
+        s_names = [v.name for v in stratum.variants]
+        if len(set(s_names)) != len(s_names):
+            raise ValueError(f"Stratum {stratum.name!r} contains duplicate variant names.")
+        s_set = set(s_names)
+        unknown = sorted(s_set - primary_set)
+        if unknown:
+            raise ValueError(
+                f"Stratum {stratum.name!r} contains unknown variant(s): {', '.join(unknown)}. "
+                f"Expected: {', '.join(primary_names)}."
+            )
+        missing = [name for name in primary_names if name not in s_set]
+        if missing:
+            raise ValueError(
+                f"Stratum {stratum.name!r} is missing variant(s): {', '.join(missing)}."
+            )
+
+        s_map = {v.name: v for v in stratum.variants}
+        for p in inp.variants:
+            sv = s_map[p.name]
+            if sv.is_control != p.is_control:
+                raise ValueError(
+                    f"Stratum {stratum.name!r} variant {p.name!r} has "
+                    f"is_control={sv.is_control}, which disagrees with primary variant "
+                    f"is_control={p.is_control}."
+                )
+            if (
+                sv.expected_share is not None
+                and p.expected_share is not None
+                and sv.expected_share != p.expected_share
+            ):
+                raise ValueError(
+                    f"Stratum {stratum.name!r} variant {p.name!r} has "
+                    f"expected_share={sv.expected_share}, which disagrees with primary variant "
+                    f"expected_share={p.expected_share}."
+                )
+
+        ordered = _ordered_stratum_variants(inp.variants, stratum, primary_by_name)
+        _validate_variant_metrics(ordered, inp.primary_metric, f"Stratum {stratum.name!r}")
+        resolve_expected_proportions(ordered, inp.expected_split)
+        per_stratum_maps.append(s_map)
+
+    for p in inp.variants:
+        matching = [m[p.name] for m in per_stratum_maps]
+        vis_sum = sum(v.visitors for v in matching)
+        if vis_sum != p.visitors:
+            raise ValueError(
+                f"Top-level variant {p.name!r} visitors ({p.visitors}) does not match "
+                f"sum across strata ({vis_sum})."
+            )
+        conv_sum = sum(v.conversions for v in matching)
+        if (
+            inp.primary_metric == "conversion_rate" or p.conversions != 0 or conv_sum != 0
+        ) and conv_sum != p.conversions:
+            raise ValueError(
+                f"Top-level variant {p.name!r} conversions ({p.conversions}) does not match "
+                f"sum across strata ({conv_sum})."
+            )
+        for field_name in _STRATUM_ADDITIVE_FLOAT_FIELDS:
+            top_val = getattr(p, field_name)
+            s_vals = [getattr(v, field_name) for v in matching]
+            if top_val is None and all(val is None for val in s_vals):
+                continue
+            if top_val is None or any(val is None for val in s_vals):
+                raise ValueError(
+                    f"Variant {p.name!r}: field '{field_name}' must be present on both top-level "
+                    "variant and all strata, or omitted from all."
+                )
+            if not _is_finite_number(top_val) or any(not _is_finite_number(val) for val in s_vals):
+                raise ValueError(
+                    f"Variant {p.name!r}: field '{field_name}' must be finite across top-level "
+                    "variant and all strata."
+                )
+            summed = float(sum(s_vals))
+            top_f = float(top_val)
+            scale = max(abs(top_f), abs(summed), sum(abs(float(val)) for val in s_vals))
+            mismatch = top_f != 0.0 if scale == 0.0 else abs(top_f - summed) > 1e-6 * scale
+            if mismatch:
+                raise ValueError(
+                    f"Top-level variant {p.name!r} {field_name} ({top_f}) does not match "
+                    f"sum across strata ({summed})."
+                )
+
+
+def validate_input(inp: AnalysisInput) -> None:
+    if not inp.variants or len(inp.variants) < 2:
+        raise ValueError("At least 2 variants are required.")
+
+    controls = [v for v in inp.variants if v.is_control]
+    if len(controls) != 1:
+        raise ValueError("Exactly one variant must have is_control=true.")
+
+    for variant in inp.variants:
+        if variant.visitors <= 0:
+            raise ValueError(f"visitors must be positive for {variant.name}.")
+        _check_counts(variant, "")
+        if variant.conversions < 0:
+            raise ValueError(f"conversions must be non-negative for {variant.name}.")
+        if variant.conversions > variant.visitors:
+            raise ValueError(
+                f"conversions cannot exceed visitors for {variant.name}. "
+                "This usually means the success metric is not binary per denominator unit "
+                "(for example total clicks per visit instead of visits with at least one click)."
+            )
+
+    resolve_expected_proportions(inp.variants, inp.expected_split)
+
+    if inp.alpha <= 0 or inp.alpha >= 1:
+        raise ValueError("alpha must be in (0, 1).")
+
+    if inp.samples <= 0:
+        raise ValueError("samples must be positive.")
+    if inp.method == "bayesian" and inp.samples * len(inp.variants) > MAX_POSTERIOR_DRAWS:
+        limit = MAX_POSTERIOR_DRAWS // len(inp.variants)
+        raise ValueError(
+            f"samples={inp.samples:,} across {len(inp.variants)} variants exceeds the "
+            f"{MAX_POSTERIOR_DRAWS:,} posterior-draw memory limit; use at most {limit:,}. "
+            "The default of 50,000 already keeps Monte Carlo error well below 1 percentage point."
+        )
+    if (
+        inp.method == "bayesian"
+        and inp.strata
+        and inp.samples * len(inp.variants) * len(inp.strata) > MAX_POSTERIOR_DRAWS
+    ):
+        limit = MAX_POSTERIOR_DRAWS // (len(inp.variants) * len(inp.strata))
+        raise ValueError(
+            f"samples={inp.samples:,} across {len(inp.variants)} variants and "
+            f"{len(inp.strata)} strata exceeds the {MAX_POSTERIOR_DRAWS:,} posterior-draw "
+            f"memory limit; use at most {limit:,}."
+        )
+
+    if inp.method not in {"bayesian", "sequential", "fixed"}:
+        raise ValueError("method must be 'bayesian', 'sequential', or 'fixed'.")
+    _validate_sequential_tau(inp.sequential_tau, inp.method)
+    _validate_correction(inp.method, inp.correction)
+    if inp.primary_metric not in SUPPORTED_METRICS:
+        raise ValueError("primary_metric must be 'conversion_rate', 'arpu', or 'ratio'.")
+    _validate_priors(inp)
+    _validate_rope(inp)
+
+    if inp.method == "bayesian" and inp.decision_policy.enabled:
+        if inp.decision_policy.thresholds is None:
+            raise ValueError(
+                "Bayesian decision policy is enabled but thresholds were not provided."
+            )
+        thresholds = inp.decision_policy.thresholds
+        if not (0 < thresholds.bayes_prob_beats_control < 1):
+            raise ValueError("bayes_prob_beats_control must be in (0, 1).")
+        if (
+            thresholds.max_expected_loss is not None
+            and thresholds.max_relative_expected_loss is not None
+        ):
+            raise ValueError(
+                "Specify either max_expected_loss or max_relative_expected_loss, not both."
+            )
+        for name in ("max_expected_loss", "max_relative_expected_loss"):
+            value = getattr(thresholds, name)
+            if value is not None and (not _is_finite_number(value) or value < 0):
+                raise ValueError(f"{name} must be non-negative and finite, got {value!r}.")
+
+    if inp.primary_metric == "arpu":
+        for variant in inp.variants:
+            if variant.revenue_sum is None or variant.revenue_sum_squares is None:
+                raise ValueError(
+                    f"ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
+                )
+            _check_revenue_sums(variant, "")
+    elif inp.primary_metric == "ratio":
+        _validate_variant_metrics(inp.variants, "ratio", "Primary metric")
+
+    _validate_strata(inp)
+
+    if inp.covariate_names is not None and not _has_cuped(inp.variants):
+        raise ValueError("covariate_names requires CUPED covariate fields on variants.")
+    if inp.cross_fit_cuped is not None:
+        if not isinstance(inp.cross_fit_cuped, CrossFitCupedPayload):
+            raise ValueError("Invalid cross-fitted CUPED payload.")
+        if not _has_cuped(inp.variants):
+            raise ValueError("Cross-fitted CUPED requires CUPED covariate fields on variants.")
+
+    if inp.cuped_row_moments is not None:
+        if not isinstance(inp.cuped_row_moments, RowCupedMomentsPayload):
+            raise ValueError("Invalid row-level CUPED moments.")
+        if not _has_cuped(inp.variants):
+            raise ValueError("Row-level CUPED moments require CUPED covariate fields on variants.")
+
+    for item in inp.guardrails:
+        _validate_guardrail_item(inp, item)
+
+    for sec in inp.secondary_metrics:
+        if not isinstance(sec.name, str) or not sec.name.strip():
+            raise ValueError("Secondary metric 'name' must be a non-empty string.")
+        label = f"Secondary metric {sec.name!r}"
+        _validate_sequential_tau(sec.sequential_tau, inp.method, label)
+        _resolve_submetric_variants(inp.variants, sec.variants, sec.metric, label)
+
+    _validate_look_id(inp.look_id)
+
+
+def compute_input_hash(inp: AnalysisInput) -> str:
+    """Deterministic SHA-256 hash of the canonicalized statistical input payload.
+
+    Excludes ``look_id`` and ``input_interpretation`` so identical data with different
+    look identifiers or source paths produces the same hash.
+    """
+    priors_canonical: dict[str, Any] | None = None
+    if inp.priors is not None:
+        priors_canonical = {
+            "beta": (
+                {
+                    "alpha_prior": float(inp.priors.beta.alpha_prior),
+                    "beta_prior": float(inp.priors.beta.beta_prior),
+                }
+                if inp.priors.beta is not None
+                else None
+            ),
+            "nig": (
+                {
+                    "mu0": float(inp.priors.nig.mu0),
+                    "kappa0": float(inp.priors.nig.kappa0),
+                    "alpha0": float(inp.priors.nig.alpha0),
+                    "beta0": float(inp.priors.nig.beta0),
+                }
+                if inp.priors.nig is not None
+                else None
+            ),
+        }
+    rope_canonical = [float(inp.rope[0]), float(inp.rope[1])] if inp.rope is not None else None
+    canonical_payload: dict[str, Any] = {
+        "experiment_name": inp.experiment_name,
+        "method": inp.method,
+        "primary_metric": inp.primary_metric,
+        "alpha": inp.alpha,
+        "sequential_tau": inp.sequential_tau,
+        "correction": inp.correction,
+        "variants": [asdict(v) for v in inp.variants],
+        "guardrails": [asdict(g) for g in inp.guardrails],
+        "secondary_metrics": [asdict(s) for s in inp.secondary_metrics],
+        "expected_split": inp.expected_split,
+        "decision_policy": asdict(inp.decision_policy),
+        "samples": inp.samples,
+        "random_seed": inp.random_seed,
+        "priors": priors_canonical,
+        "rope": rope_canonical,
+    }
+    if inp.strata:
+        canonical_payload["strata"] = [asdict(s) for s in inp.strata]
+    if inp.covariate_names is not None:
+        canonical_payload["covariate_names"] = list(inp.covariate_names)
+    if inp.cross_fit_cuped is not None:
+        canonical_payload["cuped_cross_fit"] = {
+            "folds": inp.cross_fit_cuped.folds,
+            "seed": inp.cross_fit_cuped.seed,
+            "arms": inp.cross_fit_cuped.arms,
+        }
+    if inp.cuped_row_moments is not None:
+        # The uncentred sums on the variants cannot tell apart large-offset covariates.
+        canonical_payload["cuped_row_moments"] = asdict(inp.cuped_row_moments)
+    canonical_json = json.dumps(
+        canonical_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    return "sha256:" + hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+
+def _validate_correction(method: str, correction: str | None) -> None:
+    if correction is None:
+        return
+    if correction not in CORRECTIONS:
+        raise ValueError(f"correction must be one of: {', '.join(CORRECTIONS)}.")
+    if method == "bayesian" and correction != "none":
+        raise ValueError(
+            "correction only applies when method is 'sequential' or 'fixed'; Bayesian mode "
+            "reports joint multi-arm probabilities (probability_best) instead. Remove it."
+        )
+    if correction == "ebh" and method != "sequential":
+        raise ValueError(
+            "correction 'ebh' needs e-values, which only method 'sequential' produces; use "
+            "'bh' for false discovery rate control with method 'fixed'."
+        )
+
+
+def effective_correction(inp: AnalysisInput) -> str:
+    """The correction that runs: the input's, else bonferroni (none for bayesian)."""
+    if inp.correction is not None:
+        return inp.correction
+    return "none" if inp.method == "bayesian" else "bonferroni"
+
+
+def _validate_weight(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a positive number, got {value!r}.")
+    weight = float(value)
+    if not math.isfinite(weight) or weight <= 0:
+        raise ValueError(f"{label} must be a finite positive number, got {value!r}.")
+    return weight
+
+
+def resolve_expected_proportions(
+    variants: list[VariantInput],
+    expected_split: list[float] | dict[str, float] | None = None,
+) -> list[float]:
+    """Resolve and normalize expected traffic allocation proportions across variants."""
+    if not variants:
+        raise ValueError("At least 2 variants are required.")
+
+    has_share = [v.expected_share is not None for v in variants]
+    if expected_split is not None and any(has_share):
+        raise ValueError(
+            "Cannot specify both top-level 'expected_split' and per-variant 'expected_share'. "
+            "Use only one."
+        )
+
+    weights: list[float]
+    if any(has_share):
+        if not all(has_share):
+            missing = [v.name for v in variants if v.expected_share is None]
+            raise ValueError(
+                "expected_share must be set on all variants or none; "
+                f"missing for: {', '.join(missing)}."
+            )
+        weights = [
+            _validate_weight(v.expected_share, f"expected_share for variant '{v.name}'")
+            for v in variants
+        ]
+    elif expected_split is not None:
+        if isinstance(expected_split, list):
+            if len(expected_split) != len(variants):
+                raise ValueError(
+                    f"expected_split length ({len(expected_split)}) must match "
+                    f"number of variants ({len(variants)})."
+                )
+            weights = [
+                _validate_weight(w, f"expected_split[{i}]") for i, w in enumerate(expected_split)
+            ]
+        elif isinstance(expected_split, dict):
+            variant_names = [v.name for v in variants]
+            if len(set(variant_names)) != len(variant_names):
+                raise ValueError(
+                    "expected_split mapping cannot be used when variant names are not unique."
+                )
+            variant_set = set(variant_names)
+            expected_keys = set(expected_split.keys())
+            unknown = sorted(str(k) for k in expected_keys - variant_set)
+            if unknown:
+                raise ValueError(
+                    f"expected_split contains unknown variant name(s): {', '.join(unknown)}. "
+                    f"Expected: {', '.join(variant_names)}."
+                )
+            missing = [name for name in variant_names if name not in expected_split]
+            if missing:
+                raise ValueError(f"expected_split is missing variant(s): {', '.join(missing)}.")
+            weights = [
+                _validate_weight(expected_split[v.name], f"expected_split[{v.name!r}]")
+                for v in variants
+            ]
+        else:
+            raise ValueError(
+                "expected_split must be a list of positive weights or a mapping of "
+                "variant names to positive weights."
+            )
+    else:
+        return [1.0 / len(variants)] * len(variants)
+
+    total_weight = sum(weights)
+    if not math.isfinite(total_weight) or total_weight <= 0:
+        raise ValueError("expected_split weights sum must be finite and positive.")
+
+    proportions = [w / total_weight for w in weights]
+    if any(not math.isfinite(p) or p <= 0 for p in proportions):
+        raise ValueError("Normalized expected proportions must all be finite and positive.")
+    return proportions
