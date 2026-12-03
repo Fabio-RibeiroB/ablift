@@ -9,7 +9,7 @@
 - [x] **W3:** Configurable Bayesian priors and ROPE, and stratified subgroup analysis with interaction tests
 - [x] **W4:** CUPED / CUPAC with multiple covariates (#53)
 - [x] **W5:** Difference-in-differences reader for geo and switchback panels (#56)
-- [ ] **W6:** Release v0.7.0 once this statistical wave lands
+- [x] **W6:** Release v0.7.0 once this statistical wave lands
 
 ## Reefs (Non-Goals & Drift Guardrails)
 
