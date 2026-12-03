@@ -28,6 +28,7 @@
 - **R9:** Do not add parallel public JSON input representations (such as `mean`/`sd` alongside `sum`/`sum_squares`) when internal numerical fixes can solve the problem without doubling validation surface area.
 - **R10:** No release treadmill — do not cut releases for isolated paper cuts or internal refactors; let releases bake, batch non-urgent fixes on `main`, and release only for real user blockers or intentional milestones.
 - **R11:** No docs drift. A PR that changes what users can do updates `README.md`, `docs/`, `SKILL.md` and the one-line description in the same PR; drift found later is a bug, and each kind of drift gets a `tests/test_docs.py` guard.
+- **R12:** The PyPI page describes exactly the released version: nothing on it may change after release. Links and images in the packaged README and project URLs point at the release tag, never `main` (pinned by the release workflow and checked by `tests/test_docs.py`).
 
 ## Course Notes
 
