@@ -9,8 +9,12 @@
 
 ## Project map
 
-- `ablift/cli.py` — Click CLI entry point (`analyze`, `duration`, `power`, `did`, `schema`, `srm`, `example-input`, `doctor`) and `[tool.ablift]` config loading from `pyproject.toml`
-- `ablift/engine.py` — Core statistical analysis engine (Bayesian, sequential mSPRT, fixed-horizon, CUPED, SRM, guardrails, opt-in recommendations)
+- `ablift/cli.py` — Click CLI entry point: the `ablift` group, `analyze`, `srm`, `did`, `doctor`, `schema`, `example-input`, and the atomic `--output`/`--report` writes every command uses
+- `ablift/cli_config.py`, `ablift/cli_planning.py` — CLI help sections, option parsers, `[tool.ablift]` config loading from `pyproject.toml`, and payload loading; the `duration` and `power` commands. Keep everything `ablift/cli*.py` imports at module level free of numpy, openpyxl, and the engine (`tests/test_cli_startup.py`)
+- `ablift/engine.py` — Analysis orchestration (`analyze`, `validate_analysis_input`, CUPED, settings); re-exports the public names of the modules below
+- `ablift/parsing.py` — Payload parsing and input validation (`parse_payload`, `validate_input`, `compute_input_hash`, `effective_correction`)
+- `ablift/comparison.py`, `ablift/frequentist.py`, `ablift/bayesian.py` — Shared comparison-row helpers (relative lift, zero control); sequential mSPRT, fixed-horizon, SRM, and corrections; Bayesian posteriors and draw summaries
+- `ablift/stratified.py`, `ablift/decision.py` — Stratified subgroup analysis and interaction tests; metric comparisons, guardrails, secondary metrics, A/A checks, and opt-in recommendations
 - `ablift/planning.py`, `ablift/power.py` — Sample size, duration, achieved power, and minimum detectable effect planning
 - `ablift/stats.py`, `ablift/models.py` — Statistical primitives, multiple-comparison corrections, and typed data models
 - `ablift/state.py` — Sequential `--state` look tracking, monotonicity/config checks, and running confidence intervals
