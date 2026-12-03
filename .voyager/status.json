@@ -2,15 +2,45 @@
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
   "northStar": "A lean, statistically rigorous A/B testing CLI that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-02T20:29:00Z",
-  "headingDeg": 4,
+  "updatedAt": "2026-12-03T09:06:00Z",
+  "headingDeg": 3,
   "wind": "tailwind",
   "plan": {
-    "done": 4,
+    "done": 5,
     "total": 6,
     "driftPrs": 0
   },
   "receipts": [
+    {
+      "number": 132,
+      "title": "docs(voyager): tick the difference-in-differences waypoint",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/132",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs: ticked the DiD waypoint",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "number": 131,
+      "title": "feat(did): add a difference-in-differences panel reader",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/131",
+      "bucket": "on_plan",
+      "waypoint": "W5",
+      "reason": "W5: difference-in-differences panel reader",
+      "additions": 1172,
+      "deletions": 7
+    },
+    {
+      "number": 130,
+      "title": "docs(voyager): tick the multivariate CUPED waypoint",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/130",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs: ticked the multivariate CUPED waypoint",
+      "additions": 1,
+      "deletions": 1
+    },
     {
       "number": 128,
       "title": "feat(cuped): add multivariate CUPED, K-fold cross-fitting, and CUPED planning (#53)",
@@ -80,36 +110,6 @@
       "reason": "Bugfix: sequential standard error on uneven splits",
       "additions": 249,
       "deletions": 58
-    },
-    {
-      "number": 121,
-      "title": "chore: tidy pipeline docs, AGENTS.md, ruff lint, and CI workflow",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/121",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Docs, lint and CI tidy-up",
-      "additions": 169,
-      "deletions": 89
-    },
-    {
-      "number": 117,
-      "title": "feat(engine): let secondary metrics and guardrails set their own sequential_tau",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/117",
-      "bucket": "on_plan",
-      "waypoint": "W1",
-      "reason": "W1: per-metric sequential_tau for guardrails",
-      "additions": 605,
-      "deletions": 46
-    },
-    {
-      "number": 120,
-      "title": "test(connectors): widen the large-input timing margin to stop flakes",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/120",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Test flake fix",
-      "additions": 4,
-      "deletions": 2
     }
   ]
 }
