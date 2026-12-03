@@ -2474,6 +2474,77 @@ def srm(
     _write_text(output_path or "-", rendered + "\n")
 
 
+DID_EPILOG = """\b
+Examples:
+  ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
+  ablift did panel.xlsx --sheet Panel --output result.json
+  cat panel.csv | ablift did -
+"""
+
+
+@cli.command(epilog=DID_EPILOG)
+@click.argument("input_arg", metavar="[INPUT]", required=False)
+@click.option(
+    "--input",
+    "input_opt",
+    default=None,
+    help="Panel CSV/XLSX file, or '-' for CSV on stdin (alias for INPUT).",
+)
+@click.option(
+    "--columns",
+    type=str,
+    default=None,
+    help=(
+        "Map headers to the roles unit, period, outcome and treated, as role=header,... "
+        "[default: columns with those names]"
+    ),
+)
+@click.option("--sheet", default=None, help="Excel sheet name.")
+@click.option("--alpha", type=float, default=0.05, show_default=True, help="Significance level.")
+@click.option(
+    "--output",
+    "output_path",
+    type=click.Path(allow_dash=True),
+    default=None,
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
+)
+def did(
+    input_arg: str | None,
+    input_opt: str | None,
+    columns: str | None,
+    sheet: str | None,
+    alpha: float,
+    output_path: str | None,
+) -> None:
+    """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
+    from .connectors import ColumnMapping, parse_column_mapping, read_csv_text, read_table
+    from .did import PANEL_ROLES, analyze_panel, build_panel
+
+    input_path = _resolve_analyze_input(input_arg, input_opt)
+    _validate_sheet_option(input_path, None, sheet)
+    if not 0.0 < alpha < 1.0:
+        raise click.UsageError(f"--alpha must be between 0 and 1, got {alpha}.")
+    try:
+        given = {} if columns is None else parse_column_mapping(columns, valid_roles=PANEL_ROLES)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    headers = {role: given.get(role, role) for role in PANEL_ROLES}
+    if len(set(headers.values())) != len(headers):
+        raise click.UsageError("--columns maps two roles to the same header.")
+    mapping = ColumnMapping(roles=headers, shape="panel", primary_metric=None)
+
+    try:
+        if input_path == "-":
+            rows = read_csv_text(_read_stdin(), mapping)
+        else:
+            rows = read_table(input_path, sheet, mapping)
+        result = analyze_panel(build_panel(rows, headers), alpha=alpha)
+    except (OSError, ValueError) as exc:
+        source = "stdin" if input_path == "-" else input_path
+        raise click.ClickException(f"Could not analyse {source}: {exc}") from exc
+    _write_text(output_path or "-", json.dumps(result, indent=2, allow_nan=False) + "\n")
+
+
 @cli.command("example-input")
 def example_input() -> None:
     """Print an example input JSON to stdout."""
@@ -2488,6 +2559,7 @@ Examples:
   ablift schema duration-output
   ablift schema power-output
   ablift schema srm-output
+  ablift schema did-output
   ablift schema sequential-state
   ablift schema --all
   ablift schema analyze-input --output analyze-input.schema.json

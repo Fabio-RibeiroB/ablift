@@ -16,6 +16,7 @@ ablift schema duration-input
 ablift schema duration-output
 ablift schema power-output
 ablift schema srm-output
+ablift schema did-output
 ablift schema sequential-state
 ablift schema --all
 ablift schema analyze-output --output analyze-output.schema.json
@@ -23,7 +24,7 @@ ablift schema analyze-output --output analyze-output.schema.json
 
 ## Agent playbook
 
-1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `validate-output` / `duration-input` / `duration-output` / `power-output` / `srm-output` / `sequential-state`).
+1. Inspect contracts programmatically with `ablift schema --all` (or `ablift schema analyze-input` / `analyze-output` / `validate-output` / `duration-input` / `duration-output` / `power-output` / `srm-output` / `did-output` / `sequential-state`).
 2. Before running expensive inference or mutating a `--state` file, you can run a fast dry-run check with `ablift analyze <file> --validate-only` (optionally with `--state <experiment>.state.json` to check continuity read-only without creating or writing the state file). For pre-period randomization checks before launching an experiment, run `ablift analyze <file> --aa` and inspect `aa_check.passed` (see [A/A validation](methods.md#aa-validation---aa)).
 3. Run `ablift analyze <file>` (or `ablift analyze --input <file>`) with a JSON, CSV, or XLSX file, or pipe JSON/CSV into `ablift analyze -` (or `ablift analyze --input -`) without temporary files. Stdin is only read when you pass `-`, so a run with no input exits 2 at once instead of waiting on an open stdin; stdin auto-detects JSON vs CSV when `--input-format` is omitted. Tag looks with `--look-id <id>` (or JSON `look_id`) so downstream logs can correlate runs alongside `analysis_settings.input_hash` and `analysis_settings.run_at`; note that supplying `--look-id` with `--method fixed` adds `fixed_horizon_peeking` to `risk_flags` (use `--method sequential --state` for repeated looks). Pass `--report report.md` for a Markdown summary, or `--report - --output result.json` to print Markdown to stdout while writing JSON to a file (passing `--report -` without `--output FILE` exits with code 2). Every `--output` also accepts `-` for stdout.
 4. For CSV/XLSX (or piped CSV), format data with positional columns (see [CSV/XLSX input](inputs.md#csvxlsx-input)), or map the headers of a wide export with `--columns variant=arm,visitors=users,conversions=orders` (see [Named columns](inputs.md#named-columns-for-wide-exports)).

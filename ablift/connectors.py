@@ -1437,7 +1437,9 @@ _ROW_LEVEL_ROLES = ("outcome", "numerator", "denominator", "covariate")
 COLUMN_ROLES = ("variant", *_AGGREGATED_ROLES, *_ROW_LEVEL_ROLES, "stratum", "is_control")
 
 
-def parse_column_mapping(value: Any, *, source: str = "--columns") -> dict[str, str]:
+def parse_column_mapping(
+    value: Any, *, source: str = "--columns", valid_roles: Sequence[str] | None = None
+) -> dict[str, str]:
     """Parse a column mapping: ``'role=header,...'`` or a ``{role: header}`` table.
 
     Roles and headers are stripped of surrounding whitespace. Errors name ``source``.
@@ -1473,9 +1475,10 @@ def parse_column_mapping(value: Any, *, source: str = "--columns") -> dict[str, 
                 f"{source} must map role names to header strings, got {raw_role!r} = {raw_header!r}."
             )
         role, header = raw_role.strip(), raw_header.strip()
-        if role not in COLUMN_ROLES:
+        roles = COLUMN_ROLES if valid_roles is None else valid_roles
+        if role not in roles:
             raise UsageOptionError(
-                f"Unknown role {role!r} in {source}. Valid roles: {', '.join(COLUMN_ROLES)}."
+                f"Unknown role {role!r} in {source}. Valid roles: {', '.join(roles)}."
             )
         if not header:
             raise UsageOptionError(f"Malformed {source} entry for {role!r}: empty header.")

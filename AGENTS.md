@@ -9,11 +9,12 @@
 
 ## Project map
 
-- `ablift/cli.py` — Click CLI entry point (`analyze`, `duration`, `power`, `schema`, `srm`, `example-input`, `doctor`) and `[tool.ablift]` config loading from `pyproject.toml`
+- `ablift/cli.py` — Click CLI entry point (`analyze`, `duration`, `power`, `did`, `schema`, `srm`, `example-input`, `doctor`) and `[tool.ablift]` config loading from `pyproject.toml`
 - `ablift/engine.py` — Core statistical analysis engine (Bayesian, sequential mSPRT, fixed-horizon, CUPED, SRM, guardrails, opt-in recommendations)
 - `ablift/planning.py`, `ablift/power.py` — Sample size, duration, achieved power, and minimum detectable effect planning
 - `ablift/stats.py`, `ablift/models.py` — Statistical primitives, multiple-comparison corrections, and typed data models
 - `ablift/state.py` — Sequential `--state` look tracking, monotonicity/config checks, and running confidence intervals
+- `ablift/did.py`, `ablift/did_schema.py` — `ablift did`: difference-in-differences on balanced geo and switchback panels
 - `ablift/connectors.py`, `ablift/table.py` — JSON/CSV/XLSX/stdin ingestion, `--columns` mapping, and row-level aggregation
 - `ablift/reporting.py`, `ablift/schemas.py` — Markdown report rendering and Draft 2020-12 JSON Schemas
 - `tests/` — Unit, property, reference-implementation (`scipy`/`statsmodels`), schema, and docs guardrail tests

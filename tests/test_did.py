@@ -1,0 +1,311 @@
+"""`ablift did`: difference-in-differences on geo and switchback panels."""
+
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import pytest
+from click.testing import CliRunner
+from scipy import stats as sps
+from test_schema import validate_json_schema
+
+from ablift.cli import cli
+from ablift.did import PANEL_ROLES, Panel, analyze_panel, build_panel
+from ablift.schemas import get_schema
+
+HEADERS = {role: role for role in PANEL_ROLES}
+
+
+def _panel(outcome: np.ndarray, treated: np.ndarray) -> Panel:
+    n_units, n_periods = outcome.shape
+    return Panel(
+        [f"u{i}" for i in range(n_units)],
+        [str(t + 1) for t in range(n_periods)],
+        np.asarray(outcome, dtype=float),
+        np.asarray(treated, dtype=bool),
+    )
+
+
+def _geo(rng, n_treated=6, n_control=8, pre=6, post=4, effect=3.0, noise=1.0, trend=0.0):
+    n, t = n_treated + n_control, pre + post
+    z = np.arange(n) < n_treated
+    d = np.outer(z, np.arange(t) >= pre)
+    y = rng.normal(100, 20, (n, 1)) + rng.normal(0, 5, (1, t)) + effect * d
+    y = y + noise * rng.standard_normal((n, t)) + trend * np.outer(z, np.arange(t))
+    return _panel(y, d)
+
+
+def _switchback(rng, n=8, t=12, effect=2.0):
+    d = rng.integers(0, 2, (n, t)).astype(bool)
+    y = rng.normal(50, 10, (n, 1)) + rng.normal(0, 3, (1, t)) + effect * d
+    return _panel(y + rng.standard_normal((n, t)) * np.linspace(0.5, 2.0, n)[:, None], d)
+
+
+def _dense_cr2(panel: Panel) -> tuple[float, float, float]:
+    """Dummy-variable OLS with CR2 and Bell-McCaffrey df, built from the full hat matrix."""
+    n, t = panel.outcome.shape
+    x = np.column_stack(
+        [
+            panel.treated.ravel().astype(float),
+            np.repeat(np.eye(n), t, axis=0),
+            np.tile(np.eye(t), (n, 1))[:, 1:],
+        ]
+    )
+    y = panel.outcome.ravel()
+    bread = np.linalg.inv(x.T @ x)
+    beta = bread @ x.T @ y
+    maker = np.eye(n * t) - x @ bread @ x.T
+    residual = maker @ y
+    vectors = []
+    for i in range(n):
+        rows = slice(i * t, (i + 1) * t)
+        values, eigen = np.linalg.eigh(maker[rows, rows])
+        inverse_root = np.where(values > 1e-10, 1 / np.sqrt(np.clip(values, 1e-10, None)), 0.0)
+        adjust = eigen @ np.diag(inverse_root) @ eigen.T
+        weight = adjust @ (x[rows] @ bread[:, 0])
+        vectors.append(maker[:, rows] @ weight)
+    scores = np.array([v @ y for v in vectors])
+    assert np.allclose(maker @ residual, residual)
+    p = np.array([[a @ b for b in vectors] for a in vectors])
+    return beta[0], math.sqrt(np.sum(scores**2)), np.trace(p) ** 2 / np.sum(p * p)
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("make", [_geo, _switchback], ids=["geo", "switchback"])
+def test_matches_dense_dummy_regression(seed, make):
+    panel = make(np.random.default_rng(seed))
+    effect = analyze_panel(panel)["effect"]
+    beta, se, df = _dense_cr2(panel)
+    assert effect["estimate"] == pytest.approx(beta, rel=1e-10)
+    assert effect["standard_error"] == pytest.approx(se, rel=1e-8)
+    assert effect["df"] == pytest.approx(df, rel=1e-8)
+    assert effect["p_value"] == pytest.approx(2 * sps.t.sf(abs(beta / se), df), rel=1e-6)
+    half = sps.t.ppf(0.975, df) * se
+    assert effect["ci_low"] == pytest.approx(beta - half, rel=1e-8)
+    assert effect["ci_high"] == pytest.approx(beta + half, rel=1e-8)
+
+
+def test_common_timing_is_the_unpooled_two_sample_of_unit_changes():
+    panel = _geo(np.random.default_rng(1), n_treated=3, n_control=11)
+    change = panel.outcome[:, 6:].mean(axis=1) - panel.outcome[:, :6].mean(axis=1)
+    a, b = change[:3], change[3:]
+    effect = analyze_panel(panel)["effect"]
+    assert effect["estimate"] == pytest.approx(a.mean() - b.mean())
+    assert effect["standard_error"] == pytest.approx(
+        math.sqrt(a.var(ddof=1) / 3 + b.var(ddof=1) / 11)
+    )
+    df = (1 / 3 + 1 / 11) ** 2 / (1 / (9 * 2) + 1 / (121 * 10))
+    assert effect["df"] == pytest.approx(df)
+
+
+@pytest.mark.parametrize("make", [_geo, _switchback], ids=["geo", "switchback"])
+def test_recovers_the_true_effect_with_large_unit_offsets(make):
+    panel = make(np.random.default_rng(5), effect=3.0)
+    shifted = _panel(panel.outcome + 1e9 * np.arange(len(panel.units))[:, None], panel.treated)
+    near, far = analyze_panel(panel)["effect"], analyze_panel(shifted)["effect"]
+    assert near["ci_low"] < 3.0 < near["ci_high"]
+    assert far["estimate"] == pytest.approx(near["estimate"], rel=1e-5)
+    assert far["standard_error"] == pytest.approx(near["standard_error"], rel=1e-5)
+
+
+def test_cluster_robust_errors_differ_from_naive_ones_under_serial_correlation():
+    rng = np.random.default_rng(3)
+    panel = _geo(rng, pre=20, post=20, noise=0.0)
+    walk = np.cumsum(rng.standard_normal(panel.outcome.shape), axis=1)
+    panel = _panel(panel.outcome + walk, panel.treated)
+    effect = analyze_panel(panel)["effect"]
+    n, t = panel.outcome.shape
+    d = panel.treated - panel.treated.mean(axis=1, keepdims=True)
+    d = d - d.mean(axis=0)
+    y = panel.outcome - panel.outcome.mean(axis=1, keepdims=True)
+    y = y - y.mean(axis=0)
+    residual = y - effect["estimate"] * d
+    naive = math.sqrt(np.sum(residual**2) / (n * t - n - t) / np.sum(d**2))
+    assert effect["standard_error"] > 2 * naive
+
+
+def test_pre_trend_flags_a_diverging_panel():
+    result = analyze_panel(_geo(np.random.default_rng(2), trend=1.0))
+    assert result["pre_trend"]["status"] == "failed"
+    assert result["pre_trend"]["slope_difference"] == pytest.approx(1.0, abs=0.3)
+    assert "pre_trend_violation" in result["risk_flags"]
+
+
+def test_pre_trend_joint_test_catches_a_one_period_jump():
+    panel = _geo(np.random.default_rng(4), n_treated=15, n_control=15, noise=0.5)
+    y = panel.outcome.copy()
+    y[:15, 2:4] += np.array([4.0, -4.0])  # no linear slope to speak of
+    report = analyze_panel(_panel(y, panel.treated))["pre_trend"]
+    assert report["joint_p_value"] < 1e-6 and report["status"] == "failed"
+
+
+@pytest.mark.parametrize(("units", "runs"), [(9, False), (10, True)])
+def test_pre_trend_joint_test_needs_enough_units(units, runs):
+    report = analyze_panel(_geo(np.random.default_rng(2), units, units, pre=6))["pre_trend"]
+    assert (report["joint_p_value"] is not None) is runs
+    assert (report["reason"] is None) is runs
+
+
+def test_pre_trend_needs_two_periods():
+    result = analyze_panel(_geo(np.random.default_rng(2), pre=1))
+    assert result["pre_trend"]["status"] == "not_testable"
+    assert "pre_trend_untested" in result["risk_flags"]
+
+
+def test_noise_free_panel_reports_zero_variance_but_still_judges_the_trend():
+    flat = analyze_panel(_geo(np.random.default_rng(0), noise=0.0))
+    assert flat["effect"]["estimate"] == pytest.approx(3.0)
+    assert flat["effect"]["p_value"] is None and "zero_variance" in flat["risk_flags"]
+    assert flat["pre_trend"]["status"] == "passed"
+    assert (
+        analyze_panel(_geo(np.random.default_rng(0), noise=0.0, trend=1.0))["pre_trend"]["status"]
+        == "failed"
+    )
+
+
+def test_switchback_is_detected_and_has_no_pre_trend_check():
+    result = analyze_panel(_switchback(np.random.default_rng(7)))
+    assert result["design"] == "switchback"
+    assert result["pre_trend"]["status"] == "not_applicable"
+    assert result["panel"]["treatment_start"] is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("treated", "control", "pre"), [(2, 12, 4), (6, 6, 6), (4, 20, 8), (12, 12, 5)]
+)
+def test_false_positive_rates_hold_with_few_and_unbalanced_units(treated, control, pre):
+    rng = np.random.default_rng(treated * 100 + control)
+    effect = trend = 0
+    runs = 2000
+    for _ in range(runs):
+        panel = _geo(rng, treated, control, pre=pre, effect=0.0)
+        walk = np.cumsum(rng.standard_normal(panel.outcome.shape), axis=1)
+        result = analyze_panel(_panel(panel.outcome + 0.5 * walk, panel.treated))
+        effect += result["effect"]["significant"]
+        trend += result["pre_trend"]["status"] == "failed"
+    assert effect / runs < 0.065
+    assert trend / runs < 0.07
+
+
+@pytest.mark.slow
+def test_switchback_false_positive_rate_holds():
+    rng = np.random.default_rng(11)
+    hits = sum(
+        analyze_panel(_switchback(rng, effect=0.0))["effect"]["significant"] for _ in range(2000)
+    )
+    assert hits / 2000 < 0.07
+
+
+def _rows(panel: Panel, dates: bool = False) -> list[dict[str, object]]:
+    return [
+        {
+            "unit": unit,
+            "period": f"2026-01-{int(period):02d}" if dates else period,
+            "outcome": repr(float(panel.outcome[i, j])),
+            "treated": int(panel.treated[i, j]),
+        }
+        for j, period in reversed(list(enumerate(panel.periods)))
+        for i, unit in enumerate(panel.units)
+    ]
+
+
+@pytest.mark.parametrize("dates", [False, True])
+def test_rows_in_any_order_build_the_same_panel(dates):
+    panel = _geo(np.random.default_rng(6), pre=8, post=4)
+    built = build_panel(_rows(panel, dates), HEADERS)
+    assert analyze_panel(built)["effect"] == analyze_panel(panel)["effect"]
+    assert built.periods == sorted(built.periods, key=lambda p: p if dates else float(p))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda r: r[:-1], "unbalanced"),
+        (lambda r: [*r, r[0]], "more than one row"),
+        (lambda r: [{**r[0], "treated": "maybe"}, *r[1:]], "'treated' must be 0 or 1"),
+        (lambda r: [{**r[0], "outcome": ""}, *r[1:]], "outcome"),
+        (lambda r: [{**r[0], "outcome": "1e200"}, *r[1:]], "magnitude"),
+        (lambda r: [{**r[0], "period": "week one"}, *r[1:]], "ISO 8601"),
+        (lambda r: [{**r[0], "unit": " "}, *r[1:]], "must not be blank"),
+        (lambda r: [], "no data rows"),
+        (lambda r: [{"unit": "a"}], "missing column"),
+    ],
+)
+def test_bad_rows_are_rejected(change, message):
+    rows = _rows(_geo(np.random.default_rng(6)))
+    with pytest.raises(ValueError, match=message):
+        build_panel(change(rows), HEADERS)
+
+
+def _design_error(treated: list[list[int]], message: str) -> None:
+    d = np.array(treated, dtype=bool)
+    y = np.random.default_rng(0).standard_normal(d.shape)
+    with pytest.raises(ValueError, match=message):
+        analyze_panel(_panel(y, d))
+
+
+def test_unsupported_designs_are_rejected():
+    off = [0, 0, 0, 0]
+    _design_error([[0, 1, 1, 1], [0, 0, 1, 1], off, off], "Staggered")
+    _design_error([off] * 4, "No row is treated")
+    _design_error([[1] * 4, [1] * 4, off, off], "never changes")
+    _design_error([[0, 0, 1, 1]] * 4, "same 'treated' schedule")
+    _design_error([[0, 0, 1, 1], off, off, off], "alone determines")
+    _design_error([[0, 0, 1, 1]] * 3 + [off], "alone determines")
+    _design_error([[0, 0, 1, 1], [0, 0, 1, 1], off], "at least 4 units")
+    _design_error([[1] * 4, [0, 0, 1, 1], off, off], "Staggered")
+
+
+def _write_csv(path, rows, headers=("unit", "period", "outcome", "treated")):
+    lines = [",".join(headers)] + [",".join(str(r[k]) for k in PANEL_ROLES) for r in rows]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_cli_reads_mapped_csv_stdin_and_xlsx(tmp_path):
+    from openpyxl import Workbook
+
+    rows = _rows(_geo(np.random.default_rng(8)))
+    names = ("region", "week", "sales", "live")
+    path = tmp_path / "panel.csv"
+    _write_csv(path, rows, names)
+    mapping = "unit=region,period=week,outcome=sales,treated=live"
+    runner = CliRunner()
+    from_file = runner.invoke(cli, ["did", str(path), "--columns", mapping])
+    assert from_file.exit_code == 0, from_file.output
+    result = json.loads(from_file.output)
+    assert validate_json_schema(result, get_schema("did-output")) == []
+    from_stdin = runner.invoke(cli, ["did", "-", "--columns", mapping], input=path.read_text())
+    assert json.loads(from_stdin.output) == result
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Panel"
+    sheet.append(list(PANEL_ROLES))
+    for row in rows:
+        sheet.append(
+            [row["unit"], int(str(row["period"])), float(str(row["outcome"])), row["treated"]]
+        )
+    book.save(tmp_path / "panel.xlsx")
+    from_xlsx = runner.invoke(cli, ["did", str(tmp_path / "panel.xlsx"), "--sheet", "Panel"])
+    # openpyxl stores 16 significant digits.
+    estimate = json.loads(from_xlsx.output)["effect"]["estimate"]
+    assert estimate == pytest.approx(result["effect"]["estimate"], rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "message"),
+    [
+        (["--alpha", "2"], 2, "--alpha"),
+        (["--columns", "visitors=n"], 2, "Unknown role"),
+        (["--columns", "unit=outcome"], 2, "same header"),
+        (["--columns", "unit=nope"], 1, "nope"),
+    ],
+)
+def test_cli_errors(tmp_path, args, code, message):
+    path = tmp_path / "panel.csv"
+    _write_csv(path, _rows(_geo(np.random.default_rng(8))))
+    res = CliRunner().invoke(cli, ["did", str(path), *args])
+    assert res.exit_code == code and message in res.output

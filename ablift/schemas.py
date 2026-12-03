@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from .did_schema import build_did_output_schema
 from .models import SCHEMA_VERSION
 from .state import STATE_SCHEMA_VERSION
 
@@ -16,6 +17,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "duration-output",
     "power-output",
     "srm-output",
+    "did-output",
     "sequential-state",
 )
 
@@ -2130,6 +2132,7 @@ _SCHEMA_BUILDERS = {
     "duration-output": build_duration_output_schema,
     "power-output": build_power_output_schema,
     "srm-output": build_srm_output_schema,
+    "did-output": build_did_output_schema,
     "sequential-state": build_sequential_state_schema,
 }
 

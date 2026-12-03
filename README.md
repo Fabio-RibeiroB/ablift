@@ -66,6 +66,7 @@ Also included:
 - **Guardrail and secondary metrics** evaluated per variant
 - **Scale-aware Bayesian decisions:** `--max-relative-expected-loss 0.01` caps expected loss at 1% of the control value, so one policy fits a 0.03% funnel and a $120 ARPU ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#expected-loss-thresholds))
 - **SRM checks** with custom traffic splits (`--expected-split 90,10`), inside every analysis or standalone from visitor counts (`ablift srm --visitors 50000,48500`)
+- **Geo and switchback tests** (`ablift did`): difference-in-differences with cluster-robust standard errors and a pre-trend check ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#difference-in-differences-for-geo-and-switchback-panels))
 - **Heavy-tailed revenue handling** with pooled winsorization and bootstrap intervals
 - **Duration planning and power analysis** for conversion rate and ARPU, with optional CUPED variance-reduction scaling (`--cuped-r-squared`): sample size and days (`duration`), or power and minimum detectable effect for a given sample size (`power`)
 - **Input** from JSON, CSV, XLSX or stdin, with **output** as JSON and an optional Markdown report. Wide warehouse exports work as they are: `--columns variant=arm,visitors=users,conversions=orders` picks the columns by header and ignores the rest
@@ -77,6 +78,7 @@ Also included:
 | `ablift analyze` | Analyze an experiment from JSON, CSV, XLSX or stdin |
 | `ablift duration` | Estimate the sample size and days a test needs |
 | `ablift power` | Power for a given sample size, or the smallest lift it can detect |
+| `ablift did` | Difference-in-differences for geo and switchback tests, from a unit x period panel |
 | `ablift schema` | Print the JSON Schema for inputs and outputs |
 | `ablift srm` | Check visitor counts for a sample ratio mismatch, without a full analysis |
 | `ablift example-input` | Print a starter JSON input |
