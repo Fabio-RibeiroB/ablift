@@ -27,6 +27,7 @@
 - **R8:** Never silently degrade a requested adjustment or check into a no-op due to float cancellation or scale offsets, and never leak raw Python tracebacks on malformed user inputs.
 - **R9:** Do not add parallel public JSON input representations (such as `mean`/`sd` alongside `sum`/`sum_squares`) when internal numerical fixes can solve the problem without doubling validation surface area.
 - **R10:** No release treadmill — do not cut releases for isolated paper cuts or internal refactors; let releases bake, batch non-urgent fixes on `main`, and release only for real user blockers or intentional milestones.
+- **R11:** No docs drift. A PR that changes what users can do updates `README.md`, `docs/`, `SKILL.md` and the one-line description in the same PR; drift found later is a bug, and each kind of drift gets a `tests/test_docs.py` guard.
 
 ## Course Notes
 
