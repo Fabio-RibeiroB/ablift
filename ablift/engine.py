@@ -708,6 +708,14 @@ def _unit_risk_flags(interpretation: dict[str, Any]) -> list[str]:
     return flags
 
 
+def _input_risk_flags(interpretation: dict[str, Any]) -> list[str]:
+    """Risk flags about how the input was read: unit checks and a guessed control."""
+    flags = _unit_risk_flags(interpretation)
+    if interpretation.get("control_source") == "first_variant":
+        flags.append("control_inferred")
+    return flags
+
+
 def _public_interpretation(interpretation: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in interpretation.items() if k not in _INTERNAL_CARRIERS}
 
@@ -1506,7 +1514,7 @@ def _validate_analysis_input(
     risk_flags: list[str] = []
     if not srm_result.passed:
         risk_flags.append("srm_detected")
-    risk_flags += _unit_risk_flags(inp.input_interpretation)
+    risk_flags += _input_risk_flags(inp.input_interpretation)
     if inp.strata:
         primary_by_name = {v.name: v for v in inp.variants}
         for stratum in inp.strata:
@@ -1663,7 +1671,7 @@ def _analyze(
 
     input_interpretation = _public_interpretation(inp.input_interpretation)
     data_risk_flags: list[str] = []
-    data_risk_flags += _unit_risk_flags(input_interpretation)
+    data_risk_flags += _input_risk_flags(input_interpretation)
     if not srm_result.passed:
         data_risk_flags.append("srm_detected")
     if not guardrails_passed:
@@ -4088,6 +4096,20 @@ def recommend(
             decision_confidence=float(1.0 - srm.p_value),
             next_best_action="Audit randomization, traffic filters, and event logging before shipping.",
             risk_flags=["srm_detected"] + ([] if guardrails_passed else ["guardrail_failure"]),
+        )
+    unit_flags = _unit_risk_flags(inp.input_interpretation)
+    if unit_flags:
+        return Recommendation(
+            action="investigate_data_quality",
+            rationale=(
+                "Units repeat within an arm or appear in more than one arm, so rows are not "
+                "independent units assigned to one arm."
+            ),
+            decision_confidence=1.0,
+            next_best_action=(
+                "Deduplicate exposures and drop or audit units seen in both arms before shipping."
+            ),
+            risk_flags=unit_flags + ([] if guardrails_passed else ["guardrail_failure"]),
         )
 
     if guardrails is None:

@@ -287,7 +287,7 @@ Rules:
 - Headers match **exactly** after stripping surrounding whitespace from both the header and the mapping. Matching is case-sensitive. A mapped header that matches more than one column (`conv` twice, or `conv` and ` conv`) is an error; repeated headers that are not mapped are ignored.
 - Every row must have one cell per header, so an unquoted comma in any column, mapped or not, cannot shift the mapped cells. A row with too many or too few cells exits with code 1 and names its line. Blank lines are skipped. Positional reads without `--columns` are unchanged.
 - A mapped `is_control` column may hold `true`/`false`, `yes`/`no` or `1`/`0` under any header. Without an `is_control` role, the variant named `control` (any case) is the control, or the first variant when no variant has that name; unmapped columns are never guessed to be the control flag.
-- A mapped `unit` column (row-level only, such as `unit=user_id`) checks that each unit appears once and in one arm. It does not change the analysis. `analysis_settings.input_interpretation.unit_checks` reports `units`, `duplicate_rows` (rows repeating a unit in the same arm) and `cross_arm_units` (units in more than one arm), and nonzero counts add `duplicate_units` or `cross_arm_units` to `risk_flags`. Blank unit cells are not counted. Deduplicating stays your choice: see [Reference SQL](sql.md).
+- A mapped `unit` column (row-level only, such as `unit=user_id`) checks that each unit appears once and in one arm. It does not change the analysis. `analysis_settings.input_interpretation.unit_checks` reports `units`, `duplicate_rows` (extra rows repeating a unit in the same arm; rows of a unit in a second arm are counted by `cross_arm_units`, not here) and `cross_arm_units` (units in more than one arm), and nonzero counts add `duplicate_units` or `cross_arm_units` to `risk_flags`. With either flag, an opted-in recommendation is `investigate_data_quality` and the report's status leads with a data-quality warning. Blank unit cells are not counted. Deduplicating stays your choice: see [Reference SQL](sql.md).
 - Once narrowed, the table goes through the positional reader, so every positional rule and error message applies (for example, conversions may not exceed visitors).
 - `--covariate-column NAME` (or comma-separated `--covariate-column NAME1,NAME2` for multivariate CUPED) works alongside `--columns` using header names (not column indices); a single covariate is an alias for `covariate=NAME`. Passing both `--covariate-column` and a conflicting `covariate=` in `--columns` is an error, and `stratum` cannot be combined with `covariate` / `--covariate-column` / `--cuped-folds`.
 - `--columns` only applies to CSV/XLSX and piped CSV. With JSON input, whose fields are already named, it is a usage error (exit code 2).
@@ -332,7 +332,7 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 }
 ```
 
-`control_source` says how the control was chosen: `is_control_column`, `variant_name` (a variant named `control`) or `first_variant`. With `first_variant`, check that `control_variant` really is your control, or add an `is_control` column.
+`control_source` says how the control was chosen: `is_control_column`, `variant_name` (a variant named `control`) or `first_variant`. With `first_variant`, `control_inferred` is added to `risk_flags`: check that `control_variant` really is your control, or add an `is_control` column.
 
 ### Panel input (`ablift did`)
 
