@@ -292,10 +292,9 @@ def _adjust_cuped(
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
     """Adjust from the raw rows' centred moments when present, else from the aggregates.
 
-    Cross-fitted results replace the in-sample ones, which are still computed so that
-    inconsistent or oversized inputs are rejected either way.
+    Cross-fitted results replace the in-sample ones, which are computed first either way so
+    that inconsistent or oversized inputs are rejected by name.
     """
-    cross_fit = _load_cross_fit_cuped(inp)
     rows = inp.cuped_row_moments
     if rows is not None:
         in_sample = compute_row_level_cuped(
@@ -307,6 +306,7 @@ def _adjust_cuped(
         )
     else:
         in_sample = compute_cuped_adjustment(cast("list[CupedSums]", entries))
+    cross_fit = _load_cross_fit_cuped(inp)
     return in_sample if cross_fit is None else cross_fit
 
 

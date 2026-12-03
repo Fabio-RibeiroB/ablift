@@ -581,6 +581,9 @@ def _row_arm(
     ulps = _ROW_CONSTANT_ULPS * _EPS
     x_mean = origin + x_offset
     x_floor = ulps * np.abs(x_mean)
+    # Squared by multiplying: a float ``**`` raises OverflowError, and connectors get here
+    # before the engine has rejected values of unsupported magnitude.
+    y_floor = ulps * abs(y_mean)
     return _CentredArm(
         name,
         is_control,
@@ -592,7 +595,7 @@ def _row_arm(
         x_offset * n,
         s_xx,
         s_xy,
-        y_tol=n * (ulps * abs(y_mean)) ** 2,
+        y_tol=n * y_floor * y_floor,
         x_tol=n * x_floor**2,
         x_mean_floor=x_floor,
     )
@@ -613,13 +616,18 @@ def _centre_columns(values: np.ndarray, origin: np.ndarray) -> tuple[np.ndarray,
     return np.where(constant, shifted[0], first + second), residuals
 
 
+def _centre_values(values: np.ndarray) -> tuple[float, np.ndarray]:
+    """The mean of a 1D array and the residuals about it, centred as in :func:`_centre_columns`."""
+    mean = float(np.mean(values))
+    _, residuals = _centre_columns(values[:, None], np.array([mean]))
+    return mean, residuals[:, 0]
+
+
 def _centre_rows(
     name: str, is_control: bool, y: np.ndarray, x: np.ndarray, origin: np.ndarray
 ) -> _CentredArm:
     """Centre one arm's outcomes ``y`` (n,) and covariates ``x`` (n, p)."""
-    y_mean = float(np.mean(y))
-    _, y_res = _centre_columns(y[:, None], np.array([y_mean]))
-    yc = y_res[:, 0]
+    y_mean, yc = _centre_values(y)
     x_offset, xc = _centre_columns(x, origin)
     s_xx = xc.T @ xc
     return _row_arm(
@@ -1453,7 +1461,7 @@ def _adjust_multivariate(
         else:
             treatments.append(arm)
 
-    if y_has_var:
+    if y_has_var and effective_rank > 0:
         r_squared = min(max(1.0 - total_adj_ss_raw / pooled_s_yy, 0.0), 1.0)
         adjusted_r_squared = 1.0 - total_adj_ss / pooled_s_yy
         var_red_pct = min(max(adjusted_r_squared * 100.0, 0.0), 100.0)
@@ -1495,6 +1503,8 @@ def _adjust_multivariate(
     return arm_stats, diagnostics
 
 
+# Overflow shows up as inf or NaN moments, which the engine rejects by name.
+@np.errstate(over="ignore", invalid="ignore", divide="ignore")
 def compute_cross_fitted_cuped(
     arms_data: Sequence[tuple[str, bool, np.ndarray, np.ndarray]],
     *,
@@ -1623,11 +1633,11 @@ def compute_cross_fitted_cuped(
         n_k = arm.n
         y_adj = y_adj_by_arm[arm.name]
         g_hat = g_hat_by_arm[arm.name]
-        adj_mean = float(np.mean(y_adj))
-        adj_c = y_adj - adj_mean
+        # Centred like the outcomes, so an unadjusted arm's two sums of squares agree.
+        adj_mean, adj_c = _centre_values(y_adj)
         adj_ss = float(adj_c @ adj_c)
         adj_var = adj_ss / (n_k - 1)
-        g_c = g_hat - float(np.mean(g_hat))
+        _, g_c = _centre_values(g_hat)
         var_g = float(g_c @ g_c) / (n_k * (n_k - 1))
         theta_x_se = math.sqrt(var_g) if var_g > 0.0 else 0.0
         arm_stats[arm.name] = CupedArm(adj_mean, adj_var, adj_ss, n_k, theta_x_se)
@@ -1641,8 +1651,8 @@ def compute_cross_fitted_cuped(
     x_pool = x_origin_all + pool_offset
     theta_avg = np.mean(fold_thetas, axis=0)
     effective_rank = int(round(float(np.mean(fold_ranks))))
-    y_has_var = pooled_s_yy > y_tol
-    if y_has_var:
+    # With no usable covariate in any fold the outcomes are unadjusted: exactly no reduction.
+    if pooled_s_yy > y_tol and any(fold_ranks):
         oof_r2 = 1.0 - total_adj_ss / pooled_s_yy
         r_squared = min(max(oof_r2, 0.0), 1.0)
         var_red_pct = min(max(oof_r2 * 100.0, 0.0), 100.0)

@@ -399,3 +399,64 @@ def test_arm_with_only_blank_outcomes_still_fails_cleanly(folds: int | None) -> 
         warnings.simplefilter("error", RuntimeWarning)
         with pytest.raises(ValueError, match="visitors must be positive|0 observations"):
             _run(rows, cuped_folds=folds, primary_metric="arpu")
+
+
+@pytest.mark.parametrize("p", [1, 2])
+def test_cross_fit_with_no_usable_covariate_reports_exactly_zero_reduction(p: int) -> None:
+    # r_squared compares two sums of squares of the same values; they must not differ by an ulp.
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        data = {
+            arm: (20.0 + rng.standard_normal(n) * 1.7, np.full((n, p), 0.1))
+            for arm, n in (("control", 101), ("treatment", 137))
+        }
+        cuped = _cuped(_run(_rows(data), cuped_folds=5))
+        assert cuped["r_squared"] == 0.0, seed
+        assert cuped["adjusted_r_squared"] == 0.0, seed
+        assert cuped["variance_reduction_pct"] == 0.0, seed
+
+
+def _analyze_huge(
+    tmp_path: Path, *, outcome: str | None, covariate: str | None, p: int, folds: int | None
+) -> Any:
+    names = [f"x{j + 1}" for j in range(p)]
+    lines = [",".join(["variant", "revenue", *names])]
+    for arm in ARMS:
+        for i in range(4):
+            values = [covariate or str(i * 0.7), *(str(1.0 + i * 0.5) for _ in names[1:])]
+            lines.append(",".join([arm, outcome or str(10 + i * 1.5), *values]))
+    path = tmp_path / "huge.csv"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    args = ["analyze", str(path), "--no-config", "--method", "fixed"]
+    args += ["--covariate-column", ",".join(names)]
+    if folds is not None:
+        args += ["--cuped-folds", str(folds)]
+    with warnings.catch_warnings():
+        # A huge outcome also overflows the plain revenue sums, with or without CUPED.
+        warnings.simplefilter("error" if outcome is None else "ignore", RuntimeWarning)
+        res = CliRunner().invoke(cli, args)
+    assert res.exit_code == 1, res.output
+    assert isinstance(res.exception, SystemExit), repr(res.exception)
+    assert "RuntimeWarning" not in res.stderr
+    assert "Traceback" not in res.output
+    return res
+
+
+@pytest.mark.parametrize("folds", [None, 2])
+@pytest.mark.parametrize("p", [1, 2])
+@pytest.mark.parametrize("value", ["1e200", "-1e308"])
+def test_huge_covariates_fail_cleanly(
+    value: str, p: int, folds: int | None, tmp_path: Path
+) -> None:
+    res = _analyze_huge(tmp_path, outcome=None, covariate=value, p=p, folds=folds)
+    assert "Variant 'control': covariate_" in res.output
+
+
+@pytest.mark.parametrize("folds", [None, 2])
+@pytest.mark.parametrize("p", [1, 2])
+@pytest.mark.parametrize("value", ["1e200", "-1e308"])
+def test_huge_outcomes_with_a_covariate_fail_cleanly(
+    value: str, p: int, folds: int | None, tmp_path: Path
+) -> None:
+    res = _analyze_huge(tmp_path, outcome=value, covariate=None, p=p, folds=folds)
+    assert "revenue_sum" in res.output
