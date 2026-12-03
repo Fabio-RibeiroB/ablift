@@ -11,7 +11,7 @@
 - [x] **W5:** Difference-in-differences reader for geo and switchback panels (#56)
 - [x] **W6:** Release v0.7.0 once this statistical wave lands
 - [x] **W7:** Input and numerical hardening — clean CLI errors on malformed workbooks/inputs, exact centered moments on high-offset row-level CUPED covariates, and dogfooding fixes from real messy exports
-- [ ] **W8:** Sleek modular codebase — decompose the engine.py and cli.py monoliths into focused internal modules while preserving the 0.13s cold-start guard and schema_version 1
+- [x] **W8:** Sleek modular codebase — decompose the engine.py and cli.py monoliths into focused internal modules while preserving the 0.13s cold-start guard and schema_version 1
 - [ ] **W9:** High-leverage practitioner scale and planning workflows — promote deferred capabilities (such as ratio duration planning #40, warehouse-scale centered moments #35, or streaming ingestion #41) when validated by real experimentation demand and clean design
 - [ ] **W10:** Release v1.0.0 contract freeze — remove 0.x deprecation shims (doctor --json-output), lock the schema_version 1 agent contract, and graduate PyPI status to Production/Stable
 
