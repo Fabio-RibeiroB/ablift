@@ -1,0 +1,731 @@
+"""The planning commands: ``ablift duration`` and ``ablift power``."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from typing import Any
+
+import click
+
+from .cli_config import (
+    _OUT_OF_MEMORY,
+    ASSUMPTIONS,
+    BAYES,
+    FIXED_SEQ,
+    IO,
+    METHOD,
+    SEQ,
+    SectionedCommand,
+    _load_cuped_r_squared_from_config,
+    _load_duration_request,
+    _option,
+    _parse_expected_split_option,
+    _validate_sheet_option,
+)
+from .models import SCHEMA_VERSION
+
+
+def _write_text(path: str, content: str) -> None:
+    # Delegate to ablift.cli so every command shares its atomic file writes.
+    from .cli import _write_text as write_text
+
+    write_text(path, content)
+
+
+def _parse_positional_expected_split(raw: str) -> list[float]:
+    """Parse --expected-split for duration/power, requiring positional weights (control first)."""
+    try:
+        parsed = _parse_expected_split_option(raw)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    if isinstance(parsed, dict):
+        raise click.UsageError(
+            "--expected-split takes positional comma-separated positive weights in variant order "
+            "(control first), e.g. '0.9,0.1', not name=weight pairs."
+        )
+    return parsed
+
+
+_METHOD_HINT = (
+    "Use 'sequential' if you'll check results as they come in, 'fixed' for a single planned look"
+)
+
+
+def _missing_method_error(
+    choices: tuple[str, ...], *, from_input: bool = False
+) -> click.UsageError:
+    """Planning commands have no default method, so a plan never silently switches framework."""
+    where = " (as a flag or a 'method' input field)" if from_input else ""
+    hint = _METHOD_HINT + (
+        ", 'bayesian' to plan a Bayesian analysis." if "bayesian" in choices else "."
+    )
+    return click.UsageError(
+        f"Missing --method{where}. Choose one of: {', '.join(repr(c) for c in choices)}. {hint}"
+    )
+
+
+DURATION_EPILOG = """\b
+Examples:
+  ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000
+  ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000 --n-variants 3
+  ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000 --expected-split 0.9,0.1
+  ablift duration --method bayesian --baseline-rate 0.04 --relative-mde 0.08 --daily-traffic 60000
+  ablift duration --method sequential --metric arpu --baseline-mean 12.5 --baseline-sd 25.0 --relative-mde 0.05 --daily-traffic 50000
+  ablift duration --method fixed --metric arpu --baseline-mean 12.5 --baseline-cv 2.0 --relative-mde 0.05 --daily-traffic 50000
+  ablift duration --input assumptions.csv   # needs a method column (or pass --method)
+  echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
+  cat assumptions.csv | ablift duration --input - --input-format csv
+"""
+
+
+_BAYESIAN_ONLY = (
+    "prob_threshold",
+    "max_expected_loss",
+    "max_relative_expected_loss",
+    "assurance_target",
+    "max_days",
+)
+_METHOD_SCOPED = ("alpha", "power", "sequential_tau", *_BAYESIAN_ONLY)
+_CONVERSION_ONLY = ("baseline_rate",)
+_ARPU_ONLY = ("baseline_mean", "baseline_sd", "baseline_cv")
+_METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
+
+
+@click.command(cls=SectionedCommand, epilog=DURATION_EPILOG)
+@_option(
+    METHOD,
+    "--metric",
+    type=click.Choice(["conversion_rate", "arpu"]),
+    default=None,
+    help="Primary metric to plan for. [default: conversion_rate]",
+)
+@_option(
+    METHOD,
+    "--method",
+    type=click.Choice(["sequential", "fixed", "bayesian"]),
+    default=None,
+    help="Planning model; required here or as a 'method' input field. 'sequential' "
+    "matches 'analyze --method sequential' (mSPRT), 'fixed' a single planned look, "
+    "'bayesian' 'analyze --method bayesian'.",
+)
+@_option(
+    ASSUMPTIONS,
+    "--baseline-rate",
+    type=float,
+    default=None,
+    help="Baseline conversion rate, decimal (e.g. 0.04; for --metric conversion_rate).",
+)
+@_option(
+    ASSUMPTIONS,
+    "--baseline-mean",
+    type=float,
+    default=None,
+    help="Baseline ARPU mean (for --metric arpu).",
+)
+@_option(
+    ASSUMPTIONS,
+    "--baseline-sd",
+    type=float,
+    default=None,
+    help="Baseline ARPU standard deviation (for --metric arpu; mutually exclusive with --baseline-cv).",
+)
+@_option(
+    ASSUMPTIONS,
+    "--baseline-cv",
+    type=float,
+    default=None,
+    help="Baseline ARPU coefficient of variation, sd / |mean| (for --metric arpu; mutually exclusive with --baseline-sd).",
+)
+@_option(
+    ASSUMPTIONS,
+    "--relative-mde",
+    type=float,
+    default=None,
+    help="Relative MDE, decimal (e.g. 0.05 for +5%).",
+)
+@_option(
+    ASSUMPTIONS,
+    "--daily-traffic",
+    type=int,
+    default=None,
+    help="Total daily traffic across all variants.",
+)
+@_option(
+    ASSUMPTIONS,
+    "--n-variants",
+    type=int,
+    default=None,
+    help="Variants including control. [default: 2]",
+)
+@_option(
+    ASSUMPTIONS,
+    "--expected-split",
+    type=str,
+    default=None,
+    help=(
+        "Expected traffic split weights in variant order (control first), as comma-separated "
+        "positive numbers (e.g. '0.9,0.1' or '80,10,10'). Normalized to sum to 1."
+    ),
+)
+@_option(
+    ASSUMPTIONS,
+    "--cuped-r-squared",
+    type=float,
+    default=None,
+    help=(
+        "Expected CUPED variance-reduction R^2 in [0, 1) (e.g. 0.3 for 30% variance reduction); "
+        "scales variance by (1 - R^2) when estimating duration. [default: 0.0]"
+    ),
+)
+@_option(FIXED_SEQ, "--alpha", type=float, default=None, help="Family-wise alpha. [default: 0.05]")
+@_option(FIXED_SEQ, "--power", type=float, default=None, help="Target power. [default: 0.8]")
+@_option(
+    SEQ,
+    "--sequential-tau",
+    type=float,
+    default=None,
+    help=(
+        "mSPRT mixing parameter. Defaults to 10% of the average planned rate or mean (the "
+        "baseline and the baseline with the MDE applied)."
+    ),
+)
+@_option(
+    BAYES,
+    "--prob-threshold",
+    type=float,
+    default=None,
+    help="Bayesian P(win) threshold. [default: 0.95]",
+)
+@_option(
+    BAYES,
+    "--max-expected-loss",
+    type=float,
+    default=None,
+    help="Bayesian expected-loss threshold, in metric units. [default: 0.001]",
+)
+@_option(
+    BAYES,
+    "--max-relative-expected-loss",
+    type=float,
+    default=None,
+    help=(
+        "Bayesian expected-loss threshold as a fraction of the baseline rate or mean, e.g. "
+        "0.01 for 1% (not with --max-expected-loss)."
+    ),
+)
+@_option(
+    BAYES,
+    "--assurance-target",
+    type=float,
+    default=None,
+    help="Bayesian probability of reaching a decision. [default: 0.8]",
+)
+@_option(
+    BAYES,
+    "--max-days",
+    type=int,
+    default=None,
+    help="Bayesian search horizon in days. [default: 60]",
+)
+@_option(
+    IO,
+    "--input",
+    "input_path",
+    required=False,
+    type=click.Path(exists=True, allow_dash=True),
+    help="CSV/XLSX/JSON file or '-' for stdin (metric, baseline_rate / baseline_mean + "
+    "baseline_sd|cv, relative_mde, daily_traffic, ...). CLI flags override input values.",
+)
+@_option(
+    IO,
+    "--input-format",
+    type=click.Choice(["json", "csv"]),
+    default=None,
+    help="Input format for stdin (auto-detected if omitted) or to override file extension.",
+)
+@_option(IO, "--sheet", required=False, default=None, help="Excel sheet name for duration input.")
+@_option(
+    IO,
+    "--output",
+    "output_path",
+    required=False,
+    type=click.Path(allow_dash=True),
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
+)
+def duration(
+    metric: str | None,
+    method: str | None,
+    baseline_rate: float | None,
+    baseline_mean: float | None,
+    baseline_sd: float | None,
+    baseline_cv: float | None,
+    relative_mde: float | None,
+    daily_traffic: int | None,
+    n_variants: int | None,
+    expected_split: str | None,
+    cuped_r_squared: float | None,
+    alpha: float | None,
+    power: float | None,
+    sequential_tau: float | None,
+    prob_threshold: float | None,
+    max_expected_loss: float | None,
+    max_relative_expected_loss: float | None,
+    assurance_target: float | None,
+    max_days: int | None,
+    output_path: str | None,
+    input_path: str | None,
+    input_format: str | None,
+    sheet: str | None,
+) -> None:
+    """Estimate how long an experiment needs to run."""
+    from .connectors import UsageOptionError
+    from .planning import (
+        _resolve_split,
+        _validate_cuped_r_squared,
+        bayesian_duration_arpu,
+        bayesian_duration_conversion,
+        fixed_horizon_duration_arpu,
+        fixed_horizon_duration_conversion,
+        sequential_duration_arpu,
+        sequential_duration_conversion,
+    )
+
+    if input_format is not None and input_path is None:
+        raise click.UsageError("--input-format requires --input.")
+    _validate_sheet_option(input_path, input_format, sheet)
+    parsed_expected_split = (
+        _parse_positional_expected_split(expected_split) if expected_split is not None else None
+    )
+    flags = {
+        "metric": metric,
+        "method": method,
+        "baseline_rate": baseline_rate,
+        "baseline_mean": baseline_mean,
+        "baseline_sd": baseline_sd,
+        "baseline_cv": baseline_cv,
+        "relative_mde": relative_mde,
+        "daily_traffic": daily_traffic,
+        "n_variants": n_variants,
+        "expected_split": parsed_expected_split,
+        "cuped_r_squared": cuped_r_squared,
+        "alpha": alpha,
+        "power": power,
+        "sequential_tau": sequential_tau,
+        "prob_threshold": prob_threshold,
+        "max_expected_loss": max_expected_loss,
+        "max_relative_expected_loss": max_relative_expected_loss,
+        "assurance_target": assurance_target,
+        "max_days": max_days,
+    }
+    if max_expected_loss is not None and max_relative_expected_loss is not None:
+        raise click.UsageError(
+            "Specify either --max-expected-loss or --max-relative-expected-loss, not both."
+        )
+    req: dict[str, Any] = {
+        "metric": "conversion_rate",
+        "n_variants": 2,
+        "cuped_r_squared": 0.0,
+        "alpha": 0.05,
+        "power": 0.8,
+        "prob_threshold": 0.95,
+        "assurance_target": 0.8,
+        "max_days": 60,
+    }
+    try:
+        file_keys: set[str] = set()
+        file_has_both_sd_cv = False
+        if input_path:
+            file_req = _load_duration_request(
+                input_path=input_path,
+                input_format=input_format,
+                sheet=sheet,
+            )
+            # When --method or --metric overrides the input's value, settings scoped to the
+            # overridden method/metric were written for a different mode, so ignore them.
+            method_overridden = method is not None and file_req.get("method", method) != method
+            metric_overridden = metric is not None and file_req.get("metric", metric) != metric
+            file_keys = set(file_req)
+            if method_overridden:
+                file_keys -= set(_METHOD_SCOPED)
+            if metric_overridden:
+                file_keys -= set(_METRIC_SCOPED)
+            else:
+                file_has_both_sd_cv = "baseline_sd" in file_req and "baseline_cv" in file_req
+            req.update(
+                {
+                    k: v
+                    for k, v in file_req.items()
+                    if not (method_overridden and k in _METHOD_SCOPED)
+                    and not (metric_overridden and k in _METRIC_SCOPED)
+                }
+            )
+        file_has_both_losses = all(
+            k in file_keys for k in ("max_expected_loss", "max_relative_expected_loss")
+        )
+        req.update({k: v for k, v in flags.items() if v is not None})
+        if cuped_r_squared is None and "cuped_r_squared" not in file_keys:
+            configured_r2 = _load_cuped_r_squared_from_config()
+            if configured_r2 is not None:
+                req["cuped_r_squared"] = configured_r2
+        if baseline_sd is not None and baseline_cv is None:
+            req.pop("baseline_cv", None)
+        elif baseline_cv is not None and baseline_sd is None:
+            req.pop("baseline_sd", None)
+        if max_expected_loss is not None:
+            req.pop("max_relative_expected_loss", None)
+            file_has_both_losses = False
+        elif max_relative_expected_loss is not None:
+            req.pop("max_expected_loss", None)
+            file_has_both_losses = False
+        if file_has_both_losses:
+            raise click.UsageError(
+                "Specify either max_expected_loss or max_relative_expected_loss, not both."
+            )
+
+        if req["metric"] not in {"conversion_rate", "arpu"}:
+            raise click.UsageError(
+                f"Unknown metric '{req['metric']}'. Use conversion_rate or arpu."
+            )
+        if req.get("method") not in {None, "sequential", "fixed", "bayesian"}:
+            raise click.UsageError(
+                f"Unknown method '{req['method']}'. Use sequential, fixed, or bayesian."
+            )
+
+        # Reject settings the chosen metric or planner would silently ignore.
+        explicit = {k for k, v in flags.items() if v is not None} | file_keys
+        not_applicable_metric = {
+            "conversion_rate": _ARPU_ONLY,
+            "arpu": _CONVERSION_ONLY,
+        }[req["metric"]]
+        ignored_metric = [
+            f"--{k.replace('_', '-')}" for k in not_applicable_metric if k in explicit
+        ]
+        if ignored_metric:
+            raise click.UsageError(
+                f"Not used by --metric {req['metric']}: {', '.join(ignored_metric)} "
+                "(set as a flag or input-file column). Remove them or choose a metric that "
+                "uses them."
+            )
+
+        if req["metric"] == "conversion_rate":
+            missing = [
+                f"--{k.replace('_', '-')}"
+                for k in ("baseline_rate", "relative_mde", "daily_traffic")
+                if req.get(k) is None
+            ]
+            if missing:
+                raise click.UsageError(f"Missing required assumptions: {', '.join(missing)}.")
+        else:
+            if (baseline_sd is not None and baseline_cv is not None) or file_has_both_sd_cv:
+                raise click.UsageError("Specify either --baseline-sd or --baseline-cv, not both.")
+            missing = []
+            if req.get("baseline_mean") is None:
+                missing.append("--baseline-mean")
+            if req.get("baseline_sd") is None and req.get("baseline_cv") is None:
+                missing.append("--baseline-sd (or --baseline-cv)")
+            if req.get("relative_mde") is None:
+                missing.append("--relative-mde")
+            if req.get("daily_traffic") is None:
+                missing.append("--daily-traffic")
+            if missing:
+                raise click.UsageError(f"Missing required assumptions: {', '.join(missing)}.")
+
+        if req.get("method") is None:
+            raise _missing_method_error(("sequential", "fixed", "bayesian"), from_input=True)
+        not_applicable_method = {
+            "bayesian": ("alpha", "power", "sequential_tau"),
+            "fixed": ("sequential_tau", *_BAYESIAN_ONLY),
+            "sequential": _BAYESIAN_ONLY,
+        }[req["method"]]
+        ignored_method = [
+            f"--{k.replace('_', '-')}" for k in not_applicable_method if k in explicit
+        ]
+        if ignored_method:
+            raise click.UsageError(
+                f"Not used by --method {req['method']}: {', '.join(ignored_method)} "
+                "(set as a flag or input-file column). Remove them or choose a method that "
+                "uses them."
+            )
+
+        if req.get("expected_split") is not None:
+            if req["n_variants"] < 2:
+                raise click.UsageError(
+                    "n_variants must be at least 2 (control plus one treatment)."
+                )
+            try:
+                _resolve_split(req["expected_split"], req["n_variants"])
+            except ValueError as exc:
+                raise click.UsageError(str(exc)) from exc
+
+        resolved_cuped_r2 = _validate_cuped_r_squared(req["cuped_r_squared"])
+
+        if req["metric"] == "conversion_rate":
+            common: dict[str, Any] = {
+                "baseline_rate": req["baseline_rate"],
+                "relative_mde": req["relative_mde"],
+                "daily_total_traffic": req["daily_traffic"],
+                "n_variants": req["n_variants"],
+                "expected_split": req.get("expected_split"),
+                "cuped_r_squared": resolved_cuped_r2,
+            }
+            if req["method"] == "sequential":
+                plan = sequential_duration_conversion(
+                    **common,
+                    alpha=req["alpha"],
+                    power=req["power"],
+                    sequential_tau=req.get("sequential_tau"),
+                )
+            elif req["method"] == "fixed":
+                plan = fixed_horizon_duration_conversion(
+                    **common, alpha=req["alpha"], power=req["power"]
+                )
+            else:
+                plan = bayesian_duration_conversion(
+                    **common,
+                    prob_threshold=req["prob_threshold"],
+                    max_expected_loss=req.get("max_expected_loss"),
+                    max_relative_expected_loss=req.get("max_relative_expected_loss"),
+                    assurance_target=req["assurance_target"],
+                    max_days=req["max_days"],
+                )
+        else:
+            arpu_common = {
+                "baseline_mean": req["baseline_mean"],
+                "baseline_sd": req.get("baseline_sd"),
+                "baseline_cv": req.get("baseline_cv"),
+                "relative_mde": req["relative_mde"],
+                "daily_total_traffic": req["daily_traffic"],
+                "n_variants": req["n_variants"],
+                "expected_split": req.get("expected_split"),
+                "cuped_r_squared": resolved_cuped_r2,
+            }
+            if req["method"] == "sequential":
+                plan = sequential_duration_arpu(
+                    **arpu_common,
+                    alpha=req["alpha"],
+                    power=req["power"],
+                    sequential_tau=req.get("sequential_tau"),
+                )
+            elif req["method"] == "fixed":
+                plan = fixed_horizon_duration_arpu(
+                    **arpu_common, alpha=req["alpha"], power=req["power"]
+                )
+            else:
+                plan = bayesian_duration_arpu(
+                    **arpu_common,
+                    prob_threshold=req["prob_threshold"],
+                    max_expected_loss=req.get("max_expected_loss"),
+                    max_relative_expected_loss=req.get("max_relative_expected_loss"),
+                    assurance_target=req["assurance_target"],
+                    max_days=req["max_days"],
+                )
+    except UsageOptionError as exc:
+        raise click.UsageError(str(exc)) from exc
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    except MemoryError as exc:
+        raise click.ClickException(_OUT_OF_MEMORY) from exc
+
+    plan_json = json.dumps(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "method": plan.method,
+            "estimated_days": plan.estimated_days,
+            "n_per_variant": plan.n_per_variant,
+            "n_by_variant": plan.n_by_variant,
+            "n_total": plan.n_total,
+            "assumptions": plan.assumptions,
+            "diagnostics": plan.diagnostics,
+        },
+        indent=2,
+    )
+    if output_path:
+        _write_text(output_path, plan_json + "\n")
+    else:
+        click.echo(plan_json)
+
+
+POWER_EPILOG = """\b
+Examples:
+  ablift power --method fixed --baseline-rate 0.08 --n-per-variant 10000 --relative-mde 0.1
+  ablift power --method fixed --baseline-rate 0.08 --n-per-variant 10000
+  ablift power --method fixed --baseline-rate 0.08 --n-total 20000 --expected-split 0.9,0.1 --relative-mde 0.1
+  ablift power --method fixed --metric arpu --baseline-mean 12.5 --baseline-sd 25 --n-per-variant 20000
+  ablift power --method sequential --baseline-rate 0.04 --n-per-variant 50000 --relative-mde 0.1
+"""
+
+
+@click.command(epilog=POWER_EPILOG)
+@click.option(
+    "--metric",
+    type=click.Choice(["conversion_rate", "arpu"]),
+    default="conversion_rate",
+    show_default=True,
+)
+@click.option(
+    "--method",
+    type=click.Choice(["fixed", "sequential"]),
+    default=None,
+    help="Required. 'fixed' is the classic single-look test; 'sequential' matches mSPRT analysis.",
+)
+@click.option(
+    "--n-per-variant",
+    type=int,
+    default=None,
+    help="Users per variant (equal split; mutually exclusive with --n-total).",
+)
+@click.option(
+    "--n-total",
+    type=int,
+    default=None,
+    help="Total users across all variants (required with --expected-split; mutually exclusive with --n-per-variant).",
+)
+@click.option(
+    "--expected-split",
+    type=str,
+    default=None,
+    help=(
+        "Expected traffic split weights in variant order (control first), as comma-separated "
+        "positive numbers (e.g. '0.9,0.1' or '80,10,10'). Use with --n-total."
+    ),
+)
+@click.option(
+    "--relative-mde",
+    type=float,
+    default=None,
+    help="Relative lift to detect (e.g. 0.1 for +10%). Give it to get the power.",
+)
+@click.option(
+    "--power",
+    "target_power",
+    type=float,
+    default=None,
+    help="Target power. Give it (or neither) to get the minimum detectable lift. [default: 0.8]",
+)
+@click.option("--baseline-rate", type=float, default=None, help="Baseline conversion rate.")
+@click.option("--baseline-mean", type=float, default=None, help="Baseline ARPU mean.")
+@click.option("--baseline-sd", type=float, default=None, help="Baseline ARPU standard deviation.")
+@click.option("--baseline-cv", type=float, default=None, help="Baseline ARPU sd / mean.")
+@click.option("--n-variants", type=int, default=2, show_default=True, help="Including control.")
+@click.option("--alpha", type=float, default=0.05, show_default=True, help="Family-wise alpha.")
+@click.option(
+    "--sequential-tau",
+    type=float,
+    default=None,
+    help=(
+        "mSPRT mixing parameter (sequential only). Defaults to 10% of the average planned "
+        "rate or mean (the baseline and the baseline with the MDE applied)."
+    ),
+)
+@click.option(
+    "--cuped-r-squared",
+    type=float,
+    default=None,
+    help=(
+        "Expected CUPED variance-reduction R^2 in [0, 1) (e.g. 0.3 for 30% variance reduction); "
+        "scales variance by (1 - R^2). [default: 0.0]"
+    ),
+)
+@click.option(
+    "--output",
+    "output_path",
+    type=click.Path(allow_dash=True),
+    default=None,
+    help="Path to output JSON. If omitted or '-', writes to stdout.",
+)
+def power(
+    metric: str,
+    method: str | None,
+    n_per_variant: int | None,
+    n_total: int | None,
+    expected_split: str | None,
+    relative_mde: float | None,
+    target_power: float | None,
+    baseline_rate: float | None,
+    baseline_mean: float | None,
+    baseline_sd: float | None,
+    baseline_cv: float | None,
+    n_variants: int,
+    alpha: float,
+    sequential_tau: float | None,
+    cuped_r_squared: float | None,
+    output_path: str | None,
+) -> None:
+    """Power for a given sample size, or the smallest lift it can detect."""
+    from .planning import _resolve_split
+    from .power import power_analysis
+
+    if method is None:
+        raise _missing_method_error(("sequential", "fixed"))
+    if (n_per_variant is None) == (n_total is None):
+        raise click.UsageError("Give exactly one of --n-per-variant or --n-total.")
+    parsed_expected_split = (
+        _parse_positional_expected_split(expected_split) if expected_split is not None else None
+    )
+    if parsed_expected_split is not None:
+        if n_per_variant is not None:
+            raise click.UsageError("Use --n-total (not --n-per-variant) with --expected-split.")
+        if n_variants < 2:
+            raise click.UsageError("n_variants must be at least 2 (control plus one treatment).")
+        try:
+            _resolve_split(parsed_expected_split, n_variants)
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
+    if relative_mde is not None and target_power is not None:
+        raise click.UsageError(
+            "Give --relative-mde to get the power, or --power to get the detectable lift, not both."
+        )
+    if sequential_tau is not None and method != "sequential":
+        raise click.UsageError("--sequential-tau only applies to --method sequential.")
+    wrong = (
+        [
+            ("--baseline-mean", baseline_mean),
+            ("--baseline-sd", baseline_sd),
+            ("--baseline-cv", baseline_cv),
+        ]
+        if metric == "conversion_rate"
+        else [("--baseline-rate", baseline_rate)]
+    )
+    unused = [flag for flag, value in wrong if value is not None]
+    if unused:
+        raise click.UsageError(f"Not used by --metric {metric}: {', '.join(unused)}.")
+    if metric == "conversion_rate" and baseline_rate is None:
+        raise click.UsageError("Missing --baseline-rate.")
+    if metric == "arpu" and (
+        baseline_mean is None or (baseline_sd is None) == (baseline_cv is None)
+    ):
+        raise click.UsageError(
+            "--metric arpu needs --baseline-mean and one of --baseline-sd or --baseline-cv."
+        )
+
+    resolved_cuped_r2 = cuped_r_squared
+    if resolved_cuped_r2 is None:
+        resolved_cuped_r2 = _load_cuped_r_squared_from_config() or 0.0
+
+    try:
+        result = power_analysis(
+            metric=metric,
+            method=method,
+            n_per_variant=n_per_variant,
+            n_total=n_total,
+            expected_split=parsed_expected_split,
+            relative_mde=relative_mde,
+            power=None if relative_mde is not None else (target_power or 0.8),
+            baseline_rate=baseline_rate,
+            baseline_mean=baseline_mean,
+            baseline_sd=baseline_sd,
+            baseline_cv=baseline_cv,
+            n_variants=n_variants,
+            alpha=alpha,
+            sequential_tau=sequential_tau,
+            cuped_r_squared=resolved_cuped_r2,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    rendered = json.dumps({"schema_version": SCHEMA_VERSION, **asdict(result)}, indent=2)
+    if output_path:
+        _write_text(output_path, rendered + "\n")
+    else:
+        click.echo(rendered)

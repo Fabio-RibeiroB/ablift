@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from .engine import student_t_ppf, student_t_two_sided_p
+from .frequentist import student_t_ppf, student_t_two_sided_p
 from .models import SCHEMA_VERSION
 from .stats import _krishnamoorthy_yu_df, f_survival
 from .table import UsageOptionError, to_finite_float, variant_name
