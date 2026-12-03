@@ -1220,3 +1220,167 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
         )
     lines.extend(["", note])
     return lines
+
+
+# ---------------------------------------------------------------------------------------------
+# ``ablift did``. These render the JSON payload (``ablift schema did-output``), and use
+# significant digits because a panel outcome can be in any unit.
+
+
+def _fmt_did(value: float | None, *, signed: bool = False) -> str:
+    if value is None:
+        return "n/a"
+    sign = "+" if signed and value > 0 else ""
+    return f"{sign}{value:.6g}"
+
+
+def _did_confidence(alpha: float) -> str:
+    return f"{(1.0 - alpha) * 100:.10g}%"
+
+
+def _did_warnings(result: dict[str, Any]) -> dict[str, str]:
+    """Plain-English text for every flag in the result, in the result's order."""
+    share = result["panel"]["negative_weight_share"]
+    text = {
+        "pre_trend_violation": (
+            "the pre-trend check failed: treated and never-treated units were not moving in "
+            "parallel before treatment, so do not read the estimate as the effect of treatment"
+        ),
+        "pre_trend_untested": "there are too few periods before treatment to test pre-trends",
+        "few_clusters": (
+            "there are few clusters, so the test has little power and leans on units having "
+            "similar noise"
+        ),
+        "zero_variance": (
+            "the model fits the panel exactly, so there is no p-value or interval and no "
+            "measure of uncertainty"
+        ),
+        "negative_weights": (
+            f"{share:.1%} of the treatment weight is negative: if the effect differs between "
+            "units or periods the estimate can be badly off, even in sign (check the schedule "
+            "was not a staggered rollout)"
+        ),
+    }
+    return {flag: text[flag] for flag in result["risk_flags"]}
+
+
+def _did_status_bullet(result: dict[str, Any]) -> str:
+    effect = result["effect"]
+    warnings = _did_warnings(result)
+    warnings.pop("pre_trend_untested", None)  # reported under Data quality
+    notes = "; ".join(f"{text} (`{flag}`)" for flag, text in warnings.items())
+    if "pre_trend_violation" in warnings or "zero_variance" in warnings:
+        return f"- **Status**: Warning — {notes}."
+    if effect["significant"]:
+        direction = "positive" if effect["estimate"] > 0 else "negative"
+        verdict = f"Statistically significant {direction} effect"
+    else:
+        verdict = "Inconclusive — the effect is not statistically significant"
+    if warnings:
+        return f"- **Status**: {verdict}, with a warning — {notes}."
+    return f"- **Status**: {verdict}."
+
+
+def _did_executive_summary_lines(result: dict[str, Any]) -> list[str]:
+    effect, panel, pre_trend = result["effect"], result["panel"], result["pre_trend"]
+    estimate = _fmt_did(effect["estimate"], signed=True)
+    if effect["ci_low"] is None:
+        interval = "no confidence interval"
+    else:
+        interval = (
+            f"{_did_confidence(result['alpha'])} confidence interval: "
+            f"{_fmt_did(effect['ci_low'], signed=True)} to "
+            f"{_fmt_did(effect['ci_high'], signed=True)}"
+        )
+    if effect["relative_lift"] is None:
+        relative = "relative lift unavailable because the counterfactual mean is not positive"
+    else:
+        relative = f"{_fmt_exec_rel(effect['relative_lift'])} relative"
+
+    if effect["p_value"] is None:
+        evidence = f"No t statistic or p-value (df = {effect['df']:.2f})."
+    else:
+        evidence = (
+            f"t = {effect['t_statistic']:.4g}, df = {effect['df']:.2f}, "
+            f"{_fmt_exec_p_expr('p', effect['p_value'])} vs alpha = {result['alpha']:g} "
+            "(cluster-robust by unit, CR2)."
+        )
+
+    trend = {
+        "passed": "pre-trend check passed",
+        "failed": "pre-trend check failed",
+        "not_testable": "pre-trend check not testable",
+        "not_applicable": "pre-trend check not applicable to a switchback",
+    }[pre_trend["status"]]
+    if pre_trend["p_value"] is not None:
+        trend += f" ({_fmt_exec_p_expr('p', pre_trend['p_value'])})"
+    flags = ", ".join(f"`{flag}`" for flag in result["risk_flags"])
+    quality = (
+        f"{panel['n_units']} units x {panel['n_periods']} periods "
+        f"({panel['n_ever_treated_units']} ever treated, "
+        f"{panel['n_never_treated_units']} never treated); {trend}; "
+        f"{f'risk flags: {flags}' if flags else 'no risk flags'}"
+    )
+    return [
+        "## Executive Summary",
+        _did_status_bullet(result),
+        f"- **Effect**: {estimate} per unit-period ({interval}; {relative}).",
+        f"- **Evidence**: {evidence}",
+        f"- **Data quality**: {quality}.",
+    ]
+
+
+def render_did_report(result: dict[str, Any]) -> str:
+    """Markdown report for an ``ablift did`` result."""
+    effect, panel, pre_trend = result["effect"], result["panel"], result["pre_trend"]
+    interval = "n/a"
+    if effect["ci_low"] is not None:
+        interval = f"[{_fmt_did(effect['ci_low'])}, {_fmt_did(effect['ci_high'])}]"
+    rows = [
+        ("Estimate (per unit-period)", _fmt_did(effect["estimate"])),
+        ("Counterfactual mean", _fmt_did(effect["counterfactual_mean"])),
+        ("Treated mean", _fmt_did(effect["treated_mean"])),
+        ("Relative lift", _fmt_pct(effect["relative_lift"])),
+        ("CR2 standard error", _fmt_did(effect["standard_error"])),
+        ("Degrees of freedom", _fmt_float(effect["df"], 2)),
+        ("t statistic", _fmt_did(effect["t_statistic"])),
+        ("p-value", _fmt_did(effect["p_value"])),
+        (f"{_did_confidence(result['alpha'])} confidence interval", interval),
+        ("Significant", f"`{effect['significant']}`"),
+    ]
+    n_pre = pre_trend["n_pre_periods"]
+    warnings = _did_warnings(result)
+    lines = [
+        "# Difference-in-Differences Report",
+        "",
+        *_did_executive_summary_lines(result),
+        "",
+        "## Panel Summary",
+        f"- Design: `{result['design']}`",
+        f"- Units: {panel['n_units']} ({panel['n_ever_treated_units']} ever treated, "
+        f"{panel['n_never_treated_units']} never treated)",
+        f"- Periods: {panel['n_periods']}",
+        f"- Observations: {panel['n_observations']} ({panel['n_treated_observations']} treated)",
+        f"- Window: `{panel['first_period']}` to `{panel['last_period']}`",
+        f"- Treatment start: `{panel['treatment_start'] or 'n/a'}`",
+        f"- TWFE negative weight share: {_fmt_pct(panel['negative_weight_share'])}",
+        "",
+        "## Treatment Effect",
+        "| Quantity | Value |",
+        "| --- | --- |",
+        *(f"| {name} | {value} |" for name, value in rows),
+        "",
+        "## Pre-Trend Check",
+        f"- Status: `{pre_trend['status']}`",
+        f"- Pre-periods: {'n/a' if n_pre is None else n_pre}",
+        f"- Slope difference (per period): {_fmt_did(pre_trend['slope_difference'])}",
+        f"- Slope p-value: {_fmt_did(pre_trend['slope_p_value'])}",
+        f"- Joint p-value: {_fmt_did(pre_trend['joint_p_value'])}",
+        f"- Adjusted p-value: {_fmt_did(pre_trend['p_value'])}",
+        f"- Reason: {pre_trend['reason'] or 'n/a'}",
+        "",
+        "## Risk Flags",
+        *([f"- `{flag}`: {text}." for flag, text in warnings.items()] or ["None"]),
+        "",
+    ]
+    return "\n".join(lines)

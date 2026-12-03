@@ -19,6 +19,8 @@ CHECKOUT = str(Path(__file__).resolve().parents[1] / "examples" / "checkout_test
 POWER = ["power", "--method", "fixed", "--baseline-rate", "0.04", "--n-per-variant", "20000"]
 POWER += ["--relative-mde", "0.05"]
 ANALYZE = ["analyze", "--input", CHECKOUT, "--samples", "2000"]
+GEO = str(Path(CHECKOUT).with_name("geo_panel.csv"))
+DID = ["did", GEO, "--columns", "unit=region,period=week,outcome=sales,treated=live"]
 OLD = b'{"old": "result"}\n'
 DEV_FULL = Path("/dev/full")
 needs_dev_full = pytest.mark.skipif(not DEV_FULL.exists(), reason="no /dev/full on this platform")
@@ -84,20 +86,26 @@ def test_write_failing_midway_leaves_existing_file_byte_identical(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out.json"]
 
 
-def test_report_failure_leaves_existing_output_unchanged(tmp_path: Path) -> None:
+@pytest.mark.parametrize("command", [ANALYZE, DID], ids=["analyze", "did"])
+def test_report_failure_leaves_existing_output_unchanged(
+    tmp_path: Path, command: list[str]
+) -> None:
     output = existing(tmp_path / "out.json")
     blocker = existing(tmp_path / "not-a-directory", b"")
     report = blocker / "report.md"
-    result = invoke([*ANALYZE, "--output", str(output), "--report", str(report)])
+    result = invoke([*command, "--output", str(output), "--report", str(report)])
     assert_write_error(result, report, f"{blocker} is not a directory")
     assert output.read_bytes() == OLD
     assert sorted(p.name for p in tmp_path.iterdir()) == ["not-a-directory", "out.json"]
 
 
-def test_output_failure_leaves_existing_report_unchanged(tmp_path: Path, full_disk: None) -> None:
+@pytest.mark.parametrize("command", [ANALYZE, DID], ids=["analyze", "did"])
+def test_output_failure_leaves_existing_report_unchanged(
+    tmp_path: Path, full_disk: None, command: list[str]
+) -> None:
     output = existing(tmp_path / "out.json")
     report = existing(tmp_path / "report.md", b"# old report\n")
-    result = invoke([*ANALYZE, "--output", str(output), "--report", str(report)])
+    result = invoke([*command, "--output", str(output), "--report", str(report)])
     assert result.exit_code == 1, result.output
     assert output.read_bytes() == OLD
     assert report.read_bytes() == b"# old report\n"
