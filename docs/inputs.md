@@ -330,6 +330,23 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 }
 ```
 
+### Panel input (`ablift did`)
+
+`ablift did` reads its own long-format table, one row per unit (region, store, market) and period, from CSV, XLSX or CSV on stdin:
+
+| Role | Meaning |
+|---|---|
+| `unit` | The region or cluster that was randomized or selected |
+| `period` | A number or an ISO 8601 date, used to order the periods |
+| `outcome` | The metric for that unit and period, already aggregated |
+| `treated` | `1` (or `true`) only if the unit received treatment in that period, otherwise `0` |
+
+Columns with these names are used as they are; map other headers with `--columns role=header,...`. Every unit needs exactly one row for every period.
+
+```bash
+ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
+```
+
 ### Bundled examples
 
 - [examples/checkout_test.csv](../examples/checkout_test.csv): 3-variant conversion rate with a clear winner (the README demo)

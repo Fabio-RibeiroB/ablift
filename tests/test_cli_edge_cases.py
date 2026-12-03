@@ -562,7 +562,7 @@ class MetaCommandTests(TmpDirCase):
         names = [line.split()[0] for line in section.strip().splitlines() if line.strip()]
         self.assertEqual(
             sorted(names),
-            ["analyze", "doctor", "duration", "example-input", "power", "schema", "srm"],
+            ["analyze", "did", "doctor", "duration", "example-input", "power", "schema", "srm"],
         )
         self.assertNotIn("analyze-file", result.output)
         self.assertNotIn("example-duration-prompt", result.output)

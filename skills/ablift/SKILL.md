@@ -1,6 +1,6 @@
 ---
 name: ablift
-description: Analyze A/B or A/B/n experiments, check sample ratio mismatch (SRM), or plan test duration and power with the ablift CLI. Use when choosing a statistical method (sequential, fixed, Bayesian), running ablift on warehouse/CSV/JSON data, or turning ablift output into a ship/wait/rollback decision.
+description: Analyze A/B or A/B/n experiments and geo or switchback panels (difference-in-differences), check sample ratio mismatch (SRM), or plan test duration and power with the ablift CLI. Use when choosing a statistical method (sequential, fixed, Bayesian), running ablift on warehouse/CSV/JSON data, or turning ablift output into a ship/wait/rollback decision.
 ---
 
 `ablift` is an analysis and planning CLI (no traffic allocation or live control loops). Read live CLI flags from `ablift <command> --help` and exact Draft 2020-12 contracts from `ablift schema --all`; follow this workflow for statistical judgement and sharp edges.
@@ -38,6 +38,8 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
 - **Piped stdin:** pass `-` (`ablift analyze -`, `ablift duration --input -`); stdin auto-detects JSON vs CSV and is read only when `-` is given.
 - **Raw warehouse tables:** follow [`docs/sql.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) to deduplicate exposures, `LEFT JOIN` to retain zero-outcome units, and aggregate per unit before squaring `revenue_sum_squares`.
 - **Real sufficient statistics only:** compute every count, sum, and sum of squares from raw data or the warehouse (`revenue_sum_squares` for aggregated ARPU; all five sufficient sums for aggregated ratios; `covariate_sums`/`covariate_gram`/`outcome_covariate_sums` for aggregated multivariate CUPED). When required moments are missing, request the row-level export or re-query the warehouse rather than estimating or fabricating summary numbers.
+
+- **Geo or switchback tests** (whole regions treated): run `ablift did panel.csv --columns unit=...,period=...,outcome=...,treated=...` on one row per unit and period. Halt interpretation on `pre_trend_violation`; report `negative_weights` (check the schedule was not a staggered rollout), `few_clusters` and `pre_trend_untested` with the estimate.
 
 ### 4. Emit JSON for decisions, Markdown for humans
 

@@ -130,6 +130,25 @@ echo '{"visitors": [50000, 48500], "expected_split": [1, 1]}' | ablift srm --inp
 - The output is the `srm` object from `analyze` (`passed`, `p_value`, `observed`, `expected`, `expected_proportions`, `reason`) plus `schema_version`, and is identical to it for the same counts and split. Its schema is `ablift schema srm-output`. `--output FILE` writes it to a file.
 - `passed` is `false` when `p < 0.001`; the command still exits `0`, so check `passed`. Fewer than 2 arms, counts that are not integers `>= 0`, all-zero counts, or a split that doesn't match the arms exit `2` when they come from flags, and `1` when they come from an input file.
 
+## Difference-in-differences for geo and switchback panels
+
+`ablift did` analyses tests where whole regions or clusters are treated, so a user-level A/B analysis does not apply. It reads a [unit x period panel](inputs.md#panel-input-ablift-did); it does not assign regions or run the switchback.
+
+```bash
+ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
+ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live --alpha 0.1 --output did.json
+```
+
+- **Estimator:** two-way fixed effects, `y = unit effect + period effect + tau * treated`. `effect.estimate` is `tau` in outcome units per unit-period; units are weighted equally, whatever their size. `relative_lift` divides it by `counterfactual_mean`, the mean of the treated cells minus `tau`, and is `null` when that is not positive.
+- **Standard errors:** cluster-robust by unit with the CR2 small-sample correction, tested against a t distribution with Bell-McCaffrey degrees of freedom (Pustejovsky & Tipton, 2018). Errors may be correlated over time within a unit in any way, but units must be independent of each other. With one shared treatment window this equals comparing each unit's mean change (after minus before) between the groups with unpooled variances.
+- **Few units:** with only 2 treated units the degrees of freedom are close to 1 and the test is very conservative. `few_clusters` is raised when the degrees of freedom are below 4 or, in a `common_timing` design, either group has fewer than 5 units. The degrees of freedom assume similar noise across units; in simulations where the smaller group was 4 to 6 times noisier, a 5% test rejected a true null up to about 8% of the time.
+- **Designs:** `common_timing` means every ever-treated unit follows one schedule that starts after the first period, and at least one group of units is never treated. `switchback` means units switch treatment on and off on differing schedules. Staggered adoption or rollback (every unit switches at most once, at differing times, counting a unit treated throughout as having switched before the first period) is rejected, because two-way fixed effects can then be badly biased. Other irregular schedules are read as switchbacks: `panel.negative_weight_share` is the weight that treated cells carry with a negative sign in the estimate, and above 0.05 `negative_weights` is raised, meaning that if the effect differs between units or periods the estimate can be badly off, even in sign.
+- **Switchback assumptions:** the effect must not carry over into later periods. If it can, drop a washout window at the start of each period *before* aggregating to unit-period rows. Every unit switching at the same moments cannot be told apart from the period effects, and clustering by unit needs several independently randomized units.
+- **Pre-trend check** (`common_timing` only): before treatment starts, `pre_trend` compares each unit's linear slope between the groups, and, with at least 3 pre-periods and at least `2 x (pre-periods - 1)` units in each group, also jointly tests that the group gap is the same in every pre-period. The p-value is Bonferroni-adjusted over the tests that ran; below `--alpha`, `status` is `failed` and `pre_trend_violation` is raised. Passing does not prove the groups would have stayed parallel, especially with few units or periods; when only the slope test runs, it has little power against a jump in one period. With a small and much noisier treated group it can fail a parallel panel slightly more often than `--alpha` (about 7% at 5%). With one pre-period, `pre_trend_untested` is raised.
+- **Zero variance:** if the data fit the model exactly, `p_value` and the interval are `null` and `zero_variance` is raised.
+
+The full contract is `ablift schema did-output`.
+
 ## A/A validation (`--aa`)
 
 Run `ablift analyze --aa` on pre-period or A/A traffic (where control and treatment received the same experience) to validate randomization, metric instrumentation, and pre-experiment covariate balance before launching an A/B test:
