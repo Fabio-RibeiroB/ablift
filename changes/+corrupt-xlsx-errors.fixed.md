@@ -1,1 +1,0 @@
-A corrupt, truncated, empty or otherwise malformed `.xlsx`/`.xlsm` input now fails with a clean `Error: ... Could not read Excel workbook` message and exit code 1 in `analyze` (including `--validate-only`), `did` and `duration`, instead of a Python traceback.

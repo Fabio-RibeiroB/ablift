@@ -1,1 +1,0 @@
-Duplicate or cross-arm units now make an opted-in recommendation `investigate_data_quality` and lead the report's status with a warning, and a control picked from row order (no `is_control` column and no variant named `control`) adds `control_inferred` to `risk_flags`.
