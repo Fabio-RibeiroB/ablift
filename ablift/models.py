@@ -117,6 +117,20 @@ class CrossFitCupedPayload:
     diagnostics: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class RowCupedMomentsPayload:
+    """Internal carrier for centred CUPED moments computed from raw rows.
+
+    Instantiated only by row-level connectors, never by JSON deserialization, so
+    untrusted JSON input cannot override the moments its aggregates imply. The covariate
+    origin is shared by all arms; each arm holds ``n``, ``s_yy``, ``x_offset`` (its covariate
+    mean minus the origin), ``s_xx`` and ``s_xy``.
+    """
+
+    covariate_origin: list[float]
+    arms: dict[str, dict[str, Any]]
+
+
 @dataclass
 class AnalysisInput:
     experiment_name: str
@@ -140,6 +154,7 @@ class AnalysisInput:
     strata: list[StratumInput] = field(default_factory=list)
     covariate_names: list[str] | None = None
     cross_fit_cuped: CrossFitCupedPayload | None = None
+    cuped_row_moments: RowCupedMomentsPayload | None = None
 
 
 @dataclass

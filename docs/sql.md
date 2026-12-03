@@ -93,7 +93,7 @@ duckdb -csv experiment.duckdb < query.sql \
 
 ## Optional CUPED variant
 
-For [CUPED variance reduction](inputs.md#json-input) on `arpu` or `conversion_rate`, add a strictly pre-experiment covariate `X` (for example, each user's revenue before `first_exposed_at`) and compute the per-variant sums `covariate_sum`, `covariate_sum_squares` and a cross-product with the outcome. The outcome differs by metric, so the query returns both cross-products: use `revenue_covariate_sum` (revenue × X) as `outcome_covariate_sum` for `arpu`, and `conversion_covariate_sum` (converted × X) for `conversion_rate`. Using the wrong one silently miscalculates the adjustment.
+For [CUPED variance reduction](inputs.md#json-input) on `arpu` or `conversion_rate`, add a strictly pre-experiment covariate `X` (for example, each user's revenue before `first_exposed_at`) and compute the per-variant sums `covariate_sum`, `covariate_sum_squares` and a cross-product with the outcome. The outcome differs by metric, so the query returns both cross-products: use `revenue_covariate_sum` (revenue × X) as `outcome_covariate_sum` for `arpu`, and `conversion_covariate_sum` (converted × X) for `conversion_rate`. Using the wrong one silently miscalculates the adjustment. If `X` sits on a large constant offset (a timestamp, say), subtract the same fixed constant from it in every arm before summing: sums of squares cannot hold [a small spread on a large offset](methods.md#cuped-and-cupac-variance-reduction).
 
 ```sql
 WITH clean_units AS (
