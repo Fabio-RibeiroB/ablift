@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 <!-- towncrier release notes start -->
 
+## [0.7.1] - 2026-12-03
+
+### Added
+
+- Row-level `--columns` input takes an optional `unit=` role (such as `unit=user_id`) that counts units repeated within an arm or exposed to more than one arm, reports them in `input_interpretation.unit_checks`, and raises `duplicate_units` / `cross_arm_units` in `risk_flags`, without changing the analysis. ([#143](https://github.com/Fabio-RibeiroB/ablift/issues/143))
+
+### Changed
+
+- Clearer errors and docs from dogfooding on public datasets: SRM's `reason` states the p-value and the 0.001 threshold, positional CSV errors point to `--columns`, `ablift did` explains what `treated` must mark and what to do with a single treated region, a bad `ablift did --columns` header exits 2 like `analyze`, and `SKILL.md` now says `--aa` is for pre-period data only.
+- Duplicate or cross-arm units now make an opted-in recommendation `investigate_data_quality` and lead the report's status with a warning, and a control picked from row order (no `is_control` column and no variant named `control`) adds `control_inferred` to `risk_flags`.
+
+### Fixed
+
+- A corrupt, truncated, empty or otherwise malformed `.xlsx`/`.xlsm` input now fails with a clean `Error: ... Could not read Excel workbook` message and exit code 1 in `analyze` (including `--validate-only`), `did` and `duration`, instead of a Python traceback.
+- CSV/XLSX input without an `is_control` column now uses the variant named `control` as the control, instead of whichever arm came first, which silently flipped every lift when an export listed another arm first. `analysis_settings.input_interpretation.control_source` reports how the control was chosen.
+- Row-level CUPED (`--covariate-column`, with or without `--cuped-folds`) now centres the raw rows, so covariates with a large constant offset (timestamps, high balances, large IDs) no longer lose their spread to float64 rounding and silently get no adjustment or a spurious "inconsistent" error. `input_hash` changes for row-level CUPED inputs.
+
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

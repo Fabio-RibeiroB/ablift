@@ -1,1 +1,0 @@
-Clearer errors and docs from dogfooding on public datasets: SRM's `reason` states the p-value and the 0.001 threshold, positional CSV errors point to `--columns`, `ablift did` explains what `treated` must mark and what to do with a single treated region, a bad `ablift did --columns` header exits 2 like `analyze`, and `SKILL.md` now says `--aa` is for pre-period data only.

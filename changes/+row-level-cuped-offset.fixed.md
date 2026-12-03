@@ -1,1 +1,0 @@
-Row-level CUPED (`--covariate-column`, with or without `--cuped-folds`) now centres the raw rows, so covariates with a large constant offset (timestamps, high balances, large IDs) no longer lose their spread to float64 rounding and silently get no adjustment or a spurious "inconsistent" error. `input_hash` changes for row-level CUPED inputs.
