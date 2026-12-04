@@ -11,6 +11,7 @@ questions with the same formulas, so the three always agree:
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import NormalDist
@@ -213,20 +214,38 @@ def power_analysis(
         def effect(mde: float) -> tuple[float, float]:
             _, _, delta, sd = _arpu_effect(baseline_mean, mde, baseline_sd, baseline_cv)
             sd_eff = sd * math.sqrt(vf) if r2 > 0.0 else sd
-            tau = tau_at(mde)
+            # In units of sd_eff the power is unit-free, and sd_eff**2 cannot under- or
+            # overflow (#160: a mean of 1e160 used to give power NaN).
+            z_delta = delta / sd_eff
             if method == "fixed":
                 achieved = min(
-                    _fixed_power_means(n_c, n_t, delta, sd_eff, alpha_adj) for n_t in treatment_ns
+                    _fixed_power_means(n_c, n_t, z_delta, 1.0, alpha_adj) for n_t in treatment_ns
                 )
                 return achieved, delta
-            var = sd_eff * sd_eff
             achieved = min(
-                _msprt_power_for_variance(var * (1.0 / n_c + 1.0 / n_t), delta, tau, alpha_adj)
+                _msprt_power_for_variance(
+                    1.0 / n_c + 1.0 / n_t, z_delta, tau_at(mde), alpha_adj, tau_scale=sd_eff
+                )
                 for n_t in treatment_ns
             )
             return achieved, delta
 
-        max_mde = 1e6
+        # Search no further than a planned mean the float range holds (a 1e303 baseline
+        # cannot grow by +1e6x).
+        max_mde = min(1e6, sys.float_info.max / abs(baseline_mean) * (1 - 1e-12) - 1)
+
+    unchecked_effect = effect
+
+    def effect(mde: float) -> tuple[float, float]:  # noqa: F811 - wraps either branch
+        achieved, delta = unchecked_effect(mde)
+        if not math.isfinite(achieved):
+            # A NaN power compares False with everything, so the MDE bisection used to run to
+            # max_mde and report it as the answer.
+            raise ValueError(
+                "Power is not computable for these inputs; check that the baseline values "
+                "and lift are on a sensible scale."
+            )
+        return achieved, delta
 
     if relative_mde is not None:
         achieved, delta = effect(relative_mde)
@@ -276,7 +295,8 @@ def power_analysis(
         assumptions["baseline_rate"] = baseline
     else:
         assumptions["baseline_mean"] = baseline
-        assumptions["baseline_sd"] = _arpu_effect(baseline, 1.0, baseline_sd, baseline_cv)[3]
+        # At the solved lift: re-deriving it at +100% overflowed a mean near the float max.
+        assumptions["baseline_sd"] = _arpu_effect(baseline, mde, baseline_sd, baseline_cv)[3]
     if method == "sequential":
         assumptions["sequential_tau"] = tau_at(mde)
     if power is not None:
