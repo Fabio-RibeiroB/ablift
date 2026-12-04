@@ -36,6 +36,7 @@ from .stats import (
 )
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio"}
+_METHODS = {"bayesian", "sequential", "fixed"}
 
 
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
@@ -580,6 +581,12 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             f"Unknown top-level field(s): {', '.join(str(k) for k in unknown_top)}. "
             f"Expected any of: {', '.join(sorted(_ALLOWED_PAYLOAD_KEYS))}."
         )
+    for key, allowed in (("method", _METHODS), ("primary_metric", SUPPORTED_METRICS)):
+        value = payload.get(key)
+        # null means the default; anything else must be one of the schema's strings. Falsy
+        # junk such as "" or 0 used to fall back to the default silently.
+        if value is not None and (not isinstance(value, str) or value not in allowed):
+            raise ValueError(f"{key} must be one of: {', '.join(sorted(allowed))}; got {value!r}.")
     primary_metric = payload.get("primary_metric") or "conversion_rate"
     raw_variants = payload.get("variants")
     raw_strata = payload.get("strata")
@@ -757,7 +764,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
 
 
 def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: str) -> None:
-    if metric not in SUPPORTED_METRICS:
+    if not isinstance(metric, str) or metric not in SUPPORTED_METRICS:
         raise ValueError(
             f"{label} metric must be 'conversion_rate', 'arpu', or 'ratio', got {metric!r}."
         )
@@ -837,6 +844,11 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
     if not isinstance(item.name, str) or not item.name.strip():
         raise ValueError("Guardrail 'name' must be a non-empty string.")
     label = f"Guardrail {item.name!r}"
+    if not isinstance(item.direction, str):
+        raise ValueError(
+            f"guardrail direction must be 'increase' or 'decrease' for {item.name}, "
+            f"got {item.direction!r}."
+        )
     direction = item.direction.lower().strip()
     if direction not in {"increase", "decrease"}:
         raise ValueError(f"guardrail direction must be 'increase' or 'decrease' for {item.name}.")
@@ -1266,7 +1278,7 @@ def compute_input_hash(inp: AnalysisInput) -> str:
 def _validate_correction(method: str, correction: str | None) -> None:
     if correction is None:
         return
-    if correction not in CORRECTIONS:
+    if not isinstance(correction, str) or correction not in CORRECTIONS:
         raise ValueError(f"correction must be one of: {', '.join(CORRECTIONS)}.")
     if method == "bayesian" and correction != "none":
         raise ValueError(

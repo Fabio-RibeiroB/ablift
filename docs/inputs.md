@@ -39,6 +39,8 @@ For `primary_metric: "ratio"`, provide either:
 
 The input contract is strict about semantics, not source column names.
 
+For JSON input, `ablift schema analyze-input` is the contract: anything it rejects, `analyze` rejects with exit `1` or `2`, never a traceback (checked by `tests/test_input_contract.py`). `null` for an optional setting (`experiment_name`, `method`, `primary_metric`, `alpha`, `samples`, `random_seed`, `guardrails`, `secondary_metrics`, the `decision_policy` thresholds, a secondary metric's or guardrail's `visitors`) means its default. Any other value must match the schema: `method: ""` or `method: 0` is an error, not the default.
+
 `ablift` separates:
 - inference settings: method, metric, priors, alpha, posterior sample count, random seed
 - decision policy: opt-in rule-based recommendations (off by default across all methods)
