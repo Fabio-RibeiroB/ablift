@@ -43,7 +43,7 @@ Both `sequential` and `fixed` apply a Bonferroni correction across `n_variants -
 
 Inputs:
 - `--metric` chooses `conversion_rate` (default) or `arpu`.
-- For `conversion_rate`: `--baseline-rate`, `--relative-mde`, and `--daily-traffic` are required.
+- For `conversion_rate`: `--baseline-rate`, `--relative-mde`, and `--daily-traffic` are required. The planned treatment rate `baseline_rate * (1 + relative_mde)` must stay inside `(0, 1)`; a lift past either end is an error rather than being clamped (the same rule applies to `ablift power`).
 - For `arpu`: `--baseline-mean`, either `--baseline-sd` or `--baseline-cv` (`sd = |mean| * cv`, not both), `--relative-mde`, and `--daily-traffic` are required.
 - Required assumptions can come from flags or `--input`. The command never prompts; missing values are a usage error (exit code 2).
 - `--method` is required, as a flag or a `method` field in `--input`. Use `sequential` if you will check results as they come in, `fixed` for a single planned look, `bayesian` to plan a Bayesian analysis. Pick the method you will analyze with, since `analyze` defaults to `bayesian`.
