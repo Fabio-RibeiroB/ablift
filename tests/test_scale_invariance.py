@@ -502,10 +502,8 @@ def test_bayesian_arpu_single_visitor_arms_never_ship_and_are_shift_and_scale_in
             "random_seed": 42,
             "decision_policy": {
                 "enabled": True,
-                "thresholds": {
-                    "bayes_prob_beats_control": 0.95,
-                    "max_relative_expected_loss": 0.01,
-                },
+                "bayes_prob_beats_control": 0.95,
+                "max_relative_expected_loss": 0.01,
             },
             "variants": [
                 {
@@ -563,10 +561,8 @@ def test_bayesian_arpu_single_visitor_control_uses_pooled_unit_information_prior
         "random_seed": 19,
         "decision_policy": {
             "enabled": True,
-            "thresholds": {
-                "bayes_prob_beats_control": 0.95,
-                "max_relative_expected_loss": 0.01,
-            },
+            "bayes_prob_beats_control": 0.95,
+            "max_relative_expected_loss": 0.01,
         },
         "variants": [
             {
@@ -609,10 +605,8 @@ def test_bayesian_arpu_single_visitor_treatment_cannot_ship_even_with_large_lift
                 "random_seed": 7,
                 "decision_policy": {
                     "enabled": True,
-                    "thresholds": {
-                        "bayes_prob_beats_control": 0.95,
-                        "max_relative_expected_loss": 0.01,
-                    },
+                    "bayes_prob_beats_control": 0.95,
+                    "max_relative_expected_loss": 0.01,
                 },
                 "variants": [
                     {
@@ -647,10 +641,8 @@ def test_bayesian_arpu_single_visitor_treatment_cannot_ship_even_with_large_lift
                 "random_seed": 7,
                 "decision_policy": {
                     "enabled": True,
-                    "thresholds": {
-                        "bayes_prob_beats_control": 0.95,
-                        "max_relative_expected_loss": 0.01,
-                    },
+                    "bayes_prob_beats_control": 0.95,
+                    "max_relative_expected_loss": 0.01,
                 },
                 "variants": [
                     {

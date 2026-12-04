@@ -47,13 +47,14 @@ By default, `ablift analyze` returns statistical estimates (`comparisons`, `baye
 
 For analysis inputs:
 - at least 2 variants are required
-- exactly 1 variant must have `is_control: true`
+- variant names must be unique, non-empty strings
+- exactly 1 variant must have `is_control: true` (a JSON boolean; `"true"` as a string is rejected)
 - `method` must be `bayesian`, `sequential`, or `fixed`
 - `primary_metric` must be `conversion_rate`, `arpu`, or `ratio`
 - `visitors` must be a positive integer (at least `2` for `ratio`)
 - `conversions` must be a non-negative integer and cannot exceed `visitors`
 - `alpha` must be in `(0, 1)`; `sequential_tau` (top-level, per secondary metric or per statistical guardrail) must be a positive finite number, and is only valid for `sequential`
-- for `arpu`, each variant must also include `revenue_sum` and `revenue_sum_squares`
+- for `arpu`, each variant must also include `revenue_sum` and `revenue_sum_squares`, with `revenue_sum_squares` at least `revenue_sum**2 / visitors` (the sum of each user's squared revenue, not a variance); a shortfall beyond rounding is rejected
 - for `ratio`, each variant must include `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, and `numerator_denominator_sum`
 - every sum and sum of squares (ARPU, ratio and CUPED fields) must be a finite number no larger than `1e150` in magnitude, so that squaring it cannot overflow; rescale larger values (for example to thousands of the unit), which leaves statistical results unchanged (for Bayesian decisions, use `max_relative_expected_loss` or rescale `max_expected_loss`). Counts (`visitors`, `conversions`) above `1e150` are rejected too, in `ablift analyze` and `ablift srm`. An analysis whose inputs are still too extreme to compute exits `1` with an `Error:` naming the problem rather than emitting `NaN` or `Infinity`
 
@@ -109,8 +110,9 @@ Top-level fields:
   - `bayes_prob_beats_control` (Bayesian mode only, default `0.95`)
   - `max_expected_loss` (Bayesian mode only, default `0.001`, in metric units)
   - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1%. Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
+  - Any other field is rejected (exit `1`). Threshold fields sit directly in `decision_policy`, not under a nested `thresholds` object as in `analysis_settings.decision_policy` output
 - `samples` (default `50000`, Bayesian mode only; rejected for `sequential` and `fixed`)
-- `random_seed` (default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI for any method.
+- `random_seed` (non-negative integer, default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI for any method.
 - `priors` (optional object, Bayesian mode only; rejected for `sequential` and `fixed`):
   - `beta`: `{"alpha_prior": float > 0, "beta_prior": float > 0}` — for unadjusted `conversion_rate` (CLI `--prior-beta ALPHA,BETA`)
   - `nig`: `{"mu0": float, "kappa0": float > 0, "alpha0": float > 0, "beta0": float > 0}` — for `arpu` and CUPED-adjusted metrics (CLI `--prior-nig MU0,KAPPA0,ALPHA0,BETA0`)

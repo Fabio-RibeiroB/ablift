@@ -23,6 +23,8 @@ import math
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from .jsonio import loads_json
+
 if TYPE_CHECKING:
     from .models import AnalysisInput, AnalysisResult, ComparisonResult
 
@@ -184,9 +186,11 @@ class LookHistory:
             reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
             raise StateError(f"Could not read state file {path}: {reason}") from exc
         try:
-            data = json.loads(text)
+            data = loads_json(text)
         except json.JSONDecodeError as exc:
             raise StateError(f"Could not read state file {path}: not valid JSON ({exc}).") from exc
+        except ValueError as exc:
+            raise StateError(f"Could not read state file {path}: {exc}") from exc
         _validate(data, path)
         return cls(path, data)
 

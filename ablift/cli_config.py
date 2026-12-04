@@ -5,13 +5,14 @@ Kept free of numpy, openpyxl, and engine imports so ``ablift --help`` starts fas
 
 from __future__ import annotations
 
-import json
 import math
 import tomllib
 from pathlib import Path
 from typing import Any
 
 import click
+
+from .jsonio import loads_json
 
 # `--help` sections for commands with many options. Order here is the order in --help.
 IO = "Input/Output"
@@ -562,7 +563,7 @@ def _load_analysis_payload(
 
     def load_json(raw: str) -> dict[str, Any]:
         _reject_row_only_options_for_json(_deep_merge(config_payload, defaults))
-        input_payload = json.loads(raw)
+        input_payload = loads_json(raw)
         input_method = input_payload.get("method") if isinstance(input_payload, dict) else None
         method = str(
             defaults.get("method") or input_method or config_payload.get("method") or "bayesian"
@@ -717,7 +718,7 @@ def _load_duration_request(
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
-            return build_duration_request_from_dict(json.loads(raw))
+            return build_duration_request_from_dict(loads_json(raw))
         return build_duration_request_from_rows(read_csv_text(raw))
 
     suffix = Path(input_path).suffix.lower()
@@ -725,7 +726,7 @@ def _load_duration_request(
         raw = Path(input_path).read_text(encoding="utf-8-sig")
         if not raw.strip():
             raise ValueError("Duration input file is empty.")
-        return build_duration_request_from_dict(json.loads(raw))
+        return build_duration_request_from_dict(loads_json(raw))
     if input_format == "csv":
         return build_duration_request_from_rows(
             read_csv_text(Path(input_path).read_text(encoding="utf-8-sig"))
