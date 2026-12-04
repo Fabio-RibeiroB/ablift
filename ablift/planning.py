@@ -106,13 +106,12 @@ def _effect(baseline_rate: float, relative_mde: float) -> tuple[float, float, fl
 
 
 def validate_sequential_tau(tau: float, *, default_from: str | None = None) -> float:
-    """A planning tau must be positive and finite, with a square that neither under- nor
-    overflows: the mSPRT boundary divides by ``tau ** 2``.
+    """A planning tau must be positive and finite (the boundary never squares it).
 
     ``default_from`` names the baseline a default tau was derived from, so the error blames
     that input rather than a ``--sequential-tau`` the user never passed.
     """
-    if not math.isfinite(tau) or tau <= 0 or not 0 < tau * tau < math.inf:
+    if not math.isfinite(tau) or tau <= 0:
         if default_from is not None:
             raise ValueError(
                 f"{default_from} is too large or too small in magnitude to plan a sequential "
@@ -150,6 +149,11 @@ def _arpu_effect(
     mu1 = float(baseline_mean)
     mu2 = mu1 * (1.0 + relative_mde)
     delta = abs(mu1 * relative_mde)
+    if not (math.isfinite(mu2) and math.isfinite(sd) and delta > 0):
+        raise ValueError(
+            "baseline_mean, relative_mde and the baseline sd give a planned mean or effect "
+            "outside the float range; rescale the values (the plan does not depend on the unit)."
+        )
     return mu1, mu2, delta, sd
 
 
@@ -197,10 +201,17 @@ def _msprt_power_for_variance(
     probability of having crossed at any earlier look, so the resulting duration is slightly
     conservative.
     """
-    t2 = tau * tau
-    # Lambda(delta_hat) >= 1/alpha  <=>  |delta_hat| >= c
-    c = math.sqrt(2 * v * (v + t2) / t2 * (math.log(1 / alpha_adj) + 0.5 * math.log((v + t2) / v)))
-    sd = math.sqrt(v if v_true is None else v_true)
+    # Lambda(delta_hat) >= 1/alpha  <=>  |delta_hat| >= c, where
+    #   c**2 = 2 v (v + tau**2) / tau**2 * (log(1/alpha) + 0.5 log((v + tau**2) / v)).
+    # With s = sqrt(v) and r = (s / tau)**2 that is
+    #   c = s sqrt(2 (1 + r) (log(1/alpha) + log(tau) - log(s) + 0.5 log1p(r))),
+    # which never forms tau**2 or v + tau**2, so no tau or v in the float range overflows or
+    # underflows partway (#160). An overflowing r only makes c infinite: zero power.
+    s = math.sqrt(v)
+    r = (s / tau) ** 2 if s / tau < 1e150 else math.inf
+    log_term = math.log(1 / alpha_adj) + math.log(tau) - math.log(s) + 0.5 * math.log1p(r)
+    c = s * math.sqrt(2 * (1 + r) * log_term)
+    sd = s if v_true is None else math.sqrt(v_true)
     nd = NormalDist()
     return (1 - nd.cdf((c - delta) / sd)) + nd.cdf((-c - delta) / sd)
 
@@ -650,13 +661,13 @@ def fixed_horizon_duration_arpu(
     z_alpha = _z(1 - alpha_adj / 2)
     z_beta = _z(power)
     if proportions is None:
-        n_per_variant = int(math.ceil(2.0 * (sd_eff**2) * ((z_alpha + z_beta) ** 2) / (delta**2)))
+        n_per_variant = int(math.ceil(2.0 * ((z_alpha + z_beta) * sd_eff / delta) ** 2))
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
     else:
         p_c = proportions[0]
-        base = (sd_eff**2) * ((z_alpha + z_beta) ** 2) / (delta**2)
+        base = ((z_alpha + z_beta) * sd_eff / delta) ** 2
         n_total_required = max(base * (1.0 / p_c + 1.0 / p_j) for p_j in proportions[1:])
         n_by_variant = allocate_split(n_total_required, proportions)
         n_total = sum(n_by_variant)
@@ -730,15 +741,18 @@ def sequential_duration_arpu(
         )
 
     if proportions is None:
-        n_per_variant = _search_msprt_n(2.0 * (sd_eff**2), mu2 - mu1, tau, alpha_adj, power)
+        # In units of sd_eff the plan is unit-free, and sd_eff**2 cannot under- or overflow.
+        n_per_variant = _search_msprt_n(2.0, (mu2 - mu1) / sd_eff, tau / sd_eff, alpha_adj, power)
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
     else:
         p_c = proportions[0]
-        var = sd_eff * sd_eff
+        var = 1.0  # in units of sd_eff, as above
         n_total_required = max(
-            _search_msprt_n(var * (1.0 / p_c + 1.0 / p_j), mu2 - mu1, tau, alpha_adj, power)
+            _search_msprt_n(
+                var * (1.0 / p_c + 1.0 / p_j), (mu2 - mu1) / sd_eff, tau / sd_eff, alpha_adj, power
+            )
             for p_j in proportions[1:]
         )
         n_by_variant = allocate_split(n_total_required, proportions)

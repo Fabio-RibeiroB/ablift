@@ -213,20 +213,34 @@ def power_analysis(
         def effect(mde: float) -> tuple[float, float]:
             _, _, delta, sd = _arpu_effect(baseline_mean, mde, baseline_sd, baseline_cv)
             sd_eff = sd * math.sqrt(vf) if r2 > 0.0 else sd
-            tau = tau_at(mde)
+            # In units of sd_eff the power is unit-free, and sd_eff**2 cannot under- or
+            # overflow (#160: a mean of 1e160 used to give power NaN).
+            z_delta, z_tau = delta / sd_eff, tau_at(mde) / sd_eff
             if method == "fixed":
                 achieved = min(
-                    _fixed_power_means(n_c, n_t, delta, sd_eff, alpha_adj) for n_t in treatment_ns
+                    _fixed_power_means(n_c, n_t, z_delta, 1.0, alpha_adj) for n_t in treatment_ns
                 )
                 return achieved, delta
-            var = sd_eff * sd_eff
             achieved = min(
-                _msprt_power_for_variance(var * (1.0 / n_c + 1.0 / n_t), delta, tau, alpha_adj)
+                _msprt_power_for_variance(1.0 / n_c + 1.0 / n_t, z_delta, z_tau, alpha_adj)
                 for n_t in treatment_ns
             )
             return achieved, delta
 
         max_mde = 1e6
+
+    unchecked_effect = effect
+
+    def effect(mde: float) -> tuple[float, float]:  # noqa: F811 - wraps either branch
+        achieved, delta = unchecked_effect(mde)
+        if not math.isfinite(achieved):
+            # A NaN power compares False with everything, so the MDE bisection used to run to
+            # max_mde and report it as the answer.
+            raise ValueError(
+                "Power is not computable for these inputs; check that the baseline values "
+                "and lift are on a sensible scale."
+            )
+        return achieved, delta
 
     if relative_mde is not None:
         achieved, delta = effect(relative_mde)
