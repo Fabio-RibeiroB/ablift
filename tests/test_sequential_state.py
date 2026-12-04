@@ -490,7 +490,7 @@ class TestUsageAndCorruptState:
             (lambda s: s.update(correction="sidak"), "correction"),
             (lambda s: s.update(alpha=1.5), "alpha"),
             (lambda s: s.update(treatments=[]), "treatments"),
-            (lambda s: s["looks"][0].update(look_number=1.0), "look_number"),
+            (lambda s: s["looks"][0].update(look_number=1.5), "look_number"),
             (lambda s: s["looks"][0]["arms"]["B"].update(visitors=10000.5), "arms.B"),
             (lambda s: s["looks"][0]["arms"]["B"].update(conversions=-1), "arms.B"),
             (lambda s: s["looks"][0]["comparisons"]["B"].update(p_value=1.5), "comparisons.B"),

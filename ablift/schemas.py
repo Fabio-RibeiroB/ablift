@@ -342,7 +342,7 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
             ),
         },
         "is_control": {
-            "type": "boolean",
+            "type": ["boolean", "null"] if submetric else "boolean",
             "description": (
                 "Whether this variant is the control arm. "
                 + (
@@ -837,7 +837,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "variants": {
-                "type": "array",
+                "type": ["array", "null"],
                 "minItems": 2,
                 "items": {"$ref": "#/$defs/VariantInput"},
                 "description": (
@@ -846,7 +846,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "strata": {
-                "type": "array",
+                "type": ["array", "null"],
                 "default": [],
                 "items": {"$ref": "#/$defs/StratumInput"},
                 "description": (
@@ -899,12 +899,15 @@ def build_analyze_input_schema() -> dict[str, Any]:
                         "type": "object",
                         "properties": {
                             "bayes_prob_beats_control": {
-                                "type": "number",
+                                "type": ["number", "null"],
                                 "exclusiveMinimum": 0,
                                 "exclusiveMaximum": 1,
                             },
-                            "max_expected_loss": {"type": "number", "minimum": 0},
-                            "max_relative_expected_loss": {"type": "number", "minimum": 0},
+                            "max_expected_loss": {"type": ["number", "null"], "minimum": 0},
+                            "max_relative_expected_loss": {
+                                "type": ["number", "null"],
+                                "minimum": 0,
+                            },
                         },
                         "additionalProperties": False,
                     },
@@ -972,7 +975,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "input_interpretation": {
-                "type": "object",
+                "type": ["object", "null"],
                 "description": "Optional metadata describing how tabular inputs were parsed.",
             },
         },

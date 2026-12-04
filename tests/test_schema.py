@@ -34,7 +34,10 @@ def _matches_type(value: Any, expected: str) -> bool:
     if expected == "boolean":
         return isinstance(value, bool)
     if expected == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
+        # Draft 2020-12: any number with a zero fractional part, so 10.0 is an integer.
+        if isinstance(value, bool):
+            return False
+        return isinstance(value, int) or (isinstance(value, float) and value.is_integer())
     if expected == "number":
         return isinstance(value, (int, float)) and not isinstance(value, bool)
     if expected == "string":
@@ -119,6 +122,10 @@ def validate_json_schema(
             errors.append(f"{path}: list length {len(instance)} < minItems {schema['minItems']}")
         if "maxItems" in schema and len(instance) > schema["maxItems"]:
             errors.append(f"{path}: list length {len(instance)} > maxItems {schema['maxItems']}")
+        if schema.get("uniqueItems"):
+            seen = [json.dumps(item, sort_keys=True) for item in instance]
+            if len(set(seen)) != len(seen):
+                errors.append(f"{path}: items are not unique")
         if "items" in schema:
             for idx, item in enumerate(instance):
                 errors.extend(
