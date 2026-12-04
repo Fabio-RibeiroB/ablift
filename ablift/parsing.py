@@ -36,6 +36,7 @@ from .stats import (
 )
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio"}
+_METHODS = {"bayesian", "sequential", "fixed"}
 
 
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
@@ -98,6 +99,25 @@ def _is_count(value: object) -> bool:
     return _is_integer(value) or (
         isinstance(value, float) and not _is_bool(value) and value.is_integer()
     )
+
+
+def _parse_thresholds(raw: dict[str, Any]) -> DecisionThresholds:
+    """Bayesian thresholds from ``decision_policy`` or its legacy alias; null means default."""
+    prob_raw = raw.get("bayes_prob_beats_control")
+    return DecisionThresholds(
+        bayes_prob_beats_control=0.95 if prob_raw is None else prob_raw,
+        max_expected_loss=raw.get("max_expected_loss"),
+        max_relative_expected_loss=raw.get("max_relative_expected_loss"),
+    )
+
+
+def _check_optional_flag(value: object, where: str) -> None:
+    """``is_control`` on a stratum or sub-metric row: a boolean, or null to inherit it.
+
+    Read for truthiness, ``"false"`` meant True and ``0`` matched False in later strata.
+    """
+    if value is not None and not _is_bool(value):
+        raise ValueError(f"{where}: is_control must be true, false or null, got {value!r}.")
 
 
 def _as_int_if_integral(value: Any) -> Any:
@@ -198,6 +218,7 @@ def _parse_submetric_variants(
             )
         if row_copy.get("visitors") is None:
             row_copy["visitors"] = primary.visitors
+        _check_optional_flag(row_copy.get("is_control"), f"{label} variant {name!r}")
         if "is_control" not in row_copy or row_copy["is_control"] is None:
             row_copy["is_control"] = primary.is_control
         elif bool(row_copy["is_control"]) != primary.is_control:
@@ -434,6 +455,9 @@ def _parse_strata(
                 raise ValueError(
                     f"Stratum {s_name!r} variant entry requires a non-empty string 'name'."
                 )
+            _check_optional_flag(
+                row_copy.get("is_control"), f"Stratum {s_name!r} variant {v_name!r}"
+            )
             if primary_by_name is not None and v_name in primary_by_name:
                 primary = primary_by_name[v_name]
                 if "is_control" not in row_copy or row_copy["is_control"] is None:
@@ -580,9 +604,24 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             f"Unknown top-level field(s): {', '.join(str(k) for k in unknown_top)}. "
             f"Expected any of: {', '.join(sorted(_ALLOWED_PAYLOAD_KEYS))}."
         )
+    for key, allowed in (("method", _METHODS), ("primary_metric", SUPPORTED_METRICS)):
+        value = payload.get(key)
+        # null means the default; anything else must be one of the schema's strings. Falsy
+        # junk such as "" or 0 used to fall back to the default silently.
+        if value is not None and (not isinstance(value, str) or value not in allowed):
+            raise ValueError(f"{key} must be one of: {', '.join(sorted(allowed))}; got {value!r}.")
     primary_metric = payload.get("primary_metric") or "conversion_rate"
     raw_variants = payload.get("variants")
     raw_strata = payload.get("strata")
+    if raw_variants == [] and raw_strata:
+        raise ValueError(
+            "'variants' is empty: omit it (or set it to null) to aggregate the arms from "
+            "'strata', or list at least 2 arms."
+        )
+    for key in ("input_interpretation", "decision_thresholds"):
+        # Checked even where the field would be ignored, so a malformed one is never silent.
+        if payload.get(key) is not None and not isinstance(payload[key], dict):
+            raise ValueError(f"'{key}' must be a JSON object or null.")
 
     if raw_variants is not None and raw_variants != []:
         if not isinstance(raw_variants, list):
@@ -691,14 +730,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             # bool("false") is True: a quoted flag used to switch recommendations on.
             raise ValueError(f"decision_policy.enabled must be true or false, got {enabled!r}.")
         if method == "bayesian" and enabled:
-            prob_raw = decision_policy_payload.get("bayes_prob_beats_control")
-            thresholds = DecisionThresholds(
-                bayes_prob_beats_control=0.95 if prob_raw is None else prob_raw,
-                max_expected_loss=decision_policy_payload.get("max_expected_loss"),
-                max_relative_expected_loss=decision_policy_payload.get(
-                    "max_relative_expected_loss"
-                ),
-            )
+            thresholds = _parse_thresholds(decision_policy_payload)
         else:
             thresholds = None
         decision_policy = DecisionPolicy(
@@ -707,8 +739,6 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             source="decision_policy",
         )
     elif threshold_payload is not None and method == "bayesian":
-        if not isinstance(threshold_payload, dict):
-            raise ValueError("'decision_thresholds' must be a JSON object.")
         unknown_thresholds = sorted(set(threshold_payload) - (_DECISION_POLICY_KEYS - {"enabled"}))
         if unknown_thresholds:
             raise ValueError(
@@ -717,7 +747,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             )
         decision_policy = DecisionPolicy(
             enabled=True,
-            thresholds=DecisionThresholds(**threshold_payload),
+            thresholds=_parse_thresholds(threshold_payload),
             source="decision_thresholds",
         )
     else:
@@ -735,8 +765,8 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         experiment_name=experiment_name or "experiment",
         method=method,
         variants=variants,
-        primary_metric=payload.get("primary_metric", "conversion_rate"),
-        alpha=payload.get("alpha", 0.05),
+        primary_metric=primary_metric,
+        alpha=0.05 if payload.get("alpha") is None else payload["alpha"],
         sequential_tau=payload.get("sequential_tau"),
         correction=payload.get("correction"),
         guardrails=guardrails,
@@ -757,7 +787,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
 
 
 def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: str) -> None:
-    if metric not in SUPPORTED_METRICS:
+    if not isinstance(metric, str) or metric not in SUPPORTED_METRICS:
         raise ValueError(
             f"{label} metric must be 'conversion_rate', 'arpu', or 'ratio', got {metric!r}."
         )
@@ -837,6 +867,11 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
     if not isinstance(item.name, str) or not item.name.strip():
         raise ValueError("Guardrail 'name' must be a non-empty string.")
     label = f"Guardrail {item.name!r}"
+    if not isinstance(item.direction, str):
+        raise ValueError(
+            f"guardrail direction must be 'increase' or 'decrease' for {item.name}, "
+            f"got {item.direction!r}."
+        )
     direction = item.direction.lower().strip()
     if direction not in {"increase", "decrease"}:
         raise ValueError(f"guardrail direction must be 'increase' or 'decrease' for {item.name}.")
@@ -1266,7 +1301,7 @@ def compute_input_hash(inp: AnalysisInput) -> str:
 def _validate_correction(method: str, correction: str | None) -> None:
     if correction is None:
         return
-    if correction not in CORRECTIONS:
+    if not isinstance(correction, str) or correction not in CORRECTIONS:
         raise ValueError(f"correction must be one of: {', '.join(CORRECTIONS)}.")
     if method == "bayesian" and correction != "none":
         raise ValueError(

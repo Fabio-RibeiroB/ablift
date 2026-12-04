@@ -285,7 +285,7 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
             "description": "Variant identifier (unique across variants).",
         },
         "visitors": {
-            "type": "integer",
+            "type": ["integer", "null"] if submetric else "integer",
             "minimum": 1,
             "description": (
                 "Denominator units exposed to this variant. "
@@ -342,7 +342,7 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
             ),
         },
         "is_control": {
-            "type": "boolean",
+            "type": ["boolean", "null"] if submetric else "boolean",
             "description": (
                 "Whether this variant is the control arm. "
                 + (
@@ -683,19 +683,19 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "properties": {
                     "enabled": {"type": "boolean", "default": True},
                     "bayes_prob_beats_control": {
-                        "type": "number",
+                        "type": ["number", "null"],
                         "exclusiveMinimum": 0,
                         "exclusiveMaximum": 1,
                         "default": 0.95,
                     },
                     "max_expected_loss": {
-                        "type": "number",
+                        "type": ["number", "null"],
                         "minimum": 0,
                         "default": 0.001,
                         "description": "Absolute expected-loss cap, in metric units.",
                     },
                     "max_relative_expected_loss": {
-                        "type": "number",
+                        "type": ["number", "null"],
                         "minimum": 0,
                         "description": (
                             "Expected-loss cap as a fraction of |control value| (e.g. 0.01 = "
@@ -773,7 +773,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
         },
         "properties": {
             "experiment_name": {
-                "type": "string",
+                "type": ["string", "null"],
                 "default": "experiment",
                 "description": "Human-readable experiment identifier.",
             },
@@ -788,8 +788,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "method": {
-                "type": "string",
-                "enum": ["bayesian", "sequential", "fixed"],
+                "type": ["string", "null"],
+                "enum": ["bayesian", "sequential", "fixed", None],
                 "default": "bayesian",
                 "description": (
                     "Inference method: 'bayesian', 'sequential' (always-valid mSPRT), or "
@@ -797,13 +797,13 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "primary_metric": {
-                "type": "string",
-                "enum": ["conversion_rate", "arpu", "ratio"],
+                "type": ["string", "null"],
+                "enum": ["conversion_rate", "arpu", "ratio", None],
                 "default": "conversion_rate",
                 "description": "Primary metric model.",
             },
             "alpha": {
-                "type": "number",
+                "type": ["number", "null"],
                 "exclusiveMinimum": 0,
                 "exclusiveMaximum": 1,
                 "default": 0.05,
@@ -837,7 +837,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "variants": {
-                "type": "array",
+                "type": ["array", "null"],
                 "minItems": 2,
                 "items": {"$ref": "#/$defs/VariantInput"},
                 "description": (
@@ -846,7 +846,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "strata": {
-                "type": "array",
+                "type": ["array", "null"],
                 "default": [],
                 "items": {"$ref": "#/$defs/StratumInput"},
                 "description": (
@@ -876,7 +876,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "guardrails": {
-                "type": "array",
+                "type": ["array", "null"],
                 "default": [],
                 "items": {
                     "oneOf": [
@@ -887,7 +887,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "description": "Guardrail checks (per-variant statistical or legacy threshold).",
             },
             "secondary_metrics": {
-                "type": "array",
+                "type": ["array", "null"],
                 "default": [],
                 "items": {"$ref": "#/$defs/SecondaryMetricInput"},
                 "description": "Optional secondary metrics evaluated for full-experiment readouts.",
@@ -899,12 +899,15 @@ def build_analyze_input_schema() -> dict[str, Any]:
                         "type": "object",
                         "properties": {
                             "bayes_prob_beats_control": {
-                                "type": "number",
+                                "type": ["number", "null"],
                                 "exclusiveMinimum": 0,
                                 "exclusiveMaximum": 1,
                             },
-                            "max_expected_loss": {"type": "number", "minimum": 0},
-                            "max_relative_expected_loss": {"type": "number", "minimum": 0},
+                            "max_expected_loss": {"type": ["number", "null"], "minimum": 0},
+                            "max_relative_expected_loss": {
+                                "type": ["number", "null"],
+                                "minimum": 0,
+                            },
                         },
                         "additionalProperties": False,
                     },
@@ -914,7 +917,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "description": "Legacy alias for an enabled decision_policy.",
             },
             "samples": {
-                "type": "integer",
+                "type": ["integer", "null"],
                 "minimum": 1,
                 "default": 50000,
                 "description": (
@@ -923,7 +926,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "random_seed": {
-                "type": "integer",
+                "type": ["integer", "null"],
                 "minimum": 0,
                 "default": 7,
                 "description": (
@@ -972,7 +975,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "input_interpretation": {
-                "type": "object",
+                "type": ["object", "null"],
                 "description": "Optional metadata describing how tabular inputs were parsed.",
             },
         },
