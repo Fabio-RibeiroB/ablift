@@ -2,8 +2,8 @@
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
   "northStar": "A feature-rich, fast, statistically rigorous A/B testing CLI \u2014 backed by a sleek, zero-bloat codebase \u2014 that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-03T22:08:58Z",
-  "headingDeg": 2,
+  "updatedAt": "2026-12-04T10:52:32Z",
+  "headingDeg": 6,
   "wind": "tailwind",
   "plan": {
     "done": 8,
@@ -11,6 +11,26 @@
     "driftPrs": 0
   },
   "receipts": [
+    {
+      "number": 159,
+      "title": "fix(planning): reject out-of-range power and lift inputs",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/159",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Fix: planning rejects clamped lifts, power 0, unusable tau (R8)",
+      "additions": 157,
+      "deletions": 22
+    },
+    {
+      "number": 158,
+      "title": "fix(parsing): reject JSON inputs the schema forbids",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/158",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Fix: analyze enforces its own schema; closes #155 (R8)",
+      "additions": 510,
+      "deletions": 32
+    },
     {
       "number": 153,
       "title": "docs(voyager): tick the W8 modular codebase waypoint",
@@ -90,26 +110,6 @@
       "reason": "W7: actionable CLI errors and docs from dogfooding",
       "additions": 41,
       "deletions": 13
-    },
-    {
-      "number": 142,
-      "title": "fix(connectors): use the arm named control as the control when no is_control column says",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/142",
-      "bucket": "on_plan",
-      "waypoint": "W7",
-      "reason": "W7: resolve arm named control before row order",
-      "additions": 100,
-      "deletions": 12
-    },
-    {
-      "number": 141,
-      "title": "fix(release): pin the PyPI page's links to the release tag",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/141",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Release: pin packaged README and PyPI URLs to release tag",
-      "additions": 70,
-      "deletions": 0
     }
   ]
 }
