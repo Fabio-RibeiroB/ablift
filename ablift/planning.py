@@ -191,27 +191,49 @@ def _msprt_conversion_variances(p1: float, p2: float, w1: float, w2: float) -> t
     return max(v_pool, v_true), v_true
 
 
+def _msprt_boundary(v: float, tau: float, alpha_adj: float, *, tau_scale: float = 1.0) -> float:
+    """``c`` such that the mSPRT rejects exactly when ``|delta_hat| >= c``.
+
+    The mixture likelihood ratio sqrt(v / (v + tau**2)) exp(tau**2 d**2 / (2 v (v + tau**2)))
+    reaches 1/alpha at
+        c**2 = 2 v (1 + x**2) (log(1/alpha) + 0.5 log1p(1 / x**2)),   x = sqrt(v) / tau.
+    It is evaluated in logs, never forming tau**2, x**2 above 1, or the ratio ``tau /
+    tau_scale`` itself (an explicit tau in metric units over an sd in the same units), so no
+    inputs in the float range over- or underflow partway (#160). Every term added is
+    positive, so nothing cancels even with alpha within 1e-16 of 1.
+    """
+    s = math.sqrt(v)
+    log_s = math.log(s)
+    log_x = log_s - (math.log(tau) - math.log(tau_scale))
+    log_inv_alpha = -math.log(alpha_adj)  # accurate even as alpha -> 1
+    if log_x >= 0:  # x >= 1: write 1 + x**2 = x**2 (1 + y**2) with y = 1 / x <= 1
+        y2 = math.exp(-2.0 * log_x)
+        half_log1p = 0.5 * math.log1p(y2)
+        log_c = log_s + log_x + half_log1p + 0.5 * math.log(2.0 * (log_inv_alpha + half_log1p))
+    else:  # x < 1: 0.5 log1p(1 / x**2) = log(1 / x) + 0.5 log1p(x**2)
+        half_log1p = 0.5 * math.log1p(math.exp(2.0 * log_x))
+        log_c = log_s + half_log1p + 0.5 * math.log(2.0 * (log_inv_alpha - log_x + half_log1p))
+    return math.exp(log_c) if log_c < 709.0 else math.inf
+
+
 def _msprt_power_for_variance(
-    v: float, delta: float, tau: float, alpha_adj: float, *, v_true: float | None = None
+    v: float,
+    delta: float,
+    tau: float,
+    alpha_adj: float,
+    *,
+    v_true: float | None = None,
+    tau_scale: float = 1.0,
 ) -> float:
     """Probability the mSPRT has rejected when the test uses variance ``v``.
 
     ``v_true`` is the true variance of the difference estimator under the alternative (equal
-    to ``v`` when omitted). Evaluated at the final sample size only, which lower-bounds the
-    probability of having crossed at any earlier look, so the resulting duration is slightly
-    conservative.
+    to ``v`` when omitted). ``tau / tau_scale`` is the mixing sd in the units of ``v`` and
+    ``delta``. Evaluated at the final sample size only, which lower-bounds the probability of
+    having crossed at any earlier look, so the resulting duration is slightly conservative.
     """
-    # Lambda(delta_hat) >= 1/alpha  <=>  |delta_hat| >= c, where
-    #   c**2 = 2 v (v + tau**2) / tau**2 * (log(1/alpha) + 0.5 log((v + tau**2) / v)).
-    # With s = sqrt(v) and r = (s / tau)**2 that is
-    #   c = s sqrt(2 (1 + r) (log(1/alpha) + log(tau) - log(s) + 0.5 log1p(r))),
-    # which never forms tau**2 or v + tau**2, so no tau or v in the float range overflows or
-    # underflows partway (#160). An overflowing r only makes c infinite: zero power.
-    s = math.sqrt(v)
-    r = (s / tau) ** 2 if s / tau < 1e150 else math.inf
-    log_term = math.log(1 / alpha_adj) + math.log(tau) - math.log(s) + 0.5 * math.log1p(r)
-    c = s * math.sqrt(2 * (1 + r) * log_term)
-    sd = s if v_true is None else math.sqrt(v_true)
+    c = _msprt_boundary(v, tau, alpha_adj, tau_scale=tau_scale)
+    sd = math.sqrt(v if v_true is None else v_true)
     nd = NormalDist()
     return (1 - nd.cdf((c - delta) / sd)) + nd.cdf((-c - delta) / sd)
 
@@ -224,10 +246,13 @@ def _search_msprt_n(
     power: float,
     *,
     unit_true_variance: float | None = None,
+    tau_scale: float = 1.0,
 ) -> int:
     def pwr(n: int) -> float:
         v_true = None if unit_true_variance is None else unit_true_variance / n
-        return _msprt_power_for_variance(unit_variance / n, delta, tau, alpha_adj, v_true=v_true)
+        return _msprt_power_for_variance(
+            unit_variance / n, delta, tau, alpha_adj, v_true=v_true, tau_scale=tau_scale
+        )
 
     lo, hi = 2, 2
     while pwr(hi) < power:
@@ -661,7 +686,8 @@ def fixed_horizon_duration_arpu(
     z_alpha = _z(1 - alpha_adj / 2)
     z_beta = _z(power)
     if proportions is None:
-        n_per_variant = int(math.ceil(2.0 * ((z_alpha + z_beta) * sd_eff / delta) ** 2))
+        # At least 2 users, like the sequential search: a huge standardised effect gave 0.
+        n_per_variant = max(2, int(math.ceil(2.0 * ((z_alpha + z_beta) * sd_eff / delta) ** 2)))
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
@@ -742,7 +768,9 @@ def sequential_duration_arpu(
 
     if proportions is None:
         # In units of sd_eff the plan is unit-free, and sd_eff**2 cannot under- or overflow.
-        n_per_variant = _search_msprt_n(2.0, (mu2 - mu1) / sd_eff, tau / sd_eff, alpha_adj, power)
+        n_per_variant = _search_msprt_n(
+            2.0, (mu2 - mu1) / sd_eff, tau, alpha_adj, power, tau_scale=sd_eff
+        )
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
@@ -751,7 +779,12 @@ def sequential_duration_arpu(
         var = 1.0  # in units of sd_eff, as above
         n_total_required = max(
             _search_msprt_n(
-                var * (1.0 / p_c + 1.0 / p_j), (mu2 - mu1) / sd_eff, tau / sd_eff, alpha_adj, power
+                var * (1.0 / p_c + 1.0 / p_j),
+                (mu2 - mu1) / sd_eff,
+                tau,
+                alpha_adj,
+                power,
+                tau_scale=sd_eff,
             )
             for p_j in proportions[1:]
         )

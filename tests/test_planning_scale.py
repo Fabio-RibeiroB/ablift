@@ -98,3 +98,79 @@ def test_arpu_power_is_unit_free_and_finite(method, scale):
     mde_ref = power_analysis(baseline_mean=1.0, power=0.8, **kwargs)
     mde = power_analysis(baseline_mean=scale, power=0.8, **kwargs)
     assert mde.relative_mde == pytest.approx(mde_ref.relative_mde, rel=1e-6)
+
+
+# --- PR #162 review: ratios of extreme scales must not crash or mislead ---
+
+
+def _cli(*args: str):
+    from click.testing import CliRunner
+
+    from ablift.cli import cli
+
+    return CliRunner().invoke(cli, list(args))
+
+
+def _json(result) -> dict[str, Any]:
+    import json
+
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def test_tau_far_below_the_sd_is_undetectable_not_a_crash():
+    # tau / sd underflowed to 0 and raised ZeroDivisionError.
+    result = _cli("duration", "--metric", "arpu", "--method", "sequential",
+                  "--baseline-mean", "1e100", "--baseline-cv", "1", "--relative-mde", "0.1",
+                  "--daily-traffic", "1000", "--sequential-tau", "1e-300")  # fmt: skip
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "too small to detect" in result.output
+
+
+def test_tau_far_above_the_sd_still_plans():
+    # tau / sd overflowed to inf, so a 1e9-sd effect was called undetectable.
+    plan = _json(_cli("duration", "--metric", "arpu", "--method", "sequential",
+                      "--baseline-mean", "1", "--baseline-sd", "1e-10", "--relative-mde", "0.1",
+                      "--daily-traffic", "1000", "--sequential-tau", "1e300"))  # fmt: skip
+    assert plan["n_per_variant"] == 2
+
+
+def test_boundary_has_no_premature_cutoff():
+    # s / tau = 1e200: the true boundary is about 2.45e200 sd, far below a 1e201 effect.
+    got = _json(_cli("power", "--metric", "arpu", "--method", "sequential",
+                     "--baseline-mean", "1e202", "--baseline-sd", "1", "--relative-mde", "0.1",
+                     "--n-per-variant", "2", "--sequential-tau", "1e-200"))  # fmt: skip
+    assert got["power"] == pytest.approx(1.0)
+
+
+def test_alpha_near_one_does_not_cancel_the_boundary():
+    args = ["power", "--metric", "conversion_rate", "--method", "sequential",
+            "--baseline-rate", "0.05", "--n-per-variant", "1000",
+            "--alpha", "0.9999999999999999", "--sequential-tau", "1e-100"]  # fmt: skip
+    assert _json(_cli(*args, "--relative-mde", "0.1"))["power"] == pytest.approx(0.0, abs=1e-9)
+    result = _cli(*args, "--power", "0.8")
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+
+
+@pytest.mark.parametrize("alpha", [1e-300, 1e-10, 0.05, 0.5, 0.9999999999999999])
+@pytest.mark.parametrize("x", [1e-300, 1e-160, 1e-20, 1.0, 1e20, 1e160, 1e300])
+def test_boundary_satisfies_the_mixture_likelihood_ratio(alpha, x):
+    # Lambda(c) = sqrt(v / (v + tau^2)) exp(tau^2 c^2 / (2 v (v + tau^2))) = 1 / alpha, checked
+    # in logs with v = 1 and tau = 1 / x: log Lambda = -0.5 log1p(1/x^2) + c^2 / (2 (1 + x^2)).
+    from ablift.planning import _msprt_boundary
+
+    c = _msprt_boundary(1.0, 1.0 / x, alpha)
+    assert math.isfinite(c) and c > 0
+    # 0.5 log1p(1/x^2), without forming 1/x^2 (it overflows for x = 1e-300).
+    half_log1p_inv = 0.5 * math.log1p(x**-2) if x >= 1 else -math.log(x) + 0.5 * math.log1p(x * x)
+    if c >= 1e150:
+        return  # c * c would overflow; the finite-c cases cover the identity
+    log_lambda = -half_log1p_inv + c * c / (2 * (1 + x * x))
+    assert log_lambda == pytest.approx(-math.log(alpha), rel=1e-9, abs=1e-12)
+
+
+def test_fixed_arpu_plan_never_below_two_users():
+    plan = _json(_cli("duration", "--metric", "arpu", "--method", "fixed",
+                      "--baseline-mean", "1e300", "--baseline-sd", "1e-10", "--relative-mde", "0.1",
+                      "--daily-traffic", "1000"))  # fmt: skip
+    assert plan["n_per_variant"] >= 2

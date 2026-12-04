@@ -215,14 +215,16 @@ def power_analysis(
             sd_eff = sd * math.sqrt(vf) if r2 > 0.0 else sd
             # In units of sd_eff the power is unit-free, and sd_eff**2 cannot under- or
             # overflow (#160: a mean of 1e160 used to give power NaN).
-            z_delta, z_tau = delta / sd_eff, tau_at(mde) / sd_eff
+            z_delta = delta / sd_eff
             if method == "fixed":
                 achieved = min(
                     _fixed_power_means(n_c, n_t, z_delta, 1.0, alpha_adj) for n_t in treatment_ns
                 )
                 return achieved, delta
             achieved = min(
-                _msprt_power_for_variance(1.0 / n_c + 1.0 / n_t, z_delta, z_tau, alpha_adj)
+                _msprt_power_for_variance(
+                    1.0 / n_c + 1.0 / n_t, z_delta, tau_at(mde), alpha_adj, tau_scale=sd_eff
+                )
                 for n_t in treatment_ns
             )
             return achieved, delta
