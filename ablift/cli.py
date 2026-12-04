@@ -42,11 +42,11 @@ from .cli_config import (
     _validate_analyze_method_flags,
     _validate_sheet_option,
     example_payload,
-    loads_json,
 )
 from .cli_config import HELP_SECTIONS as HELP_SECTIONS
 from .cli_config import SectionedOption as SectionedOption
 from .cli_planning import duration, power
+from .jsonio import loads_json
 from .models import SCHEMA_VERSION, VariantInput
 from .schemas import SCHEMA_NAMES, get_all_schemas, get_schema
 

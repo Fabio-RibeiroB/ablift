@@ -924,6 +924,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
             },
             "random_seed": {
                 "type": "integer",
+                "minimum": 0,
                 "default": 7,
                 "description": (
                     "Random seed for reproducible Bayesian sampling. Only applies when "

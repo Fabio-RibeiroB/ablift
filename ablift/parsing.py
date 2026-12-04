@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import numbers
 from dataclasses import asdict, replace
 from typing import Any, TypeGuard, cast
 
@@ -66,19 +67,44 @@ def _check_revenue_sums(variant: VariantInput, label: str) -> None:
     total_sq = float(cast(float, variant.revenue_sum_squares))
     if not sum_of_squares_is_feasible(variant.visitors, total, total_sq):
         # Used to be clamped to zero variance, which gave a confidently wrong interval.
+        floor = total * total / variant.visitors
+        cause = (
+            "If every user spent about the same, export the sums with more significant digits."
+            if floor - total_sq <= 1e-3 * floor
+            else "It must be the sum of each user's squared revenue, not a variance or a "
+            "centred sum of squares."
+        )
         raise ValueError(
             f"{label}revenue_sum_squares for {variant.name} ({total_sq:g}) is below "
-            f"revenue_sum**2 / visitors ({total * total / variant.visitors:g}), which no "
-            f"{variant.visitors} users can produce. It must be the sum of each user's squared "
-            "revenue, not a variance or a centred sum of squares."
+            f"revenue_sum**2 / visitors ({floor:g}), which no {int(variant.visitors)} users "
+            f"can produce. {cause}"
         )
 
 
+def _is_bool(value: object) -> bool:
+    """A Python or numpy boolean (``numpy.bool_`` is not a ``bool`` subclass)."""
+    return isinstance(value, bool) or (
+        type(value).__module__ == "numpy" and type(value).__name__ in {"bool", "bool_"}
+    )
+
+
+def _is_integer(value: object) -> bool:
+    """A true integer (Python or numpy), not a bool."""
+    return isinstance(value, numbers.Integral) and not _is_bool(value)
+
+
 def _is_count(value: object) -> bool:
-    """An integer count: an int, or an integral float (JSON Schema "integer" admits 10.0)."""
-    if isinstance(value, bool):
-        return False
-    return isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+    """An integer count, or an integral float (JSON Schema "integer" admits 10.0)."""
+    return _is_integer(value) or (
+        isinstance(value, float) and not _is_bool(value) and value.is_integer()
+    )
+
+
+def _as_int_if_integral(value: Any) -> Any:
+    """``7.0`` -> ``7`` for settings numpy needs as a real int; anything else unchanged."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
 
 
 def _check_variant_fields(variant: VariantInput, label: str, *, conversions: bool) -> None:
@@ -95,7 +121,7 @@ def _check_variant_fields(variant: VariantInput, label: str, *, conversions: boo
             f"{label}conversions must be a non-negative integer for {variant.name}, "
             f"got {variant.conversions!r}."
         )
-    if not isinstance(variant.is_control, bool):
+    if not _is_bool(variant.is_control):
         raise ValueError(
             f"{label}is_control must be true or false for {variant.name}, "
             f"got {variant.is_control!r}."
@@ -681,6 +707,14 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             source="decision_policy",
         )
     elif threshold_payload is not None and method == "bayesian":
+        if not isinstance(threshold_payload, dict):
+            raise ValueError("'decision_thresholds' must be a JSON object.")
+        unknown_thresholds = sorted(set(threshold_payload) - (_DECISION_POLICY_KEYS - {"enabled"}))
+        if unknown_thresholds:
+            raise ValueError(
+                f"Unknown decision_thresholds field(s): {', '.join(map(str, unknown_thresholds))}. "
+                f"Expected any of: {', '.join(sorted(_DECISION_POLICY_KEYS - {'enabled'}))}."
+            )
         decision_policy = DecisionPolicy(
             enabled=True,
             thresholds=DecisionThresholds(**threshold_payload),
@@ -689,13 +723,16 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     else:
         decision_policy = DecisionPolicy(enabled=False, thresholds=None, source="none")
 
-    samples = payload.get("samples")
-    random_seed = payload.get("random_seed")
+    samples = _as_int_if_integral(payload.get("samples"))
+    random_seed = _as_int_if_integral(payload.get("random_seed"))
+    experiment_name = payload.get("experiment_name")
+    if experiment_name is not None and not isinstance(experiment_name, str):
+        raise ValueError(f"experiment_name must be a string, got {type(experiment_name).__name__}.")
     look_id = _validate_look_id(payload.get("look_id"))
     priors = _parse_priors(payload.get("priors"))
     rope = _parse_rope(payload.get("rope"))
     return AnalysisInput(
-        experiment_name=payload.get("experiment_name") or "experiment",
+        experiment_name=experiment_name or "experiment",
         method=method,
         variants=variants,
         primary_metric=payload.get("primary_metric", "conversion_rate"),
@@ -1063,12 +1100,12 @@ def validate_input(inp: AnalysisInput) -> None:
     if inp.alpha <= 0 or inp.alpha >= 1:
         raise ValueError("alpha must be in (0, 1).")
 
-    if not _is_count(inp.samples):
+    if not _is_integer(inp.samples):
         raise ValueError(f"samples must be a positive integer, got {inp.samples!r}.")
     if inp.samples <= 0:
         raise ValueError("samples must be positive.")
-    if not _is_count(inp.random_seed):
-        raise ValueError(f"random_seed must be an integer, got {inp.random_seed!r}.")
+    if not _is_integer(inp.random_seed) or inp.random_seed < 0:
+        raise ValueError(f"random_seed must be a non-negative integer, got {inp.random_seed!r}.")
     if inp.method == "bayesian" and inp.samples * len(inp.variants) > MAX_POSTERIOR_DRAWS:
         limit = MAX_POSTERIOR_DRAWS // len(inp.variants)
         raise ValueError(
@@ -1103,7 +1140,8 @@ def validate_input(inp: AnalysisInput) -> None:
                 "Bayesian decision policy is enabled but thresholds were not provided."
             )
         thresholds = inp.decision_policy.thresholds
-        if not (0 < thresholds.bayes_prob_beats_control < 1):
+        prob = thresholds.bayes_prob_beats_control
+        if not _is_finite_number(prob) or not 0 < prob < 1:
             raise ValueError("bayes_prob_beats_control must be in (0, 1).")
         if (
             thresholds.max_expected_loss is not None

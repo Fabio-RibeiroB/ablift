@@ -100,7 +100,7 @@ def test_analyze_rejects_duplicate_variant_names_in_json_file_issue_155(tmp_path
         ("alpha", "0.05", "alpha must be a number"),
         ("samples", "100", "samples must be a positive integer"),
         ("samples", 100.5, "samples must be a positive integer"),
-        ("random_seed", "7", "random_seed must be an integer"),
+        ("random_seed", "7", "random_seed must be a non-negative integer"),
     ],
 )
 def test_analyze_rejects_mistyped_settings(field, value, match):
@@ -151,3 +151,91 @@ def test_analyze_rejects_deeply_nested_json():
 def test_srm_rejects_deeply_nested_json():
     result = _run(["srm", "--input", "-"], stdin="[" * 100_000 + "]" * 100_000)
     _assert_clean_failure(result, "nested too deeply")
+
+
+# --- PR #158 review follow-ups ---
+
+
+@pytest.mark.parametrize(("field", "value"), [("samples", 5000.0), ("random_seed", 7.0)])
+def test_analyze_accepts_integral_float_sampling_settings(field, value):
+    # JSON Schema "integer" admits 7.0; numpy needs a real int, so it used to crash.
+    as_float = _analyze({**BASE, field: value})
+    as_int = _analyze({**BASE, field: int(value)})
+    assert as_float.exit_code == 0, as_float.output
+    strip = ("run_at", "input_hash")
+    a, b = json.loads(as_float.output), json.loads(as_int.output)
+    for d in (a, b):
+        for key in strip:
+            d["analysis_settings"].pop(key)
+    assert a == b
+
+
+def test_analyze_rejects_negative_random_seed():
+    _assert_clean_failure(_analyze({**BASE, "random_seed": -1}), "random_seed must be")
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["input_interpretation", "experiment_name", "look_id"],
+)
+def test_analyze_rejects_json_nested_under_the_parse_limit(where):
+    # Depth 990 parses, then used to hit RecursionError in dataclasses.asdict.
+    deep: Any = {}
+    for _ in range(990):
+        deep = {"k": deep}
+    _assert_clean_failure(_analyze({**BASE, where: deep}), "nested too deeply")
+
+
+def test_analyze_rejects_non_string_experiment_name():
+    _assert_clean_failure(_analyze({**BASE, "experiment_name": 5}), "experiment_name must be")
+
+
+def test_state_file_nested_too_deeply_fails_cleanly(tmp_path: Path):
+    state = tmp_path / "s.json"
+    state.write_text("[" * 100_000 + "]" * 100_000)
+    result = _run(
+        ["analyze", "-", "--method", "sequential", "--state", str(state)], stdin=json.dumps(BASE)
+    )
+    _assert_clean_failure(result, "nested too deeply")
+
+
+@pytest.mark.parametrize("block", ["decision_policy", "decision_thresholds"])
+def test_analyze_rejects_string_probability_threshold(block):
+    payload = {**BASE, block: {"bayes_prob_beats_control": "0.9"}}
+    _assert_clean_failure(_analyze(payload), "bayes_prob_beats_control must be")
+
+
+def test_analyze_rejects_unknown_decision_thresholds_key():
+    payload = {**BASE, "decision_thresholds": {"thresholds": {"max_expected_loss": 0.01}}}
+    _assert_clean_failure(_analyze(payload), "Unknown decision_thresholds field(s): thresholds")
+
+
+def test_python_api_accepts_numpy_counts_and_flags():
+    np = pytest.importorskip("numpy")
+    from ablift.models import AnalysisInput, VariantInput
+    from ablift.parsing import validate_input
+
+    inp = AnalysisInput(
+        experiment_name="np",
+        method="fixed",
+        variants=[
+            VariantInput("control", np.int64(1000), np.int64(50), is_control=np.True_),
+            VariantInput("t", np.int32(1000), np.int64(60), is_control=np.False_),
+        ],
+    )
+    validate_input(inp)
+
+
+def test_arpu_error_suggests_more_digits_when_shortfall_is_tiny():
+    # 1000 users all paying 0.70, sum of squares rounded down to 4 significant digits.
+    payload = {
+        "primary_metric": "arpu",
+        "variants": [
+            {"name": "control", "visitors": 1000.0, "revenue_sum": 700.0,
+             "revenue_sum_squares": 489.9, "is_control": True},
+            {"name": "t", "visitors": 1000, "revenue_sum": 710.0, "revenue_sum_squares": 600.0},
+        ],
+    }  # fmt: skip
+    result = _analyze(payload, "--method", "fixed")
+    _assert_clean_failure(result, "significant digits")
+    assert "1000 users" in result.output

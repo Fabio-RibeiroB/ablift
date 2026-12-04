@@ -5,13 +5,14 @@ Kept free of numpy, openpyxl, and engine imports so ``ablift --help`` starts fas
 
 from __future__ import annotations
 
-import json
 import math
 import tomllib
 from pathlib import Path
 from typing import Any
 
 import click
+
+from .jsonio import loads_json
 
 # `--help` sections for commands with many options. Order here is the order in --help.
 IO = "Input/Output"
@@ -275,15 +276,6 @@ def _load_cuped_r_squared_from_config() -> float | None:
             f"got {raw!r}."
         )
     return float(raw)
-
-
-def loads_json(raw: str) -> Any:
-    """``json.loads`` that reports input nested past the interpreter's recursion limit as a
-    ``ValueError``, like any other malformed JSON, instead of crashing with a traceback."""
-    try:
-        return json.loads(raw)
-    except RecursionError:
-        raise ValueError("JSON is nested too deeply to parse.") from None
 
 
 def _read_stdin() -> str:
