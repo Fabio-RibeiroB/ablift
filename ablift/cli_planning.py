@@ -711,7 +711,9 @@ def power(
             n_total=n_total,
             expected_split=parsed_expected_split,
             relative_mde=relative_mde,
-            power=None if relative_mde is not None else (target_power or 0.8),
+            power=None
+            if relative_mde is not None
+            else (0.8 if target_power is None else target_power),
             baseline_rate=baseline_rate,
             baseline_mean=baseline_mean,
             baseline_sd=baseline_sd,

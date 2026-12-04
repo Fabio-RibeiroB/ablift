@@ -1110,9 +1110,11 @@ class PlanningEdgeCases(unittest.TestCase):
         assert seq.n_per_variant is not None
         self.assertGreater(seq.n_per_variant, 0)
 
-    def test_extreme_negative_mde_clamped(self):
-        plan = fixed_horizon_duration_conversion(0.05, -2.0, 10_000)
-        self.assertGreater(plan.diagnostics["p_treatment"], 0.0)
+    def test_mde_outside_rate_range_is_rejected_not_clamped(self):
+        # -200% would be a negative rate; clamping it planned for a different lift than asked.
+        for mde in (-2.0, -1.0, 19.0):
+            with self.subTest(mde=mde), self.assertRaisesRegex(ValueError, "treatment rate"):
+                fixed_horizon_duration_conversion(0.05, mde, 10_000)
 
     def test_n_variants_one_errors_everywhere(self):
         for fn in (fixed_horizon_duration_conversion, sequential_duration_conversion):

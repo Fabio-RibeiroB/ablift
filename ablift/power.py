@@ -22,9 +22,11 @@ from .planning import (
     _msprt_conversion_variances,
     _msprt_power_for_variance,
     _resolve_split,
+    _validate_baseline_rate,
     _validate_cuped_r_squared,
     _z,
     apportion_n,
+    validate_sequential_tau,
 )
 from .stats import default_sequential_tau
 
@@ -157,9 +159,13 @@ def power_analysis(
     treatment_ns = n_by_variant[1:]
     alpha_adj = alpha / (n_variants - 1)
 
+    if sequential_tau is not None:
+        validate_sequential_tau(sequential_tau)
+
     if metric == "conversion_rate":
         if baseline_rate is None:
             raise ValueError("baseline_rate is required for conversion_rate.")
+        _validate_baseline_rate(baseline_rate)
         baseline = baseline_rate
 
         def tau_at(mde: float) -> float:
@@ -222,14 +228,17 @@ def power_analysis(
 
         max_mde = 1e6
 
-    if sequential_tau is not None and sequential_tau <= 0:
-        raise ValueError("sequential_tau must be positive.")
-
     if relative_mde is not None:
         achieved, delta = effect(relative_mde)
         solved_for, mde, target = "power", relative_mde, achieved
     else:
         assert power is not None
+        if max_mde <= 0:
+            raise ValueError(
+                f"baseline_rate {baseline:.10g} leaves no room for a positive lift: the "
+                "treatment rate must stay below 1. Give --relative-mde (a negative lift) to "
+                "get the power instead."
+            )
         if effect(max_mde)[0] < power:
             size_desc = (
                 f"{resolved_n_per_variant:,} users per variant"
