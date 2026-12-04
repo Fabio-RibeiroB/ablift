@@ -179,11 +179,11 @@ def test_analyze_rejects_negative_random_seed():
     ["input_interpretation", "experiment_name", "look_id"],
 )
 def test_analyze_rejects_json_nested_under_the_parse_limit(where):
-    # Depth 990 parses, then used to hit RecursionError in dataclasses.asdict.
-    deep: Any = {}
-    for _ in range(990):
-        deep = {"k": deep}
-    _assert_clean_failure(_analyze({**BASE, where: deep}), "nested too deeply")
+    # Depth 990 parses, then used to hit RecursionError in dataclasses.asdict. Built as text:
+    # json.dumps of it recurses too deeply itself on Python 3.11.
+    deep = '{"k": ' * 990 + "{}" + "}" * 990
+    raw = json.dumps(BASE)[:-1] + f', "{where}": {deep}}}'
+    _assert_clean_failure(_analyze(raw), "nested too deeply")
 
 
 def test_analyze_rejects_non_string_experiment_name():
