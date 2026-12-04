@@ -174,3 +174,38 @@ def test_fixed_arpu_plan_never_below_two_users():
                       "--baseline-mean", "1e300", "--baseline-sd", "1e-10", "--relative-mde", "0.1",
                       "--daily-traffic", "1000"))  # fmt: skip
     assert plan["n_per_variant"] >= 2
+
+
+# --- PR #162 re-check: the top of the float range ---
+
+
+def test_boundary_just_below_float_max_is_finite():
+    # log c in (709, 709.78): exp fits in a double, so the boundary must not become inf.
+    from ablift.planning import _msprt_boundary
+
+    c = _msprt_boundary(1e300, 2.5e-8, 0.05)  # true c = v / tau * sqrt(2 log 20) = 9.8e307
+    assert math.isfinite(c) and c > 8e307
+    got = _json(_cli("power", "--metric", "arpu", "--method", "sequential",
+                     "--baseline-mean", "1e307", "--baseline-sd", "0.1", "--relative-mde", "1",
+                     "--n-per-variant", "2", "--sequential-tau", "2.72e-309"))  # fmt: skip
+    assert got["power"] == pytest.approx(1.0)
+
+
+def test_power_reports_the_sd_without_planning_a_doubled_mean():
+    # The assumptions block re-derived the sd at a +100% lift, overflowing a 1e308 mean.
+    got = _json(_cli("power", "--metric", "arpu", "--method", "fixed",
+                     "--baseline-mean", "1e308", "--baseline-sd", "1e300", "--relative-mde", "-0.5",
+                     "--n-per-variant", "1000"))  # fmt: skip
+    assert got["power"] == pytest.approx(1.0)
+    assert got["assumptions"]["baseline_sd"] == 1e300
+
+
+def test_mde_solve_caps_the_search_inside_the_float_range():
+    # The search started at a +1e6 lift, whose planned mean overflows for a 1e303 baseline.
+    got = _json(_cli("power", "--metric", "arpu", "--method", "fixed",
+                     "--baseline-mean", "1e303", "--baseline-sd", "1e303", "--power", "0.8",
+                     "--n-per-variant", "1000"))  # fmt: skip
+    ref = _json(_cli("power", "--metric", "arpu", "--method", "fixed",
+                     "--baseline-mean", "1", "--baseline-sd", "1", "--power", "0.8",
+                     "--n-per-variant", "1000"))  # fmt: skip
+    assert got["relative_mde"] == pytest.approx(ref["relative_mde"], rel=1e-9)

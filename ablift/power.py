@@ -11,6 +11,7 @@ questions with the same formulas, so the three always agree:
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import NormalDist
@@ -229,7 +230,9 @@ def power_analysis(
             )
             return achieved, delta
 
-        max_mde = 1e6
+        # Search no further than a planned mean the float range holds (a 1e303 baseline
+        # cannot grow by +1e6x).
+        max_mde = min(1e6, sys.float_info.max / abs(baseline_mean) * (1 - 1e-12) - 1)
 
     unchecked_effect = effect
 
@@ -292,7 +295,8 @@ def power_analysis(
         assumptions["baseline_rate"] = baseline
     else:
         assumptions["baseline_mean"] = baseline
-        assumptions["baseline_sd"] = _arpu_effect(baseline, 1.0, baseline_sd, baseline_cv)[3]
+        # At the solved lift: re-deriving it at +100% overflowed a mean near the float max.
+        assumptions["baseline_sd"] = _arpu_effect(baseline, mde, baseline_sd, baseline_cv)[3]
     if method == "sequential":
         assumptions["sequential_tau"] = tau_at(mde)
     if power is not None:

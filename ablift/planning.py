@@ -213,7 +213,10 @@ def _msprt_boundary(v: float, tau: float, alpha_adj: float, *, tau_scale: float 
     else:  # x < 1: 0.5 log1p(1 / x**2) = log(1 / x) + 0.5 log1p(x**2)
         half_log1p = 0.5 * math.log1p(math.exp(2.0 * log_x))
         log_c = log_s + half_log1p + 0.5 * math.log(2.0 * (log_inv_alpha - log_x + half_log1p))
-    return math.exp(log_c) if log_c < 709.0 else math.inf
+    try:
+        return math.exp(log_c)
+    except OverflowError:  # the true c is past the largest double: zero power
+        return math.inf
 
 
 def _msprt_power_for_variance(
