@@ -43,8 +43,10 @@ def test_power_rejects_lift_pushing_rate_outside_unit_interval(mde):
 
 
 def test_duration_rejects_lift_pushing_rate_above_one():
-    result = _run([*DURATION[:1], "--method", "fixed", "--baseline-rate", "0.9",
-                   "--relative-mde", "0.5", "--daily-traffic", "1000"])  # fmt: skip
+    result = _run(
+        ["duration", "--method", "fixed", "--baseline-rate", "0.9",
+         "--relative-mde", "0.5", "--daily-traffic", "1000"]
+    )  # fmt: skip
     _assert_clean_failure(result, "treatment rate")
 
 
@@ -66,3 +68,23 @@ def test_duration_rejects_unusable_sequential_tau(tau):
     result = _run([*DURATION, "--method", "sequential", "--baseline-rate", "0.04",
                    "--sequential-tau", tau])  # fmt: skip
     _assert_clean_failure(result, "sequential_tau")
+
+
+def test_duration_blames_the_baseline_not_an_unpassed_tau():
+    # No --sequential-tau given: the default tau (10% of the mean) is what cannot be squared.
+    result = _run(["duration", "--method", "sequential", "--metric", "arpu",
+                   "--baseline-mean", "1e160", "--baseline-cv", "1",
+                   "--relative-mde", "0.05", "--daily-traffic", "1000"])  # fmt: skip
+    _assert_clean_failure(result, "baseline_mean")
+    assert "sequential_tau must be" not in result.output
+
+
+@pytest.mark.parametrize("rate", ["0.999999", "0.9999995"])
+def test_power_mde_solve_explains_a_baseline_with_no_room_to_rise(rate):
+    result = _run([*POWER, "--baseline-rate", rate])
+    _assert_clean_failure(result, "no room for a positive lift")
+
+
+def test_power_negative_lift_still_works_near_a_rate_of_one():
+    result = _run([*POWER, "--baseline-rate", "0.9999995", "--relative-mde", "-0.5"])
+    assert result.exit_code == 0, result.output

@@ -105,10 +105,20 @@ def _effect(baseline_rate: float, relative_mde: float) -> tuple[float, float, fl
     return p1, p2, abs(p2 - p1)
 
 
-def validate_sequential_tau(tau: float) -> float:
+def validate_sequential_tau(tau: float, *, default_from: str | None = None) -> float:
     """A planning tau must be positive and finite, with a square that neither under- nor
-    overflows: the mSPRT boundary divides by ``tau ** 2``."""
+    overflows: the mSPRT boundary divides by ``tau ** 2``.
+
+    ``default_from`` names the baseline a default tau was derived from, so the error blames
+    that input rather than a ``--sequential-tau`` the user never passed.
+    """
     if not math.isfinite(tau) or tau <= 0 or not 0 < tau * tau < math.inf:
+        if default_from is not None:
+            raise ValueError(
+                f"{default_from} is too large or too small in magnitude to plan a sequential "
+                f"test (its default sequential_tau would be {tau:g}). Rescale the values, for "
+                "example to thousands of the unit; the plan does not depend on the unit."
+            )
         raise ValueError(f"sequential_tau must be positive and finite, got {tau!r}.")
     return tau
 
@@ -329,12 +339,12 @@ def sequential_duration_conversion(
     proportions = _resolve_split(expected_split, n_variants)
     p1, p2, delta = _effect(baseline_rate, relative_mde)
     alpha_adj = alpha / (n_variants - 1)
-    tau = (
-        sequential_tau
-        if sequential_tau is not None
-        else default_sequential_tau("conversion_rate", p1, p2)
-    )
-    validate_sequential_tau(tau)
+    if sequential_tau is not None:
+        tau = validate_sequential_tau(sequential_tau)
+    else:
+        tau = validate_sequential_tau(
+            default_sequential_tau("conversion_rate", p1, p2), default_from="baseline_rate"
+        )
 
     if proportions is None:
         unit_test_var, unit_true_var = _msprt_conversion_variances(p1, p2, 1.0, 1.0)
@@ -712,8 +722,12 @@ def sequential_duration_arpu(
     sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
     alpha_adj = alpha / (n_variants - 1)
     # The analysis default at the planned means, so the plan is for the test that will run.
-    tau = sequential_tau if sequential_tau is not None else default_sequential_tau("arpu", mu1, mu2)
-    validate_sequential_tau(tau)
+    if sequential_tau is not None:
+        tau = validate_sequential_tau(sequential_tau)
+    else:
+        tau = validate_sequential_tau(
+            default_sequential_tau("arpu", mu1, mu2), default_from="baseline_mean"
+        )
 
     if proportions is None:
         n_per_variant = _search_msprt_n(2.0 * (sd_eff**2), mu2 - mu1, tau, alpha_adj, power)

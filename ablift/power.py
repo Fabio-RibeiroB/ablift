@@ -233,6 +233,12 @@ def power_analysis(
         solved_for, mde, target = "power", relative_mde, achieved
     else:
         assert power is not None
+        if max_mde <= 0:
+            raise ValueError(
+                f"baseline_rate {baseline:.10g} leaves no room for a positive lift: the "
+                "treatment rate must stay below 1. Give --relative-mde (a negative lift) to "
+                "get the power instead."
+            )
         if effect(max_mde)[0] < power:
             size_desc = (
                 f"{resolved_n_per_variant:,} users per variant"
