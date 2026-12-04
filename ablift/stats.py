@@ -100,6 +100,23 @@ def _centred_sums(
     return _CentredSums(s_yy, s_xx, s_xy, None)
 
 
+# Relative shortfall of a sum of squares below ``sum**2 / n`` still put down to rounding. Looser
+# than ``_CONSISTENCY_FLOOR``: ARPU aggregates are often exported to 7-9 significant digits, and
+# a shortfall this small only clamps a variance that is already about zero.
+_SUM_OF_SQUARES_ROUNDING = 1e-6
+
+
+def sum_of_squares_is_feasible(n: int, total: float, total_sq: float) -> bool:
+    """Whether ``n`` real values can have this sum and sum of squares, up to rounding.
+
+    Any ``n`` values satisfy ``total_sq >= total**2 / n``; a sum of squares well below that is a
+    variance, a centred sum, or the wrong column, not rounding error. Unit-free.
+    """
+    floor = (total * total) / n
+    tol = max(_rounding_ss_tolerance(n), _SUM_OF_SQUARES_ROUNDING) * max(abs(total_sq), floor)
+    return total_sq >= 0 and total_sq - floor >= -tol
+
+
 def validate_ratio_aggregates(
     n: int,
     num_sum: float,

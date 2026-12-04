@@ -42,6 +42,7 @@ from .cli_config import (
     _validate_analyze_method_flags,
     _validate_sheet_option,
     example_payload,
+    loads_json,
 )
 from .cli_config import HELP_SECTIONS as HELP_SECTIONS
 from .cli_config import SectionedOption as SectionedOption
@@ -934,7 +935,7 @@ def srm(
     if input_path is not None:
         try:
             raw = _read_stdin() if input_path == "-" else Path(input_path).read_text("utf-8-sig")
-            request = build_srm_request_from_dict(json.loads(raw))
+            request = build_srm_request_from_dict(loads_json(raw))
         except ValueError as exc:  # includes json.JSONDecodeError
             source = "stdin" if input_path == "-" else input_path
             raise click.ClickException(f"Could not read {source}: {exc}") from exc

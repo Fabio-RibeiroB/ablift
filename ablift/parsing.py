@@ -30,6 +30,7 @@ from .stats import (
     CORRECTIONS,
     check_aggregate_magnitude,
     check_count_magnitude,
+    sum_of_squares_is_feasible,
     validate_ratio_aggregates,
 )
 
@@ -55,12 +56,50 @@ def _is_finite_number(value: object) -> TypeGuard[int | float]:
 
 
 def _check_revenue_sums(variant: VariantInput, label: str) -> None:
-    """ARPU sums must be finite numbers small enough to square without overflow."""
+    """ARPU sums must be finite, small enough to square, and possible for ``visitors`` users."""
     for field_name in ("revenue_sum", "revenue_sum_squares"):
         value = getattr(variant, field_name)
         if not _is_finite_number(value):
             raise ValueError(f"{label}{field_name} must be a finite number for {variant.name}.")
         check_aggregate_magnitude(value, f"{label}{field_name} for {variant.name}")
+    total = float(cast(float, variant.revenue_sum))
+    total_sq = float(cast(float, variant.revenue_sum_squares))
+    if not sum_of_squares_is_feasible(variant.visitors, total, total_sq):
+        # Used to be clamped to zero variance, which gave a confidently wrong interval.
+        raise ValueError(
+            f"{label}revenue_sum_squares for {variant.name} ({total_sq:g}) is below "
+            f"revenue_sum**2 / visitors ({total * total / variant.visitors:g}), which no "
+            f"{variant.visitors} users can produce. It must be the sum of each user's squared "
+            "revenue, not a variance or a centred sum of squares."
+        )
+
+
+def _is_count(value: object) -> bool:
+    """An integer count: an int, or an integral float (JSON Schema "integer" admits 10.0)."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+
+
+def _check_variant_fields(variant: VariantInput, label: str, *, conversions: bool) -> None:
+    """The field types the schema promises, checked before any arithmetic on them."""
+    if not isinstance(variant.name, str) or not variant.name.strip():
+        raise ValueError(f"{label}variant name must be a non-empty string, got {variant.name!r}.")
+    if not _is_count(variant.visitors):
+        raise ValueError(
+            f"{label}visitors must be a positive integer for {variant.name}, "
+            f"got {variant.visitors!r}."
+        )
+    if conversions and not _is_count(variant.conversions):
+        raise ValueError(
+            f"{label}conversions must be a non-negative integer for {variant.name}, "
+            f"got {variant.conversions!r}."
+        )
+    if not isinstance(variant.is_control, bool):
+        raise ValueError(
+            f"{label}is_control must be true or false for {variant.name}, "
+            f"got {variant.is_control!r}."
+        )
 
 
 def _check_counts(variant: VariantInput, label: str) -> None:
@@ -147,6 +186,10 @@ def _parse_submetric_variants(
         parsed.append(VariantInput(**row_copy))
     return parsed
 
+
+_DECISION_POLICY_KEYS = frozenset(
+    {"enabled", "bayes_prob_beats_control", "max_expected_loss", "max_relative_expected_loss"}
+)
 
 _ALLOWED_PAYLOAD_KEYS = frozenset(
     {
@@ -604,7 +647,23 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     if decision_policy_payload is not None:
         if not isinstance(decision_policy_payload, dict):
             raise ValueError("'decision_policy' must be a JSON object.")
-        enabled = bool(decision_policy_payload.get("enabled", True))
+        unknown_policy = sorted(set(decision_policy_payload) - _DECISION_POLICY_KEYS)
+        if unknown_policy:
+            # A typo here used to enable recommendations at the default thresholds, silently.
+            hint = (
+                " Put threshold fields directly in decision_policy, not under 'thresholds' "
+                "(that nesting is the output shape, analysis_settings.decision_policy)."
+                if "thresholds" in unknown_policy
+                else ""
+            )
+            raise ValueError(
+                f"Unknown decision_policy field(s): {', '.join(map(str, unknown_policy))}. "
+                f"Expected any of: {', '.join(sorted(_DECISION_POLICY_KEYS))}.{hint}"
+            )
+        enabled = decision_policy_payload.get("enabled", True)
+        if not isinstance(enabled, bool):
+            # bool("false") is True: a quoted flag used to switch recommendations on.
+            raise ValueError(f"decision_policy.enabled must be true or false, got {enabled!r}.")
         if method == "bayesian" and enabled:
             prob_raw = decision_policy_payload.get("bayes_prob_beats_control")
             thresholds = DecisionThresholds(
@@ -666,7 +725,8 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
             f"{label} metric must be 'conversion_rate', 'arpu', or 'ratio', got {metric!r}."
         )
     for variant in variants:
-        if isinstance(variant.visitors, bool) or variant.visitors <= 0:
+        _check_variant_fields(variant, f"{label}: ", conversions=metric == "conversion_rate")
+        if variant.visitors <= 0:
             raise ValueError(f"{label}: visitors must be positive for {variant.name}.")
         _check_counts(variant, f"{label}: ")
         if metric == "conversion_rate":
@@ -969,6 +1029,16 @@ def validate_input(inp: AnalysisInput) -> None:
     if not inp.variants or len(inp.variants) < 2:
         raise ValueError("At least 2 variants are required.")
 
+    for variant in inp.variants:
+        _check_variant_fields(variant, "", conversions=True)
+    names = [v.name for v in inp.variants]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        raise ValueError(
+            f"Duplicate variant name(s): {', '.join(map(repr, duplicates))}. "
+            "Each variant needs a unique name; aggregate repeated rows first."
+        )
+
     controls = [v for v in inp.variants if v.is_control]
     if len(controls) != 1:
         raise ValueError("Exactly one variant must have is_control=true.")
@@ -988,11 +1058,17 @@ def validate_input(inp: AnalysisInput) -> None:
 
     resolve_expected_proportions(inp.variants, inp.expected_split)
 
+    if not _is_finite_number(inp.alpha):
+        raise ValueError(f"alpha must be a number in (0, 1), got {inp.alpha!r}.")
     if inp.alpha <= 0 or inp.alpha >= 1:
         raise ValueError("alpha must be in (0, 1).")
 
+    if not _is_count(inp.samples):
+        raise ValueError(f"samples must be a positive integer, got {inp.samples!r}.")
     if inp.samples <= 0:
         raise ValueError("samples must be positive.")
+    if not _is_count(inp.random_seed):
+        raise ValueError(f"random_seed must be an integer, got {inp.random_seed!r}.")
     if inp.method == "bayesian" and inp.samples * len(inp.variants) > MAX_POSTERIOR_DRAWS:
         limit = MAX_POSTERIOR_DRAWS // len(inp.variants)
         raise ValueError(
