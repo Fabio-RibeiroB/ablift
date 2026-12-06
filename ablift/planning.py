@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from statistics import NormalDist
 from typing import Any
 
@@ -22,6 +22,22 @@ class DurationPlan:
     n_total: int | None
     assumptions: dict
     diagnostics: dict
+    recommended_weeks: int | None = field(init=False)
+    recommended_days: int | None = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Whole weeks, at least one, so every day of the week is sampled equally often (#180).
+        # The 1e-9 keeps a float quotient such as 21.000000000000004 days at 3 weeks.
+        if self.estimated_days is None:
+            self.recommended_weeks = self.recommended_days = None
+            return
+        self.recommended_weeks = max(1, math.ceil(self.estimated_days / 7 - 1e-9))
+        self.recommended_days = 7 * self.recommended_weeks
+        if self.estimated_days < 7:
+            self.diagnostics["weekly_cycle_note"] = (
+                f"The sample size is reached in {self.estimated_days:.3g} days, before a full "
+                "weekly cycle; run at least 7 days so every day of the week is measured."
+            )
 
 
 def apportion_n(n_total: int, proportions: Sequence[float]) -> list[int]:

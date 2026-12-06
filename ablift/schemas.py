@@ -2046,6 +2046,19 @@ def build_duration_output_schema() -> dict[str, Any]:
                     "reached within max_days."
                 ),
             },
+            "recommended_weeks": {
+                "type": ["integer", "null"],
+                "minimum": 1,
+                "description": (
+                    "estimated_days rounded up to whole weeks, at least 1, so every day of the "
+                    "week is sampled equally often; null when estimated_days is null."
+                ),
+            },
+            "recommended_days": {
+                "type": ["integer", "null"],
+                "minimum": 7,
+                "description": "7 * recommended_weeks; null when estimated_days is null.",
+            },
             "n_per_variant": {
                 "type": ["integer", "null"],
                 "minimum": 1,
@@ -2114,6 +2127,8 @@ def build_duration_output_schema() -> dict[str, Any]:
             "schema_version",
             "method",
             "estimated_days",
+            "recommended_weeks",
+            "recommended_days",
             "n_per_variant",
             "n_by_variant",
             "n_total",
