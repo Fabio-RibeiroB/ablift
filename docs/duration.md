@@ -56,7 +56,7 @@ Inputs:
 - `--input` takes a CSV/XLSX/JSON file or `-` for stdin with **named** fields/columns: `metric`, `method`, `baseline_rate`, `baseline_mean`, `baseline_sd`, `baseline_cv`, `relative_mde` or `absolute_mde`, `daily_traffic`, `n_variants`, `expected_split` (JSON array of positive numbers like `[0.9, 0.1]` or comma-separated string like `"0.9,0.1"` in CSV/XLSX), `cuped_r_squared`, `alpha`, `power`, `sequential_tau`, `prob_threshold`, `max_expected_loss`, `max_relative_expected_loss`, `assurance_target`, `max_days`. Unknown columns or fields are an error. CLI flags override input values (which override `[tool.ablift]` `cuped_r_squared`); either expected-loss flag replaces both expected-loss fields from the file, either MDE flag replaces both MDE fields, and a file setting both of a pair is a usage error.
 - Settings the chosen metric or method does not use are a usage error rather than being silently ignored: `--baseline-rate` is rejected for `arpu`; `--baseline-mean`, `--baseline-sd`, and `--baseline-cv` are rejected for `conversion_rate`; `--alpha`, `--power` and `--sequential-tau` do not apply to `bayesian`; `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, `--assurance-target` and `--max-days` apply only to `bayesian`; `--sequential-tau` applies only to `sequential`.
 - Bayesian plans report `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` and `max_expected_loss` (the absolute cutoff simulated) in `assumptions`, matching `analyze`'s `analysis_settings.decision_policy.thresholds`. When `--cuped-r-squared > 0`, `assumptions.cuped_r_squared` is also included.
-- Output (`ablift schema duration-output`) reports `estimated_days` (`n_total / daily_traffic` for frequentist modes), `recommended_weeks` and `recommended_days` (see [Whole weeks](#whole-weeks)), `n_by_variant` (per-arm sample sizes in variant order), `n_total`, and `n_per_variant` (control arm sample size, equal to every arm under an equal split). With unequal splits, the plan sizes for the worst-case treatment arm so every treatment reaches target power.
+- Output (`ablift schema duration-output`) reports `estimated_days` (`n_total / daily_traffic` for frequentist modes), `n_by_variant` (per-arm sample sizes in variant order), `n_total`, and `n_per_variant` (control arm sample size, equal to every arm under an equal split). With unequal splits, the plan sizes for the worst-case treatment arm so every treatment reaches target power.
 
 Example `--input` file:
 
@@ -71,17 +71,6 @@ ARPU `--input` file:
 metric,method,baseline_mean,baseline_sd,relative_mde,daily_traffic,n_variants,alpha,power
 arpu,sequential,12.5,25.0,0.05,50000,2,0.05,0.8
 ```
-
-### Whole weeks
-
-Traffic and conversion usually differ by day of the week. A 31-day test samples three weekdays five times and the other four only four times, which tilts the estimate toward those three days, so the usual practice is to run complete weeks, and at least one (Kohavi, Longbotham, Sommerfield & Henne 2009; Kohavi, Tang & Xu 2020, ch. 2). Beside the exact `estimated_days`, which is unchanged, `duration` reports `recommended_weeks` (`estimated_days` rounded up to whole weeks, at least 1) and `recommended_days` (`7 * recommended_weeks`); both are `null` when a Bayesian plan finds no day within `--max-days`. When `estimated_days` is under 7, `diagnostics.weekly_cycle_note` says the sample size is reached before a full weekly cycle.
-
-```bash
-ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 10000
-# "estimated_days": 30.8608, "recommended_weeks": 5, "recommended_days": 35
-```
-
-For `--method sequential`, `estimated_days` is an upper bound because the test may stop earlier, and `recommended_days` is the whole-week horizon to schedule. When day-of-week effects matter, also take early stopping decisions at week boundaries (day 7, 14, ...): the mSPRT stays valid at any look, but a stop on day 10 carries the same weekday imbalance.
 
 ## Power and minimum detectable effect
 
