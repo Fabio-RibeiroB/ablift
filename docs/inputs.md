@@ -107,6 +107,7 @@ Top-level fields:
 - `expected_split` (optional): expected traffic allocation weights for the SRM check, either as a list of positive numbers matching `variants` order (e.g. `[0.9, 0.1]` or `[90, 10]`) or an object mapping each variant name to a positive number (e.g. `{"control": 0.8, "v1": 0.2}`). Weights are normalized to sum to `1.0`. Defaults to an equal `1/k` split when omitted. Cannot be combined with per-variant `expected_share`.
 - `guardrails` (optional list): supports both **statistical per-variant guardrails** (`metric` + `variants`) and backwards-compatible **threshold guardrails** (`control` + `treatment` floats)
 - `secondary_metrics` (optional list): additional `conversion_rate`, `arpu`, or `ratio` metrics evaluated with the same inference method for full-experiment readouts (informational only; never block recommendations)
+- `secondary_correction` (optional: `"per_metric"` (default) or `"bh"`; sequential and fixed only): `"bh"` controls the false discovery rate across every (secondary metric, treatment) pair, with Benjamini-Hochberg (fixed) or e-BH (sequential); see [Multiple comparisons](methods.md#multiple-comparisons)
 - `decision_policy` (optional, opt-in across all methods):
   - `enabled` (bool, default `false` when omitted)
   - `bayes_prob_beats_control` (Bayesian mode only, default `0.95`)
@@ -430,7 +431,7 @@ Precedence is:
 - `pyproject.toml` `[tool.ablift]`
 - built-in defaults
 
-Method-scoped config values (`samples`, `random_seed`, `priors`, `rope`, `sequential_tau`, `correction`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
+Method-scoped config values (`samples`, `random_seed`, `priors`, `rope`, `sequential_tau`, `correction`, `secondary_correction`) only apply to runs of the method that uses them, so a project config tuned for Bayesian runs does not block `--method sequential` or `--method fixed`.
 
 A project config may define both `[tool.ablift.priors.beta]` and `[tool.ablift.priors.nig]` alongside per-metric `[tool.ablift.rope]` tables. `ablift` selects only the config entries that match the active Bayesian metric and unit: `[tool.ablift.priors.beta]` for unadjusted `conversion_rate`, `[tool.ablift.priors.nig]` for `arpu` (raw or CUPED ARPU), and neither for `ratio` or CUPED `conversion_rate` (because currency-scale ARPU priors do not match 0–1 proportions; pass explicit JSON `priors.nig` or `--prior-nig` for CUPED `conversion_rate`). A flat `rope = [low, high]` list in `[tool.ablift]` applies only when the active metric matches the config's `primary_metric` (defaulting to `conversion_rate`); use `[tool.ablift.rope]` keyed by `conversion_rate`, `arpu`, and/or `ratio` when a project mixes metrics. Explicit `priors` or `rope` in a JSON input file or `--prior-beta` / `--prior-nig` / `--rope` on the CLI replace the project config's values whole and are strictly validated against the active metric family:
 

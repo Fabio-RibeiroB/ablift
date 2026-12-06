@@ -143,6 +143,8 @@ class AnalysisInput:
     correction: str | None = None
     guardrails: list[GuardrailInput] = field(default_factory=list)
     secondary_metrics: list[SecondaryMetricInput] = field(default_factory=list)
+    # None means 'per_metric': each secondary metric is its own family under `correction`.
+    secondary_correction: str | None = None
     decision_policy: DecisionPolicy = field(default_factory=DecisionPolicy)
     random_seed: int = 7
     samples: int = 50000
