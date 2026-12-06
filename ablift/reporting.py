@@ -331,7 +331,7 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
     if focal is None:
         return "- **Status**: Analysis complete (no decision policy enabled)."
 
-    if result.method in ("sequential", "fixed"):
+    if result.method in ("sequential", "fixed", "group-sequential"):
         sig_pos = [c for c in result.comparisons if c.significant and c.absolute_lift > 0]
         sig_neg = [c for c in result.comparisons if c.significant and c.absolute_lift < 0]
         if sig_pos:
@@ -352,7 +352,8 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
                 f"- **Status**: Mixed results — statistically significant negative lift for "
                 f"{names}; other arms inconclusive (no decision policy enabled)."
             )
-        if result.method == "sequential":
+        gs = result.analysis_settings.group_sequential
+        if result.method == "sequential" or (gs is not None and not gs["final_look"]):
             return (
                 "- **Status**: Inconclusive so far — significance boundary not yet reached "
                 "(no decision policy enabled)."
@@ -420,6 +421,8 @@ def _exec_lift_bullet(
                 ci_part = f"{level} range: {lo} to {hi}"
         elif result.method == "fixed":
             ci_part = f"confidence interval: {lo} to {hi}"
+        elif result.method == "group-sequential":
+            ci_part = f"repeated confidence interval: {lo} to {hi}"
         else:
             ci_part = f"always-valid interval: {lo} to {hi}"
             seq = result.analysis_settings.sequential_state
@@ -549,6 +552,34 @@ def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None
             f"{loser_note}"
         )
 
+    gs = result.analysis_settings.group_sequential
+    if gs is not None:
+        p_label = "adjusted repeated p" if adjusted else "repeated p"
+        p_expr = _fmt_exec_p_expr(p_label, focal.p_value)
+        first = gs["first_crossing_look"][focal.treatment]
+        boundary = (
+            f"|z| = {abs(focal.test_statistic or 0.0):.2f} vs boundary "
+            f"{gs['critical_value']:.2f} at look {gs['look_number']}"
+            if gs["critical_value"] is not None
+            else f"no alpha to spend at look {gs['look_number']}"
+        )
+        if focal.significant:
+            direction = "positive lift" if focal.absolute_lift > 0 else "drop"
+            return (
+                f"- **Evidence**: Group-sequential test crossed the boundary at look {first} for "
+                f"`{focal.treatment}` ({boundary}; {p_expr}), indicating a statistically "
+                f"significant {direction}; the test can stop.{loser_note}"
+            )
+        if gs["final_look"]:
+            return (
+                f"- **Evidence**: No boundary crossed by the final look ({boundary}; {p_expr}); "
+                f"the difference is consistent with random chance.{loser_note}"
+            )
+        return (
+            f"- **Evidence**: Group-sequential test has not crossed its boundary yet "
+            f"({boundary}; {p_expr}); continue to the next planned look.{loser_note}"
+        )
+
     p_label = "adjusted p" if adjusted else "p"
     p_expr = _fmt_exec_p_expr(p_label, focal.p_value)
     alpha_str = f"{result.analysis_settings.alpha:g}"
@@ -619,6 +650,25 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
         return (
             "- **Next step**: Keep collecting data and re-run as needed (use `ablift duration` "
             "to estimate sample size; add `--recommend` to enable policy recommendations)."
+        )
+    gs = result.analysis_settings.group_sequential
+    if gs is not None:
+        crossed = [c.treatment for c in result.comparisons if c.significant]
+        if len(crossed) == len(result.comparisons) or gs["final_look"]:
+            return (
+                "- **Next step**: The test has reached a verdict; review the detailed metrics "
+                "below."
+            )
+        if crossed:
+            return (
+                f"- **Next step**: {', '.join(f'`{name}`' for name in crossed)} crossed its "
+                "boundary, so the test may stop; or keep it running for the other treatments "
+                "and re-run with the same `--state` at the next planned look."
+            )
+        return (
+            "- **Next step**: Keep the test running and re-run with the same `--state` at the "
+            f"next planned look ({gs['n_total']:,} of {gs['max_n_total']:,} planned visitors so "
+            "far)."
         )
     if result.method == "fixed":
         return (
@@ -755,6 +805,11 @@ def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list
             f"  - Confidence interval (absolute lift): "
             f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
         )
+    elif method == "group-sequential":
+        lines.append(
+            f"  - Repeated confidence interval (absolute lift): "
+            f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
+        )
     else:
         lines.append(
             f"  - Always-valid confidence interval (absolute lift): "
@@ -800,6 +855,17 @@ def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list
                 f"  - Raw p-value: {_fmt_float(comp.raw_p_value, 6)}",
                 f"  - Adjusted p-value: {_fmt_float(comp.p_value, 6)}",
                 f"  - Significant: `{comp.significant}`",
+            ]
+        )
+    elif method == "group-sequential":
+        lines.extend(
+            [
+                f"  - z-statistic: {_fmt_float(comp.test_statistic, 4)}",
+                f"  - Raw repeated p-value (smallest across looks): "
+                f"{_fmt_float(comp.raw_p_value, 6)}",
+                f"  - Adjusted repeated p-value: {_fmt_float(comp.p_value, 6)}",
+                f"  - Significant (boundary crossed at this or an earlier look): "
+                f"`{comp.significant}`",
             ]
         )
     else:
@@ -923,6 +989,34 @@ def _sequential_comparison_lines(result: AnalysisResult, comp: ComparisonResult)
         f"  - Decided on e-value: {_fmt_float(seq['decision_e_values'][comp.treatment], 4)}",
         f"  - Always-valid interval across looks ({label}): {interval}",
     ]
+
+
+def _group_sequential_lines(gs: dict | None) -> list[str]:
+    """The boundary and look-history lines of a group-sequential look."""
+    if gs is None:
+        return []
+    critical = gs["critical_value"]
+    boundary = f"`{critical:.4f}`" if critical is not None else "none (no alpha to spend yet)"
+    lines = [
+        f"- Alpha spending: `{gs['spending']}` (Lan-DeMets), planned maximum "
+        f"`{gs['max_n_total']:,}` visitors",
+        f"- Look: `{gs['look_number']}` at information fraction "
+        f"`{gs['information_fraction']:.4f}` ({gs['n_total']:,} visitors"
+        f"{'; final look' if gs['final_look'] else ''})",
+        f"- Boundary on |z|: {boundary}; alpha spent so far per comparison "
+        f"`{_fmt_float(gs['alpha_spent'], 6)}` of `{gs['alpha_per_comparison']:g}`",
+    ]
+    previous = gs["previous_looks"]
+    if previous:
+        history = ", ".join(
+            f"{look['look_number']}: t={look['information_fraction']:.3f}, "
+            f"c={look['critical_value']:.3f}"
+            if look["critical_value"] is not None
+            else f"{look['look_number']}: t={look['information_fraction']:.3f}, no boundary"
+            for look in previous
+        )
+        lines.append(f"- Earlier looks: {history}")
+    return lines
 
 
 def _sequential_state_lines(seq: dict | None) -> list[str]:
@@ -1056,6 +1150,17 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 "do not peek repeatedly)",
             ]
         )
+    elif result.method == "group-sequential":
+        mc = settings.multiple_comparisons
+        lines.extend(
+            [
+                f"- Alpha ({_error_rate_label(mc)}): `{settings.alpha}`",
+                f"- Multiple comparisons: `{mc.get('correction')}` across "
+                f"{mc.get('n_comparisons')} comparison(s), "
+                f"alpha per comparison `{mc.get('alpha_per_comparison')}`",
+            ]
+        )
+        lines.extend(_group_sequential_lines(settings.group_sequential))
     else:
         mc = settings.multiple_comparisons
         lines.extend(

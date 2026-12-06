@@ -21,6 +21,7 @@ Bayesian, sequential (mSPRT) and fixed-horizon analysis, geo and switchback test
 
 - **Rigorous estimates, not a black box.** Computes lifts, intervals, Bayesian posteriors (probability to beat control, expected loss, `probability_best`), always-valid sequential e-values (mSPRT), and fixed-horizon p-values. Pass `--recommend` when you also want an opt-in rule-based recommendation.
 - **Look at results as often as you like.** Sequential mode uses mSPRT with always-valid confidence intervals, so checking daily does not inflate false positives. `--state checkout.state.json` records every look, rejects a look whose counts went down or whose settings changed, and keeps a crossed threshold significant ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#sequential-looks---state)).
+- **Or plan a few looks and pay almost nothing for them.** `--method group-sequential` checks at a handful of scheduled points (weekly, say) against O'Brien-Fleming or Pocock boundaries; its maximum sample size is about 3% above a single-look test instead of roughly double ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#group-sequential-tests)).
 - **Catches bad data automatically.** Sample ratio mismatch, sparse conversion counts, whale-dominated revenue, and pre-experiment covariate imbalance are always checked and reported in top-level `risk_flags`.
 - **Built for agents and pipelines.** JSON in, JSON out, published JSON Schemas, stdin support, clean errors, and stable exit codes.
 
@@ -57,6 +58,7 @@ Add `--report report.md` to any `analyze` run for a human-readable Markdown summ
 | `bayesian`: probability to beat control, expected loss | ✅ | ✅ | ✅ |
 | `sequential`: mSPRT, always-valid, safe to peek | ✅ | ✅ | ✅ |
 | `fixed`: z / Welch t / Fisher exact, one planned look | ✅ | ✅ | ✅ |
+| `group-sequential`: a few planned looks, Lan-DeMets alpha spending (O'Brien-Fleming or Pocock) | ✅ | ✅ | ✅ |
 
 Also included:
 

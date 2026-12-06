@@ -27,10 +27,22 @@ ASSUMPTIONS = "Planning assumptions"
 FIXED_SEQ = "Fixed and sequential"
 BAYES = "Bayesian"
 SEQ = "Sequential"
+GROUP_SEQ = "Group-sequential"
 VR = "Variance reduction"
 ROBUST = "Robustness"
 RECS = "Recommendations"
-HELP_SECTIONS: tuple[str, ...] = (IO, METHOD, ASSUMPTIONS, FIXED_SEQ, SEQ, BAYES, VR, ROBUST, RECS)
+HELP_SECTIONS: tuple[str, ...] = (
+    IO,
+    METHOD,
+    ASSUMPTIONS,
+    FIXED_SEQ,
+    SEQ,
+    GROUP_SEQ,
+    BAYES,
+    VR,
+    ROBUST,
+    RECS,
+)
 
 
 class SectionedOption(click.Option):
@@ -425,6 +437,9 @@ def _drop_unused_method_settings(
             unused.add("correction")
         if method == "bayesian":
             unused.add("secondary_correction")
+        # Group-sequential boundaries take a per-comparison alpha: Bonferroni or none.
+        if method == "group-sequential" and settings.get("correction") in {"holm", "bh"}:
+            unused.add("correction")
     kept = {k: v for k, v in settings.items() if k not in unused}
     if method != "sequential":
         # Statistical guardrails and secondary metrics carry their own sequential_tau. A
@@ -830,16 +845,47 @@ def _validate_analyze_method_flags(
     prior_nig: str | None = None,
     rope: str | None = None,
     aa_resamples: int | None = None,
+    max_n_total: int | None = None,
+    spending: str | None = None,
+    validate_only: bool = False,
+    force: bool = False,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
             f"--sequential-tau only applies to --method sequential, not --method {effective_method}."
         )
-    if state_path is not None and effective_method != "sequential":
+    if state_path is not None and effective_method not in {"sequential", "group-sequential"}:
         raise click.UsageError(
             f"--state tracks the looks of a sequential test, so it only applies to --method "
-            f"sequential, not --method {effective_method}."
+            f"sequential or group-sequential, not --method {effective_method}."
         )
+    if effective_method == "group-sequential":
+        if state_path is None and not validate_only:
+            raise click.UsageError(
+                "--method group-sequential needs --state PATH: each look's boundary depends on "
+                "the looks before it."
+            )
+        if force:
+            raise click.UsageError(
+                "--force does not apply to --method group-sequential: its boundaries assume "
+                "every look continues the same test."
+            )
+        if correction not in (None, "none", "bonferroni"):
+            raise click.UsageError(
+                f"--correction {correction} does not apply to --method group-sequential, whose "
+                "boundaries take a per-comparison alpha; use bonferroni or none."
+            )
+    else:
+        plan_flags = [
+            flag
+            for flag, value in (("--max-n-total", max_n_total), ("--spending", spending))
+            if value is not None
+        ]
+        if plan_flags:
+            raise click.UsageError(
+                f"{', '.join(plan_flags)} only apply to --method group-sequential, not --method "
+                f"{effective_method}."
+            )
     if correction not in (None, "none") and effective_method == "bayesian":
         raise click.UsageError(
             f"--correction {correction} only applies to --method sequential or fixed, not "

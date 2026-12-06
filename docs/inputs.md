@@ -51,7 +51,7 @@ For analysis inputs:
 - at least 2 variants are required
 - variant names must be unique, non-empty strings
 - exactly 1 variant must have `is_control: true` (a JSON boolean; `"true"` as a string is rejected)
-- `method` must be `bayesian`, `sequential`, or `fixed`
+- `method` must be `bayesian`, `sequential`, `fixed`, or `group-sequential` (which needs `--state` and, at the first look, `--max-n-total`; see [Group-sequential tests](methods.md#group-sequential-tests))
 - `primary_metric` must be `conversion_rate`, `arpu`, or `ratio`
 - `visitors` must be a positive integer (at least `2` for `ratio`)
 - `conversions` must be a non-negative integer and cannot exceed `visitors`
@@ -98,10 +98,10 @@ Internal field meanings:
 Top-level fields:
 - `experiment_name` (str)
 - `look_id` (optional non-empty str; CLI `--look-id`): caller-supplied identifier for this look, echoed in `analysis_settings.look_id` and excluded from `analysis_settings.input_hash`. With `method: "fixed"`, adds `fixed_horizon_peeking` to `risk_flags`; with `method: "bayesian"`, adds `bayesian_repeated_looks` (see [Repeated Bayesian looks](methods.md#repeated-bayesian-looks))
-- `method` (`"bayesian"`, `"sequential"`, or `"fixed"`)
+- `method` (`"bayesian"`, `"sequential"`, `"fixed"`, or `"group-sequential"`)
 - `primary_metric` (`"conversion_rate"`, `"arpu"`, or `"ratio"`)
 - `alpha` (float, default `0.05`)
-- `correction` (optional: `"bonferroni"` (default), `"holm"`, `"bh"`, `"ebh"` or `"none"`; sequential and fixed only, and `"ebh"` sequential only; see [Multiple comparisons](methods.md#multiple-comparisons))
+- `correction` (optional: `"bonferroni"` (default), `"holm"`, `"bh"`, `"ebh"` or `"none"`; sequential, fixed and group-sequential only, `"ebh"` sequential only, and group-sequential `"bonferroni"` or `"none"` only; see [Multiple comparisons](methods.md#multiple-comparisons))
 - `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the average of the two arms' rates or means). It applies to the primary metric only; secondary metrics and statistical guardrails set their own
 - `variants` (list): exactly one row must include `"is_control": true`
 - `expected_split` (optional): expected traffic allocation weights for the SRM check, either as a list of positive numbers matching `variants` order (e.g. `[0.9, 0.1]` or `[90, 10]`) or an object mapping each variant name to a positive number (e.g. `{"control": 0.8, "v1": 0.2}`). Weights are normalized to sum to `1.0`. Defaults to an equal `1/k` split when omitted. Cannot be combined with per-variant `expected_share`.

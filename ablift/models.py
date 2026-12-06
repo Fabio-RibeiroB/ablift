@@ -183,6 +183,8 @@ class AnalysisSettings:
     input_hash: str
     # The look's place in a --state history (sequential only); None without --state.
     sequential_state: dict[str, Any] | None = None
+    # The look's boundary and place in a group-sequential --state history; None otherwise.
+    group_sequential: dict[str, Any] | None = None
     # Absolute path of the pyproject.toml whose [tool.ablift] was applied; set by the CLI.
     config_source: str | None = None
     # Caller-supplied identifier for this look (from JSON look_id or --look-id).

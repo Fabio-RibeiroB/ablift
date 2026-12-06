@@ -20,6 +20,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "did-output",
     "did-validate-output",
     "sequential-state",
+    "group-sequential-state",
 )
 
 
@@ -272,6 +273,180 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
             "running_intervals",
             "forced",
             "mismatches",
+        ],
+        "additionalProperties": False,
+    }
+
+
+def _group_sequential_look_schema() -> dict[str, Any]:
+    """One look recorded in a group-sequential state file."""
+    interval = {"type": ["number", "null"]}
+    return {
+        "type": "object",
+        "properties": {
+            "look_number": {"type": "integer", "minimum": 1},
+            "timestamp": {"type": "string"},
+            "arms": {
+                "type": "object",
+                "description": "Each arm's cumulative counts at this look.",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "visitors": {"type": "integer", "minimum": 0},
+                        "conversions": {"type": "integer", "minimum": 0},
+                        "revenue_sum": {"type": "number"},
+                        "numerator_sum": {"type": "number"},
+                        "denominator_sum": {"type": "number"},
+                    },
+                    "required": ["visitors"],
+                    "additionalProperties": False,
+                },
+            },
+            "n_total": {"type": "integer", "minimum": 1},
+            "information_fraction": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "n_total / max_n_total; at or past 1 at the final look.",
+            },
+            "alpha_spent": {
+                "type": "number",
+                "minimum": 0,
+                "exclusiveMaximum": 1,
+                "description": "Cumulative alpha spent per comparison by this look.",
+            },
+            "critical_value": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "description": (
+                    "The look's two-sided boundary on |z|, or null when it had no alpha to "
+                    "spend (it could not reject)."
+                ),
+            },
+            "comparisons": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "z": {"type": "number"},
+                        "repeated_p_value": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1,
+                            "description": "This look's own repeated p-value, unadjusted.",
+                        },
+                        "p_value": {"type": "number", "minimum": 0, "maximum": 1},
+                        "significant": {"type": "boolean"},
+                        "absolute_lift": {"type": "number"},
+                        "ci_low": interval,
+                        "ci_high": interval,
+                        "running_ci_low": interval,
+                        "running_ci_high": interval,
+                    },
+                    "required": [
+                        "z",
+                        "repeated_p_value",
+                        "p_value",
+                        "significant",
+                        "absolute_lift",
+                        "ci_low",
+                        "ci_high",
+                        "running_ci_low",
+                        "running_ci_high",
+                    ],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": [
+            "look_number",
+            "timestamp",
+            "arms",
+            "n_total",
+            "information_fraction",
+            "alpha_spent",
+            "critical_value",
+            "comparisons",
+        ],
+        "additionalProperties": False,
+    }
+
+
+def _group_sequential_settings_schema() -> dict[str, Any]:
+    """``analysis_settings.group_sequential``: this look's boundary and history."""
+    treatment_map = {"type": "object"}
+    return {
+        "type": "object",
+        "description": (
+            "Set with --method group-sequential, null otherwise. A treatment is significant "
+            "once |z| reached the boundary at this or an earlier look; raw_p_value is its "
+            "smallest repeated p-value across looks."
+        ),
+        "properties": {
+            "spending": {"type": "string", "enum": ["obrien-fleming", "pocock"]},
+            "max_n_total": {"type": "integer", "minimum": 2},
+            "look_number": {"type": "integer", "minimum": 1},
+            "n_total": {"type": "integer", "minimum": 1},
+            "information_fraction": {"type": "number", "exclusiveMinimum": 0},
+            "final_look": {
+                "type": "boolean",
+                "description": "n_total reached max_n_total: no further looks are allowed.",
+            },
+            "alpha_per_comparison": {"type": "number", "exclusiveMinimum": 0},
+            "alpha_spent": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Cumulative alpha spent per comparison by this look.",
+            },
+            "critical_value": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "description": (
+                    "This look's two-sided boundary on |z| at alpha_per_comparison, or null "
+                    "when the look has no alpha to spend."
+                ),
+            },
+            "previous_looks": {"type": "array", "items": _group_sequential_look_schema()},
+            "repeated_p_values": {
+                **treatment_map,
+                "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1},
+                "description": "This look's own repeated p-value per treatment, unadjusted.",
+            },
+            "first_crossing_look": {
+                **treatment_map,
+                "additionalProperties": {"type": ["integer", "null"], "minimum": 1},
+                "description": "The look at which each treatment first crossed, or null.",
+            },
+            "running_intervals": {
+                **treatment_map,
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "ci_low": {"type": ["number", "null"]},
+                        "ci_high": {"type": ["number", "null"]},
+                    },
+                    "required": ["ci_low", "ci_high"],
+                    "additionalProperties": False,
+                },
+                "description": (
+                    "The intersection of the repeated confidence intervals of every look so "
+                    "far, per treatment (null when they do not overlap)."
+                ),
+            },
+        },
+        "required": [
+            "spending",
+            "max_n_total",
+            "look_number",
+            "n_total",
+            "information_fraction",
+            "final_look",
+            "alpha_per_comparison",
+            "alpha_spent",
+            "critical_value",
+            "previous_looks",
+            "repeated_p_values",
+            "first_crossing_look",
+            "running_intervals",
         ],
         "additionalProperties": False,
     }
@@ -853,11 +1028,13 @@ def build_analyze_input_schema() -> dict[str, Any]:
             },
             "method": {
                 "type": ["string", "null"],
-                "enum": ["bayesian", "sequential", "fixed", None],
+                "enum": ["bayesian", "sequential", "fixed", "group-sequential", None],
                 "default": "bayesian",
                 "description": (
-                    "Inference method: 'bayesian', 'sequential' (always-valid mSPRT), or "
-                    "'fixed' (single-look frequentist)."
+                    "Inference method: 'bayesian', 'sequential' (always-valid mSPRT), "
+                    "'fixed' (single-look frequentist), or 'group-sequential' (a few planned "
+                    "looks with Lan-DeMets alpha-spending boundaries; needs --state and, at the "
+                    "first look, --max-n-total)."
                 ),
             },
             "primary_metric": {
@@ -1324,6 +1501,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         ),
                     },
                     "sequential_state": _nullable(_sequential_state_settings_schema()),
+                    "group_sequential": _nullable(_group_sequential_settings_schema()),
                     "config_source": {
                         "type": ["string", "null"],
                         "description": (
@@ -1374,6 +1552,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "input_interpretation",
                     "input_hash",
                     "sequential_state",
+                    "group_sequential",
                     "config_source",
                     "look_id",
                     "run_at",
@@ -1880,7 +2059,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
         "properties": {
             "schema_version": {"type": "string", "const": SCHEMA_VERSION},
             "experiment_name": {"type": "string"},
-            "method": {"type": "string", "enum": ["bayesian", "sequential", "fixed"]},
+            "method": {
+                "type": "string",
+                "enum": ["bayesian", "sequential", "fixed", "group-sequential"],
+            },
             "analysis_settings": {"$ref": "#/$defs/AnalysisSettings"},
             "control_variant": {"type": "string"},
             "comparisons": {
@@ -1964,7 +2146,10 @@ def build_validate_output_schema() -> dict[str, Any]:
             "schema_version": {"type": "string", "const": SCHEMA_VERSION},
             "valid": {"type": "boolean", "const": True},
             "experiment_name": {"type": "string"},
-            "method": {"type": "string", "enum": ["bayesian", "sequential", "fixed"]},
+            "method": {
+                "type": "string",
+                "enum": ["bayesian", "sequential", "fixed", "group-sequential"],
+            },
             "primary_metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
             "control_variant": {"type": "string"},
             "variants": {
@@ -2052,7 +2237,7 @@ def build_duration_input_schema() -> dict[str, Any]:
             },
             "method": {
                 "type": "string",
-                "enum": ["sequential", "fixed", "bayesian"],
+                "enum": ["sequential", "fixed", "bayesian", "group-sequential"],
                 "description": (
                     "Duration planning method. No default: set it here or pass --method."
                 ),
@@ -2145,14 +2330,19 @@ def build_duration_input_schema() -> dict[str, Any]:
                 "exclusiveMinimum": 0,
                 "exclusiveMaximum": 1,
                 "default": 0.05,
-                "description": "Family-wise alpha (sequential and fixed methods only).",
+                "description": (
+                    "Family-wise alpha (sequential, fixed and group-sequential methods only)."
+                ),
             },
             "power": {
                 "type": "number",
                 "exclusiveMinimum": 0,
                 "exclusiveMaximum": 1,
                 "default": 0.8,
-                "description": "Target statistical power (sequential and fixed methods only).",
+                "description": (
+                    "Target statistical power (sequential, fixed and group-sequential methods "
+                    "only)."
+                ),
             },
             "sequential_tau": {
                 "type": "number",
@@ -2160,6 +2350,24 @@ def build_duration_input_schema() -> dict[str, Any]:
                 "description": (
                     "mSPRT mixing parameter (sequential method only). Defaults to 10% of the "
                     "average planned rate or mean, the rule analyze uses."
+                ),
+            },
+            "looks": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 5,
+                "description": (
+                    "Planned looks at equal fractions of the maximum sample size "
+                    "(group-sequential method only)."
+                ),
+            },
+            "spending": {
+                "type": "string",
+                "enum": ["obrien-fleming", "pocock"],
+                "default": "obrien-fleming",
+                "description": (
+                    "Lan-DeMets alpha-spending function (group-sequential method only)."
                 ),
             },
             "prob_threshold": {
@@ -2221,7 +2429,7 @@ def build_duration_output_schema() -> dict[str, Any]:
             "schema_version": {"type": "string", "const": SCHEMA_VERSION},
             "method": {
                 "type": "string",
-                "enum": ["sequential", "fixed_horizon", "bayesian"],
+                "enum": ["sequential", "fixed_horizon", "bayesian", "group-sequential"],
             },
             "estimated_days": {
                 "type": ["number", "null"],
@@ -2529,6 +2737,68 @@ def build_sequential_state_schema() -> dict[str, Any]:
     }
 
 
+def build_group_sequential_state_schema() -> dict[str, Any]:
+    """Return the JSON Schema for the ``ablift analyze --method group-sequential --state`` file."""
+    sequential = build_sequential_state_schema()["properties"]
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": (
+            f"https://ablift.dev/schemas/state/v{STATE_SCHEMA_VERSION}/group-sequential-state.json"
+        ),
+        "title": "ablift group-sequential state file",
+        "description": (
+            "The file 'ablift analyze --method group-sequential --state PATH' reads and "
+            "rewrites: the experiment's configuration and plan from its first look, and every "
+            f"look since. Versioned by state_schema_version ({STATE_SCHEMA_VERSION!r}), "
+            "separately from the output schema_version."
+        ),
+        "type": "object",
+        "properties": {
+            "state_schema_version": sequential["state_schema_version"],
+            "method": {"type": "string", "const": "group-sequential"},
+            "experiment_name": sequential["experiment_name"],
+            "primary_metric": sequential["primary_metric"],
+            "alpha": sequential["alpha"],
+            "correction": {"type": "string", "enum": ["none", "bonferroni"]},
+            "control_variant": sequential["control_variant"],
+            "cuped": sequential["cuped"],
+            "cuped_settings": sequential["cuped_settings"],
+            "treatments": sequential["treatments"],
+            "spending": {
+                "type": "string",
+                "enum": ["obrien-fleming", "pocock"],
+                "description": "The Lan-DeMets alpha-spending function, fixed at the first look.",
+            },
+            "max_n_total": {
+                "type": "integer",
+                "minimum": 2,
+                "description": (
+                    "The planned maximum visitors across all arms, fixed at the first look; "
+                    "each look's information fraction is its n_total over it."
+                ),
+            },
+            "created_at": sequential["created_at"],
+            "looks": {"type": "array", "minItems": 1, "items": _group_sequential_look_schema()},
+        },
+        "required": [
+            "state_schema_version",
+            "method",
+            "experiment_name",
+            "primary_metric",
+            "alpha",
+            "correction",
+            "control_variant",
+            "cuped",
+            "treatments",
+            "spending",
+            "max_n_total",
+            "created_at",
+            "looks",
+        ],
+        "additionalProperties": False,
+    }
+
+
 _SCHEMA_BUILDERS = {
     "analyze-input": build_analyze_input_schema,
     "analyze-output": build_analyze_output_schema,
@@ -2540,6 +2810,7 @@ _SCHEMA_BUILDERS = {
     "did-output": build_did_output_schema,
     "did-validate-output": build_did_validate_output_schema,
     "sequential-state": build_sequential_state_schema,
+    "group-sequential-state": build_group_sequential_state_schema,
 }
 
 

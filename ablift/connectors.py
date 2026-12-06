@@ -2010,6 +2010,8 @@ _DURATION_FIELDS: dict[str, type] = {
     "alpha": float,
     "power": float,
     "sequential_tau": float,
+    "looks": int,
+    "spending": str,
     "prob_threshold": float,
     "max_expected_loss": float,
     "max_relative_expected_loss": float,

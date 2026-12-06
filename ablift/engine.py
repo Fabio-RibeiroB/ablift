@@ -40,6 +40,7 @@ from .frequentist import student_t_ppf as student_t_ppf
 from .frequentist import student_t_two_sided_p as student_t_two_sided_p
 from .frequentist import two_proportion_test as two_proportion_test
 from .frequentist import welch_t_test_from_moments as welch_t_test_from_moments
+from .group_sequential import GroupSequentialHistory
 from .models import (
     SCHEMA_VERSION,
     AnalysisInput,
@@ -282,10 +283,7 @@ def _validate_analysis_input(
     inp: AnalysisInput, *, history: LookHistory | None = None
 ) -> dict[str, Any]:
     validate_input(inp)
-    if history is not None and inp.method != "sequential":
-        raise ValueError("A sequential state file only applies when method is 'sequential'.")
-    if history is not None and inp.strata:
-        raise ValueError("Stratified analysis cannot be combined with a sequential state file.")
+    _check_history(inp, history)
     control, treatments = _split_arms(inp.variants)
 
     cuped_arms: dict[str, CupedArm] | None = None
@@ -354,6 +352,19 @@ def _validate_analysis_input(
     }
 
 
+def _check_history(inp: AnalysisInput, history: LookHistory | None) -> None:
+    """Reject a state file the method does not use, or one of the other method's."""
+    if isinstance(history, GroupSequentialHistory):
+        if inp.method != "group-sequential":
+            raise ValueError(
+                "A group-sequential state file only applies when method is 'group-sequential'."
+            )
+    elif history is not None and inp.method != "sequential":
+        raise ValueError("A sequential state file only applies when method is 'sequential'.")
+    if history is not None and inp.strata:
+        raise ValueError("Stratified analysis cannot be combined with a sequential state file.")
+
+
 def analyze(
     inp: AnalysisInput,
     *,
@@ -412,10 +423,13 @@ def _analyze(
             inp, decision_policy=DecisionPolicy(enabled=False, thresholds=None, source="none")
         )
     validate_input(inp)
-    if history is not None and inp.method != "sequential":
-        raise ValueError("A sequential state file only applies when method is 'sequential'.")
-    if history is not None and inp.strata:
-        raise ValueError("Stratified analysis cannot be combined with a sequential state file.")
+    _check_history(inp, history)
+    group_sequential = history if isinstance(history, GroupSequentialHistory) else None
+    if inp.method == "group-sequential" and group_sequential is None:
+        raise ValueError(
+            "Method 'group-sequential' needs a state file (--state PATH): each look's boundary "
+            "depends on the looks before it."
+        )
     control, treatments = _split_arms(inp.variants)
 
     cuped_arms: dict[str, CupedArm] | None = None
@@ -426,10 +440,21 @@ def _analyze(
     guardrail_results = evaluate_guardrails(inp)
     guardrails_passed = all(g.passed for g in guardrail_results)
     srm_result = evaluate_srm(inp.variants, expected_split=inp.expected_split)
-    sequential_taus = history.sequential_taus() if history is not None else None
-    comparisons, bayesian_arms = _run_metric_comparisons(
-        inp, control, treatments, cuped_arms=cuped_arms, sequential_taus=sequential_taus
+    sequential_taus = (
+        history.sequential_taus() if history is not None and group_sequential is None else None
     )
+    comparisons, bayesian_arms = _run_metric_comparisons(
+        inp,
+        control,
+        treatments,
+        cuped_arms=cuped_arms,
+        sequential_taus=sequential_taus,
+        critical_value=group_sequential.critical_value if group_sequential else None,
+    )
+    group_sequential_state: dict[str, Any] | None = None
+    if group_sequential is not None:
+        group_sequential.decide(comparisons, effective_correction(inp))
+        group_sequential_state = group_sequential.look_settings(comparisons)
     decision_e_values: dict[str, float] | None = None
     sequential_state: dict[str, Any] | None = None
     if history is not None and sequential_taus is not None:
@@ -537,6 +562,7 @@ def _analyze(
         inp, input_interpretation=input_interpretation, cuped_arms=cuped_arms
     )
     analysis_settings.sequential_state = sequential_state
+    analysis_settings.group_sequential = group_sequential_state
     result = AnalysisResult(
         experiment_name=inp.experiment_name,
         method=inp.method,
@@ -628,7 +654,7 @@ def build_analysis_settings(
             "n_comparisons": n_comparisons,
             "alpha_per_comparison": interval_alpha(inp.alpha, n_comparisons, correction),
         }
-        if inp.method in {"sequential", "fixed"}
+        if inp.method in {"sequential", "fixed", "group-sequential"}
         else {
             "correction": "none",
             "n_comparisons": n_comparisons,

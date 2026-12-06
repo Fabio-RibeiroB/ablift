@@ -23,6 +23,7 @@ from .cli_config import (
     _OUT_OF_MEMORY,
     BAYES,
     FIXED_SEQ,
+    GROUP_SEQ,
     IO,
     METHOD,
     RECS,
@@ -49,6 +50,7 @@ from .cli_planning import duration, power
 from .jsonio import loads_json
 from .models import SCHEMA_VERSION, VariantInput
 from .schemas import SCHEMA_NAMES, get_all_schemas, get_schema
+from .state import LookHistory
 
 ANALYZE_EPILOG = """\b
 Examples:
@@ -327,12 +329,13 @@ cli.add_command(power)
 @_option(
     METHOD,
     "--method",
-    type=click.Choice(["bayesian", "sequential", "fixed"]),
+    type=click.Choice(["bayesian", "sequential", "fixed", "group-sequential"]),
     default=None,
     help=(
-        "Statistical method: 'bayesian', 'sequential' (always-valid mSPRT), or "
-        "'fixed' (fixed-horizon frequentist, valid only for a single planned look). "
-        "[default: bayesian]"
+        "Statistical method: 'bayesian', 'sequential' (always-valid mSPRT), "
+        "'fixed' (fixed-horizon frequentist, valid only for a single planned look), or "
+        "'group-sequential' (a few planned looks with alpha-spending boundaries; needs "
+        "--state). [default: bayesian]"
     ),
 )
 @_option(
@@ -511,6 +514,28 @@ cli.add_command(power)
     ),
 )
 @_option(
+    GROUP_SEQ,
+    "--max-n-total",
+    "max_n_total",
+    type=click.IntRange(min=2),
+    default=None,
+    help=(
+        "Planned maximum visitors across all arms (n_total from 'ablift duration --method "
+        "group-sequential'); each look's information fraction is its visitors over it. Needed "
+        "at the first look, then recorded in --state."
+    ),
+)
+@_option(
+    GROUP_SEQ,
+    "--spending",
+    type=click.Choice(["obrien-fleming", "pocock"]),
+    default=None,
+    help=(
+        "Lan-DeMets alpha-spending function, fixed at the first look: 'obrien-fleming' spends "
+        "almost nothing early, 'pocock' evenly. [default: obrien-fleming]"
+    ),
+)
+@_option(
     SEQ,
     "--force",
     "force",
@@ -644,6 +669,8 @@ def analyze(
     correction: str | None,
     sequential_tau: float | None,
     state_path: str | None,
+    max_n_total: int | None,
+    spending: str | None,
     force: bool,
     samples: int | None,
     random_seed: int | None,
@@ -845,7 +872,21 @@ def analyze(
         prior_nig=prior_nig,
         rope=rope,
         aa_resamples=aa_resamples,
+        max_n_total=max_n_total,
+        spending=spending,
+        validate_only=validate_only,
+        force=force,
     )
+
+    def load_history() -> LookHistory:
+        assert state_path is not None
+        if effective_method == "group-sequential":
+            from .group_sequential import GroupSequentialHistory
+
+            return GroupSequentialHistory.open(
+                state_path, max_n_total=max_n_total, spending=spending
+            )
+        return LookHistory.load(state_path)
 
     try:
         if aa_resamples is not None:
@@ -862,9 +903,8 @@ def analyze(
             history = None
             if state_path is not None:
                 from .engine import effective_correction
-                from .state import LookHistory
 
-                history = LookHistory.load(state_path)
+                history = load_history()
                 history.check(inp, correction=effective_correction(inp), force=force)
             validation = validate_analysis_input(inp, history=history)
             validation["config_source"] = config_source
@@ -891,9 +931,8 @@ def analyze(
                 )
         else:
             from .engine import effective_correction
-            from .state import LookHistory
 
-            history = LookHistory.load(state_path)
+            history = load_history()
             history.check(inp, correction=effective_correction(inp), force=force)
             result = run_analysis(inp, history=history)
             state_json = history.record(inp, result, correction=effective_correction(inp))
