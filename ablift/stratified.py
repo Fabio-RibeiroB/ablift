@@ -221,7 +221,7 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
         s_control, s_treatments = _split_arms(s_vars)
         stratum_controls.append(s_control)
         stratum_treatments_list.append(s_treatments)
-        s_srm = evaluate_srm(s_vars, expected_split=inp.expected_split)
+        s_srm = evaluate_srm(s_vars, expected_split=inp.expected_split, n_strata=n_strata)
         if not s_srm.passed:
             any_stratum_srm_failed = True
 

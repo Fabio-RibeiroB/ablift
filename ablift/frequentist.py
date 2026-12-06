@@ -36,10 +36,32 @@ if TYPE_CHECKING:
     from .state import TauPins
 
 
+# An SRM check fails below this p-value.
+SRM_THRESHOLD = 0.001
+
+
+def stratum_srm_threshold(n_strata: int) -> float:
+    """The SRM p-value cutoff for each of ``n_strata`` strata: ``SRM_THRESHOLD / n_strata``.
+
+    Any failing stratum gates the recommendation and ``--aa``, so the gate is one test of
+    "no stratum is mismatched" across the whole family. Bonferroni keeps the chance that a
+    correctly split experiment trips it at or below ``SRM_THRESHOLD`` for any number of strata,
+    where an uncorrected cutoff gives ``1 - (1 - SRM_THRESHOLD) ** n_strata``.
+    """
+    return SRM_THRESHOLD / max(n_strata, 1)
+
+
 def evaluate_srm(
     variants: list[VariantInput],
     expected_split: list[float] | dict[str, float] | None = None,
+    *,
+    n_strata: int = 1,
 ) -> SrmResult:
+    """Chi-square SRM check of ``variants`` against the expected split.
+
+    ``n_strata`` is the number of strata this check is one of (1 for the pooled check); it
+    sets the cutoff to ``stratum_srm_threshold(n_strata)``.
+    """
     for variant in variants:
         check_count_magnitude(variant.visitors, f"visitors for {variant.name}")
     proportions = resolve_expected_proportions(variants, expected_split)
@@ -51,7 +73,14 @@ def evaluate_srm(
         if exp > 0:
             chi2 += ((obs - exp) ** 2) / exp
     p_value = chi2_survival(chi2, max(len(observed) - 1, 1))  # already in [0, 1]
-    passed = p_value >= 0.001
+    threshold = stratum_srm_threshold(n_strata)
+    passed = p_value >= threshold
+    cutoff = (
+        f"{threshold:.3g}, the SRM threshold"
+        if n_strata <= 1
+        else f"{threshold:.3g}, the SRM threshold for each of {n_strata} strata "
+        f"({SRM_THRESHOLD:.3g} / {n_strata})"
+    )
     return SrmResult(
         passed=passed,
         p_value=p_value,
@@ -59,9 +88,9 @@ def evaluate_srm(
         expected=expected,
         expected_proportions=proportions,
         reason=(
-            f"No strong SRM evidence: p = {p_value:.3g} >= 0.001, the SRM threshold."
+            f"No strong SRM evidence: p = {p_value:.3g} >= {cutoff}."
             if passed
-            else f"Potential sample ratio mismatch: p = {p_value:.3g} < 0.001, the SRM threshold."
+            else f"Potential sample ratio mismatch: p = {p_value:.3g} < {cutoff}."
         ),
     )
 
