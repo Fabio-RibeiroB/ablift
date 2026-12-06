@@ -222,9 +222,8 @@ def _parse_submetric_variants(
                 f"Expected: {', '.join(primary_by_name)}."
             )
         if row_copy.get("visitors") is None:
-            row_copy["visitors"] = _quantile_count(row_copy) if metric == "quantile" else None
-            if row_copy["visitors"] is None:
-                row_copy["visitors"] = primary.visitors
+            count = _quantile_count(row_copy) if metric == "quantile" else None
+            row_copy["visitors"] = primary.visitors if count is None else count
         _check_optional_flag(row_copy.get("is_control"), f"{label} variant {name!r}")
         if "is_control" not in row_copy or row_copy["is_control"] is None:
             row_copy["is_control"] = primary.is_control
@@ -1435,7 +1434,7 @@ def compute_input_hash(inp: AnalysisInput) -> str:
     if inp.quantile is not None:
         canonical_payload["quantile"] = inp.quantile
     if inp.strata:
-        canonical_payload["strata"] = [asdict(s) for s in inp.strata]
+        canonical_payload["strata"] = [_hashed(s) for s in inp.strata]
     if inp.covariate_names is not None:
         canonical_payload["covariate_names"] = list(inp.covariate_names)
     if inp.cross_fit_cuped is not None:

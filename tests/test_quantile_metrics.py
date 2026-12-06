@@ -525,3 +525,29 @@ def test_interval_coverage_is_near_nominal_on_skewed_data(
         hits += abs(qt - qc - true_diff) <= z * math.sqrt(vc + vt)
     coverage = hits / reps
     assert 0.935 <= coverage <= 0.975, (name, coverage)
+
+
+def test_inputs_without_quantiles_keep_their_input_hash() -> None:
+    """The new fields are left out of the hash when unset, so the hashes of existing inputs,
+    sub-metrics and strata included, are the ones earlier releases computed."""
+    result = CliRunner().invoke(cli, ["example-input"])
+    example = json.loads(result.output)
+    stratified = {
+        "method": "fixed",
+        "strata": [
+            {
+                "name": name,
+                "variants": [
+                    {"name": "control", "visitors": 5000, "conversions": c, "is_control": True},
+                    {"name": "t", "visitors": 5000, "conversions": t, "is_control": False},
+                ],
+            }
+            for name, c, t in (("m", 200, 260), ("d", 400, 410))
+        ],
+    }
+    assert compute_input_hash(parse_payload(example)) == (
+        "sha256:12e12112efc15977578b31055531bbb9d83e74b097cc97987954bc3d8c762e8b"
+    )
+    assert compute_input_hash(parse_payload(stratified)) == (
+        "sha256:6409b64e53fd5b32c810f39712c977aaf90e59b089a8efc475bb73df2b028f43"
+    )
