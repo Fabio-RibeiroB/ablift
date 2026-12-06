@@ -439,7 +439,9 @@ Notes:
 
 ## Reusable project config
 
-Use `[tool.ablift]` in `pyproject.toml` (read from the current directory) when you want one decision policy and one set of inference settings reused across analyses in the project. `ablift analyze` reads all analysis defaults; `ablift duration` and `ablift power` read only the optional `cuped_r_squared` planning default (which `analyze` ignores).
+Use `[tool.ablift]` in `pyproject.toml` (read from the current directory) when you want one decision policy and one set of inference settings reused across analyses in the project. `ablift analyze` reads all analysis defaults; `ablift duration` and `ablift power` read only the optional `cuped_r_squared` planning default (which `analyze` ignores). Every command checks the whole table the same way: a file that does not parse, a `tool` or `tool.ablift` that is not a table, an unknown key (a typo such as `methd`), or a value of the wrong TOML type exits `1` with an error naming the file and the key. Pass `--no-config` (on `analyze`, `duration` and `power`) to run without the file.
+
+The keys and the value types they take are `experiment_name`, `method`, `primary_metric`, `correction`, `secondary_correction`, `cuped_missing`, `covariate_column` and `stratum_column` (strings); `alpha`, `quantile`, `sequential_tau`, `winsorize` and `cuped_r_squared` (numbers); `samples`, `random_seed`, `cuped_folds` and `bootstrap_samples` (integers); `winsorize_covariates` (boolean); `guardrails` and `secondary_metrics` (arrays); `priors`, `decision_policy` and `decision_thresholds` (tables); `rope` and `expected_split` (array or table); and `columns` (string or table). Each value is then checked the way the same field in a JSON input or CLI flag is.
 
 ```toml
 [tool.ablift]

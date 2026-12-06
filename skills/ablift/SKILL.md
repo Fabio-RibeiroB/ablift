@@ -57,7 +57,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian|group-sequentia
 - Tag scheduled looks with `--look-id <id>` (echoed in `analysis_settings.look_id` alongside deterministic `analysis_settings.input_hash` and CLI `analysis_settings.run_at`). The tag is safe on a single planned Bayesian look; it still adds `fixed_horizon_peeking` under `--method fixed`.
 - Pass `--recommend` only when an automated verdict (`recommendation.action`) is wanted; otherwise `recommendation` is `null` by design so you evaluate against the user's own criteria.
 - Quote `recommendation.evidence` by its `kind`: `probability_beats_control` is a posterior probability; `p_value`, `always_valid_p_value`, `repeated_p_value` and `srm_p_value` are p-values, never "confidence" or a chance the effect is real; `rule` has no value.
-- Pass `--no-config` whenever you want a self-contained, reproducible run unaffected by any `./pyproject.toml` `[tool.ablift]` defaults, and check `analysis_settings.config_source`.
+- Pass `--no-config` (`analyze`, `duration`, `power`) whenever you want a self-contained, reproducible run unaffected by any `./pyproject.toml` `[tool.ablift]` defaults, and check `analysis_settings.config_source`. A malformed `[tool.ablift]` (parse error, unknown key, wrongly typed value) exits `1` naming the file and key in every command.
 
 ## Sharp edges
 

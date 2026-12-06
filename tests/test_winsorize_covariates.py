@@ -255,7 +255,8 @@ def test_invalid_config_value_is_rejected(
         path.write_text(json.dumps({"variants": variants}), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(cli, ["analyze", str(path)])
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
+    assert "winsorize_covariates" in result.output
 
 
 def test_winsorize_covariates_works_with_cuped_missing_indicator() -> None:

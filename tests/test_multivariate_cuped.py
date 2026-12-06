@@ -1765,7 +1765,7 @@ class TestCupedConfig:
     ) -> None:
         (tmp_path / "pyproject.toml").write_text(
             "[tool.ablift]\ncuped_r_squared = 0.5\n[tool.ablift.decision_policy]\n"
-            "max_expected_loss = 0.1\nmax_relative_expected_loss = 0.1\n",
+            "enabled = true\nmax_relative_expected_loss = 0.1\n",
             encoding="utf-8",
         )
         monkeypatch.chdir(tmp_path)

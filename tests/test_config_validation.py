@@ -141,6 +141,6 @@ def test_fuzz_value_types_for_every_documented_key(project, command, key):
         result, path = run(project, f"[tool.ablift]\n{key} = {literal}\n", COMMANDS[command])
         if kind in DOCUMENTED_KEYS[key]:
             assert result.exit_code in (0, 1, 2), result.output
-            assert "Unknown" not in result.output, result.output
+            assert "has unknown key" not in result.output, result.output
         else:
             assert_config_error(result, path, key)
