@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import sys
 from collections.abc import Sequence
+from decimal import Decimal
 from statistics import NormalDist
 from typing import Any, Literal, NamedTuple
 
@@ -11,6 +12,15 @@ import numpy as np
 # Largest supported magnitude of a sum or sum of squares: its square (and the product of two
 # of them, as in the Cauchy-Schwarz and variance checks) must stay below the largest double.
 MAX_AGGREGATE_MAGNITUDE = 1e150
+
+
+def interval_level(alpha: float) -> float:
+    """``1 - alpha`` without binary rounding noise: 0.93 at alpha 0.07, not 0.9299999999999999.
+
+    Subtracts in decimal from alpha's shortest repr, so the level reads as the alpha the caller
+    typed. Alpha below float precision gives 1.0.
+    """
+    return float(Decimal(1) - Decimal(repr(float(alpha))))
 
 
 def _describe_number(value: float) -> str:

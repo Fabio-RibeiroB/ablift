@@ -18,6 +18,7 @@ from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
     compute_cross_fitted_cuped,
+    interval_level,
     row_level_cuped_moments,
     row_level_tail_diagnostics,
     winsorize_pooled,
@@ -1144,12 +1145,13 @@ def _build_payload_from_row_level(
                 method = defaults.get("method") or "bayesian"
                 raw_alpha = defaults.get("alpha")
                 alpha = 0.05 if raw_alpha is None else float(raw_alpha)
-                # Match the comparison intervals: 1 - alpha_per_comparison. Bayesian stays at 95%.
+                # Match the comparison intervals: 1 - alpha_per_comparison, or the Bayesian
+                # credible level 1 - alpha (Bayesian mode applies no correction).
                 if method in {"fixed", "sequential"}:
                     correction = defaults.get("correction") or "bonferroni"
                     alpha_boot = interval_alpha(alpha, len(treatment_names), correction)
                 else:
-                    alpha_boot = 0.05
+                    alpha_boot = alpha
                 raw_seed = defaults.get("random_seed")
                 base_seed = 7 if raw_seed is None else int(raw_seed)
                 control_arr = arrays[control_names[0]]
@@ -1174,7 +1176,7 @@ def _build_payload_from_row_level(
                         "ci_low": lo,
                         "ci_high": hi,
                         "n_bootstrap": int(bootstrap_samples),
-                        "confidence_level": float(1.0 - alpha_boot),
+                        "confidence_level": interval_level(alpha_boot),
                     }
                 extra_interpretation["bootstrap_ci"] = boot_ci
 

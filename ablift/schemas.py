@@ -522,14 +522,14 @@ def _comparison_result_schema() -> dict[str, Any]:
                 "type": ["number", "null"],
                 "description": (
                     "Bayesian only; null for other methods and when the relative lift is "
-                    "undefined (control is 0, or its 95% posterior interval contains 0)."
+                    "undefined (control is 0, or its 1 - alpha posterior interval contains 0)."
                 ),
             },
             "relative_ci_high": {
                 "type": ["number", "null"],
                 "description": (
                     "Bayesian only; null for other methods and when the relative lift is "
-                    "undefined (control is 0, or its 95% posterior interval contains 0)."
+                    "undefined (control is 0, or its 1 - alpha posterior interval contains 0)."
                 ),
             },
             "sequential_tau": {
@@ -1145,6 +1145,16 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                 },
                                 "required": ["correction", "error_rate", "n_comparisons"],
                                 "additionalProperties": False,
+                            },
+                            "credible_level": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1,
+                                "description": (
+                                    "Bayesian only: level of every equal-tailed credible "
+                                    "interval, 1 - alpha (Bayesian mode applies no correction; "
+                                    "1.0 only when alpha is below float precision)."
+                                ),
                             },
                         },
                         "required": ["correction", "n_comparisons"],

@@ -469,6 +469,7 @@ def test_bayesian_rejects_a_correction() -> None:
     assert explicit_none.analysis_settings.multiple_comparisons == {
         "correction": "none",
         "n_comparisons": 4,
+        "credible_level": 0.95,
     }
 
 
@@ -801,6 +802,7 @@ def test_cli_bayesian_accepts_an_explicit_none(five_arm_json: Path) -> None:
     assert json.loads(result.output)["analysis_settings"]["multiple_comparisons"] == {
         "correction": "none",
         "n_comparisons": 4,
+        "credible_level": 0.95,
     }
 
 
