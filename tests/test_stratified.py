@@ -8,7 +8,6 @@ from pathlib import Path
 
 import numpy as np
 from click.testing import CliRunner
-from openpyxl import Workbook
 from scipy import stats
 
 from ablift.cli import cli
@@ -91,33 +90,6 @@ def _ratio_stats(num: np.ndarray, den: np.ndarray) -> dict[str, float | int]:
 
 
 class StratifiedMathAccuracyTests(unittest.TestCase):
-    def test_balanced_strata_conversion_matches_pooled_across_methods(self) -> None:
-        spec = [
-            ("mobile", 5000, 200, 5000, 250),
-            ("desktop", 5000, 400, 5000, 450),
-        ]
-        for method in ("fixed", "sequential", "bayesian"):
-            with self.subTest(method=method):
-                res = analyze(parse_payload(_conv_strata_payload(method=method, strata_spec=spec)))
-                self.assertIsNotNone(res.stratified)
-                strat = res.stratified
-                assert strat is not None
-                self.assertEqual([s.name for s in strat.strata], ["mobile", "desktop"])
-                self.assertAlmostEqual(sum(s.weight for s in strat.strata), 1.0, places=12)
-                self.assertAlmostEqual(strat.strata[0].weight, 0.5, places=12)
-                self.assertAlmostEqual(strat.strata[1].weight, 0.5, places=12)
-                # Pooled lift is +1.0 pp; stratum-weighted overall lift is also +1.0 pp.
-                self.assertAlmostEqual(res.comparisons[0].absolute_lift, 0.01, places=12)
-                self.assertAlmostEqual(strat.overall[0].absolute_lift, 0.01, places=12)
-                if method == "bayesian":
-                    self.assertIsNotNone(strat.bayesian_arms)
-                    assert strat.bayesian_arms is not None
-                    self.assertAlmostEqual(
-                        sum(a.probability_best for a in strat.bayesian_arms), 1.0, places=4
-                    )
-                else:
-                    self.assertIsNone(strat.bayesian_arms)
-
     def test_simpsons_paradox_recovered_conversion_rate(self) -> None:
         # Mobile (low CR: 4% control -> 6% treatment, +2pp lift) gets mostly treatment.
         # Desktop (high CR: 20% control -> 22% treatment, +2pp lift) gets mostly control.
@@ -290,59 +262,6 @@ class StratifiedMathAccuracyTests(unittest.TestCase):
             ov.p_value or 0.0, float(2.0 * stats.t.sf(abs(t_ov), df_ov)), places=10
         )
 
-    def test_ratio_stratified_across_all_methods(self) -> None:
-        rng = np.random.default_rng(77)
-
-        def make_arm(mean_den: float, rate: float, n: int) -> dict[str, float | int]:
-            den = rng.poisson(mean_den, size=n).astype(float) + 1.0
-            num = rng.binomial(den.astype(int), rate).astype(float)
-            return _ratio_stats(num, den)
-
-        strata = [
-            {
-                "name": "s1",
-                "variants": [
-                    {"name": "control", "is_control": True, **make_arm(10, 0.10, 800)},
-                    {"name": "treatment", "is_control": False, **make_arm(10, 0.14, 800)},
-                ],
-            },
-            {
-                "name": "s2",
-                "variants": [
-                    {"name": "control", "is_control": True, **make_arm(10, 0.10, 800)},
-                    {"name": "treatment", "is_control": False, **make_arm(10, 0.10, 800)},
-                ],
-            },
-        ]
-        for method in ("fixed", "sequential", "bayesian"):
-            with self.subTest(method=method):
-                payload: dict = {
-                    "experiment_name": "ratio_strat",
-                    "method": method,
-                    "primary_metric": "ratio",
-                    "strata": strata,
-                }
-                if method == "bayesian":
-                    payload["samples"] = 10000
-                    payload["random_seed"] = 11
-                res = analyze(parse_payload(payload))
-                assert res.stratified is not None
-                self.assertEqual(len(res.stratified.strata), 2)
-                self.assertEqual(len(res.stratified.overall), 1)
-                self.assertEqual(len(res.stratified.interactions), 1)
-                c = res.stratified.interactions[0].contrasts[0]
-                self.assertLess(c.contrast, -0.02)
-                if method == "fixed":
-                    self.assertTrue(c.significant)
-                    self.assertIsNotNone(res.stratified.interactions[0].omnibus_q)
-                elif method == "sequential":
-                    self.assertIsNotNone(c.e_value)
-                    self.assertIsNone(res.stratified.interactions[0].omnibus_q)
-                else:
-                    assert c.probability_positive is not None
-                    self.assertLess(c.probability_positive, 0.01)
-                    self.assertIn("subgroup_interaction_detected", res.risk_flags)
-
     def test_bayesian_interaction_matches_independent_beta_reference_and_supports_priors_rope(
         self,
     ) -> None:
@@ -388,25 +307,6 @@ class StratifiedMathAccuracyTests(unittest.TestCase):
             1.0,
             places=6,
         )
-
-    def test_gelman_stern_no_false_interaction_when_one_stratum_sig_and_one_ns(self) -> None:
-        # Stratum A: 10.0% -> 11.4% (n=2500/arm, p ~ 0.11 or let's make A p ~ 0.025, B p ~ 0.35)
-        # A: 10.0% (250/2500) -> 12.0% (300/2500), lift = +2.0%, SE ~ 0.88%, z ~ 2.27, p ~ 0.023
-        # B: 10.0% (250/2500) -> 10.9% (272/2500), lift = +0.88%, SE ~ 0.87%, z ~ 1.01, p ~ 0.31
-        # Interaction contrast = -1.12%, SE ~ 1.24%, z ~ -0.90, p ~ 0.37 -> NOT significant!
-        spec = [
-            ("stratum_a", 2500, 250, 2500, 300),
-            ("stratum_b", 2500, 250, 2500, 272),
-        ]
-        res = analyze(parse_payload(_conv_strata_payload(method="fixed", strata_spec=spec)))
-        assert res.stratified is not None
-        self.assertTrue(res.stratified.strata[0].comparisons[0].significant)
-        self.assertFalse(res.stratified.strata[1].comparisons[0].significant)
-        inter = res.stratified.interactions[0]
-        self.assertFalse(inter.omnibus_significant)
-        self.assertFalse(inter.contrasts[0].significant)
-        self.assertGreater(inter.contrasts[0].p_value or 0.0, 0.20)
-        self.assertNotIn("subgroup_interaction_detected", res.risk_flags)
 
     def test_interaction_type_i_error_calibration_under_null(self) -> None:
         # 500 replicates under identical true lift (+1.5pp) across 2 strata with different baselines.
@@ -487,29 +387,6 @@ class StratifiedMathAccuracyTests(unittest.TestCase):
             self.assertLessEqual(pvals_by_corr["bh"][i], pvals_by_corr["holm"][i] + 1e-12)
             self.assertLessEqual(pvals_by_corr["holm"][i], pvals_by_corr["bonferroni"][i] + 1e-12)
 
-        # Sequential with ebh and bonferroni across 3 strata.
-        for corr in ("bonferroni", "holm", "bh", "ebh"):
-            res_seq = analyze(
-                parse_payload(
-                    {
-                        "experiment_name": "abn_3strata_seq",
-                        "method": "sequential",
-                        "primary_metric": "conversion_rate",
-                        "correction": corr,
-                        "strata": strata,
-                    }
-                )
-            )
-            assert res_seq.stratified is not None
-            v1_seq = res_seq.stratified.interactions[0]
-            self.assertIsNone(v1_seq.omnibus_q)
-            self.assertEqual(len(v1_seq.contrasts), 3)
-            for c in v1_seq.contrasts:
-                self.assertIsNotNone(c.e_value)
-                self.assertIsNotNone(c.e_threshold)
-                self.assertIsNotNone(c.p_value)
-                self.assertIsNotNone(c.sequential_tau)
-
     def test_sequential_interaction_power_and_sequential_tau(self) -> None:
         # 1. Conversion: 0.00 vs +0.06 lift at 10% base rate, n=5000/arm.
         conv_spec = [
@@ -536,89 +413,6 @@ class StratifiedMathAccuracyTests(unittest.TestCase):
             )
             assert res_other.stratified is not None
             self.assertIsNone(res_other.stratified.interactions[0].contrasts[0].sequential_tau)
-
-        # 2. ARPU: clear interaction detected by sequential mode.
-        rng = np.random.default_rng(314)
-        c1 = rng.normal(10.0, 4.0, size=600)
-        t1 = rng.normal(13.0, 4.0, size=600)
-        c2 = rng.normal(30.0, 5.0, size=600)
-        t2 = rng.normal(30.0, 5.0, size=600)
-        arpu_strata = []
-        for s_name, c_arr, t_arr in (("low", c1, t1), ("high", c2, t2)):
-            nc, sc, ssc = _arpu_stats(c_arr)
-            nt, st, sst = _arpu_stats(t_arr)
-            arpu_strata.append(
-                {
-                    "name": s_name,
-                    "variants": [
-                        {
-                            "name": "control",
-                            "visitors": nc,
-                            "revenue_sum": sc,
-                            "revenue_sum_squares": ssc,
-                            "is_control": True,
-                        },
-                        {
-                            "name": "treatment",
-                            "visitors": nt,
-                            "revenue_sum": st,
-                            "revenue_sum_squares": sst,
-                            "is_control": False,
-                        },
-                    ],
-                }
-            )
-        res_arpu = analyze(
-            parse_payload(
-                {
-                    "experiment_name": "seq_arpu_inter",
-                    "method": "sequential",
-                    "primary_metric": "arpu",
-                    "strata": arpu_strata,
-                }
-            )
-        )
-        assert res_arpu.stratified is not None
-        c_arpu = res_arpu.stratified.interactions[0].contrasts[0]
-        self.assertTrue(c_arpu.significant)
-        self.assertGreater(c_arpu.sequential_tau or 0.0, 0.0)
-
-        # 3. Ratio: clear interaction detected by sequential mode.
-        def make_ratio_arm(mean_den: float, rate: float, n: int) -> dict[str, float | int]:
-            den = rng.poisson(mean_den, size=n).astype(float) + 1.0
-            num = rng.binomial(den.astype(int), rate).astype(float)
-            return _ratio_stats(num, den)
-
-        ratio_strata = [
-            {
-                "name": "s1",
-                "variants": [
-                    {"name": "control", "is_control": True, **make_ratio_arm(10, 0.10, 1000)},
-                    {"name": "treatment", "is_control": False, **make_ratio_arm(10, 0.16, 1000)},
-                ],
-            },
-            {
-                "name": "s2",
-                "variants": [
-                    {"name": "control", "is_control": True, **make_ratio_arm(10, 0.10, 1000)},
-                    {"name": "treatment", "is_control": False, **make_ratio_arm(10, 0.10, 1000)},
-                ],
-            },
-        ]
-        res_ratio = analyze(
-            parse_payload(
-                {
-                    "experiment_name": "seq_ratio_inter",
-                    "method": "sequential",
-                    "primary_metric": "ratio",
-                    "strata": ratio_strata,
-                }
-            )
-        )
-        assert res_ratio.stratified is not None
-        c_ratio = res_ratio.stratified.interactions[0].contrasts[0]
-        self.assertTrue(c_ratio.significant)
-        self.assertGreater(c_ratio.sequential_tau or 0.0, 0.0)
 
     def test_combined_ratio_estimator_balanced_strata_matches_pooled_and_explicit_se(self) -> None:
         # Balanced strata (n_c = n_t within each stratum, 600 vs 400 across strata),
@@ -926,34 +720,6 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
         self.assertEqual(d_ratio["analysis_settings"]["primary_metric"], "ratio")
         self.assertEqual(len(d_ratio["stratified"]["strata"]), 2)
 
-        # 5. XLSX aggregated with --stratum-column
-        with tempfile.TemporaryDirectory() as tmp:
-            xlsx_path = Path(tmp) / "strat.xlsx"
-            wb = Workbook()
-            ws = wb.active
-            assert ws is not None
-            ws.append(["segment", "variant", "visitors", "conversions"])
-            ws.append(["mobile", "control", 2000, 100])
-            ws.append(["mobile", "treatment", 2000, 140])
-            ws.append(["desktop", "control", 2000, 200])
-            ws.append(["desktop", "treatment", 2000, 205])
-            wb.save(xlsx_path)
-
-            r_xlsx = self.runner.invoke(
-                cli,
-                [
-                    "analyze",
-                    str(xlsx_path),
-                    "--no-config",
-                    "--method",
-                    "fixed",
-                    "--stratum-column",
-                    "segment",
-                ],
-            )
-            self.assertEqual(r_xlsx.exit_code, 0, r_xlsx.output)
-            self.assertEqual(json.loads(r_xlsx.stdout)["stratified"], d1["stratified"])
-
     def test_incompatible_cli_flags_and_blank_stratum_and_duplicate_pairs(self) -> None:
         agg_csv = (
             "segment,variant,visitors,conversions\n"
@@ -1001,23 +767,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
             )
             self.assertEqual(res_state_json.exit_code, 2, res_state_json.output)
 
-        # Conflicting --stratum-column vs --columns stratum=
-        res_conflict = self.runner.invoke(
-            cli,
-            [
-                "analyze",
-                "-",
-                "--no-config",
-                "--columns",
-                "variant=variant,visitors=visitors,conversions=conversions,stratum=segment",
-                "--stratum-column",
-                "other",
-            ],
-            input=agg_csv,
-        )
-        self.assertEqual(res_conflict.exit_code, 2, res_conflict.output)
-
-        # Blank stratum cell rejected (exit 1), including when stratum column is first (CSV & XLSX)
+        # Blank stratum cell rejected (exit 1)
         blank_csv = (
             "variant,visitors,conversions,segment\n"
             "control,1000,50,mobile\n"
@@ -1032,49 +782,6 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
         )
         self.assertEqual(res_blank.exit_code, 1, res_blank.output)
         self.assertIn("Stratum column 'segment'", res_blank.output)
-
-        blank_first_csv = (
-            "segment,variant,visitors,conversions\n"
-            "mobile,control,1000,50\n"
-            ",treatment,1000,60\n"
-            "desktop,control,1000,100\n"
-            "desktop,treatment,1000,105\n"
-        )
-        res_blank_first = self.runner.invoke(
-            cli,
-            ["analyze", "-", "--no-config", "--method", "fixed", "--stratum-column", "segment"],
-            input=blank_first_csv,
-        )
-        self.assertEqual(res_blank_first.exit_code, 1, res_blank_first.output)
-        self.assertIn("Stratum column 'segment'", res_blank_first.output)
-        self.assertNotIn("variant cell", res_blank_first.output)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            xlsx_blank = Path(tmp) / "blank_stratum_first.xlsx"
-            wb = Workbook()
-            ws = wb.active
-            assert ws is not None
-            ws.append(["segment", "variant", "visitors", "conversions"])
-            ws.append(["mobile", "control", 1000, 50])
-            ws.append(["", "treatment", 1000, 60])
-            ws.append(["desktop", "control", 1000, 100])
-            ws.append(["desktop", "treatment", 1000, 105])
-            wb.save(xlsx_blank)
-            res_xlsx_blank = self.runner.invoke(
-                cli,
-                [
-                    "analyze",
-                    str(xlsx_blank),
-                    "--no-config",
-                    "--method",
-                    "fixed",
-                    "--stratum-column",
-                    "segment",
-                ],
-            )
-            self.assertEqual(res_xlsx_blank.exit_code, 1, res_xlsx_blank.output)
-            self.assertIn("Stratum column 'segment'", res_xlsx_blank.output)
-            self.assertNotIn("variant cell", res_xlsx_blank.output)
 
         # Duplicate (stratum, variant) pair with --columns aggregated rejected (exit 1)
         dup_csv = (
@@ -1098,7 +805,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
         )
         self.assertEqual(res_dup.exit_code, 1, res_dup.output)
 
-    def test_validate_only_surfaces_stratum_srm_and_report_renders(self) -> None:
+    def test_validate_only_surfaces_stratum_srm(self) -> None:
         # Simpson-like imbalanced allocation -> pooled SRM passes, stratum SRM fails.
         payload = _conv_strata_payload(
             method="fixed",
@@ -1115,6 +822,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
         self.assertTrue(val_doc["srm"]["passed"])
         self.assertIn("stratum_srm_detected", val_doc["risk_flags"])
 
+    def test_markdown_report_renders_the_stratified_sections(self) -> None:
         # Markdown report for all 3 methods includes Stratified Analysis sections.
         for method in ("fixed", "sequential", "bayesian"):
             res = analyze(

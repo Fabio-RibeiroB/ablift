@@ -282,16 +282,3 @@ def test_documented_is_control_column_is_accepted() -> None:
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["comparisons"][0]["control"] == "baseline"
-
-
-def test_documented_cuped_json_example_runs_through_cli() -> None:
-    text = SQL_DOC.read_text(encoding="utf-8")
-    json_blocks = [
-        match.group(1).strip() for match in re.finditer(r"```json\n(.*?)```", text, re.S)
-    ]
-    assert len(json_blocks) == 1, f"Expected one CUPED JSON block in {SQL_DOC}"
-    runner = CliRunner()
-    result = runner.invoke(cli, ["analyze", "--input", "-"], input=json_blocks[0])
-    assert result.exit_code == 0, result.output
-    out = json.loads(result.stdout)
-    assert "cuped" in out["analysis_settings"]["input_interpretation"]

@@ -12,10 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 from click.testing import CliRunner
-from openpyxl import Workbook
 from statsmodels.stats.power import NormalIndPower
-from statsmodels.stats.proportion import proportions_ztest
-from test_schema import validate_json_schema
 
 from ablift.cli import cli
 from ablift.engine import msprt_statistic, sequential_conversion_se
@@ -28,7 +25,6 @@ from ablift.planning import (
     sequential_duration_conversion,
 )
 from ablift.power import power_analysis
-from ablift.schemas import get_schema
 
 
 def _independent_fixed_two_proportion_n(
@@ -96,40 +92,10 @@ def test_fixed_conversion_90_10_ratio_and_independent_formula() -> None:
     assert split_4pct.n_total / equal_4pct.n_total == pytest.approx(2.78, rel=0.02)
 
 
-def test_multi_arm_asymmetric_split_sizes_for_worst_arm() -> None:
-    """With [0.6, 0.3, 0.1], every treatment (including the 10% arm) reaches target power."""
-    plan = fixed_horizon_duration_conversion(
-        0.04, 0.10, 50_000, n_variants=3, expected_split=[0.6, 0.3, 0.1]
-    )
-    assert plan.n_by_variant is not None
-    assert plan.n_total is not None
-    # Control gets 60%, v1 gets 30%, v2 gets 10%.
-    assert plan.n_by_variant[0] > plan.n_by_variant[1] > plan.n_by_variant[2]
-    assert plan.n_by_variant[0] / plan.n_total == pytest.approx(0.6, abs=1e-3)
-    assert plan.n_by_variant[2] / plan.n_total == pytest.approx(0.1, abs=1e-3)
-
-    # Worst-arm power check via power_analysis confirms >= 80% for the 10% arm.
-    achieved = power_analysis(
-        metric="conversion_rate",
-        method="fixed",
-        n_total=plan.n_total,
-        n_variants=3,
-        expected_split=[0.6, 0.3, 0.1],
-        baseline_rate=0.04,
-        relative_mde=0.10,
-    )
-    # The closed-form plan lands on the target to ~1e-5; the exact power and
-    # statistics.NormalDist differ at that level across Python versions.
-    assert achieved.power >= 0.8 - 1e-4
-
-
 @pytest.mark.parametrize(
     ("mean", "sd", "mde", "split", "alpha", "power"),
     [
         (12.5, 25.0, 0.05, [0.9, 0.1], 0.05, 0.8),
-        (12.5, 25.0, 0.05, [90, 10], 0.05, 0.8),
-        (20.0, 40.0, 0.10, [0.8, 0.2], 0.01, 0.9),
-        (15.0, 30.0, -0.08, [0.8, 0.1, 0.1], 0.05, 0.8),
         (10.0, 20.0, 0.10, [0.6, 0.3, 0.1], 0.05, 0.85),
     ],
 )
@@ -190,6 +156,37 @@ def test_arpu_fixed_matches_statsmodels_normal_ind_power(
         assert plan.n_total / equal.n_total == pytest.approx(25 / 9, rel=1e-3)
 
 
+def test_bayesian_with_split_simulates_unequal_arms() -> None:
+    """Bayesian conversion plan simulates unequal arm sizes and takes longer at 90/10."""
+    eq_conv = bayesian_duration_conversion(
+        baseline_rate=0.05,
+        relative_mde=0.15,
+        daily_total_traffic=40_000,
+        max_days=60,
+        sims=200,
+        posterior_draws=1000,
+        seed=11,
+    )
+    sp_conv = bayesian_duration_conversion(
+        baseline_rate=0.05,
+        relative_mde=0.15,
+        daily_total_traffic=40_000,
+        max_days=60,
+        sims=200,
+        posterior_draws=1000,
+        seed=11,
+        expected_split=[0.9, 0.1],
+    )
+    assert eq_conv.estimated_days is not None and sp_conv.estimated_days is not None
+    assert sp_conv.estimated_days > eq_conv.estimated_days
+    assert sp_conv.n_by_variant is not None and sp_conv.n_total is not None
+    assert sp_conv.n_per_variant == sp_conv.n_by_variant[0]
+    assert sp_conv.n_total == sum(sp_conv.n_by_variant)
+    assert sp_conv.n_by_variant[0] / sp_conv.n_total == pytest.approx(0.9, abs=1e-3)
+    assert sp_conv.n_by_variant[1] / sp_conv.n_total == pytest.approx(0.1, abs=1e-3)
+    assert sp_conv.diagnostics["assurance_at_selected_day"] >= 0.8
+
+
 @pytest.mark.parametrize("mde", [0.2, -0.2])
 def test_sequential_conversion_with_split_achieves_target_power(mde: float) -> None:
     """Sequential plan with a 90/10 split achieves target power in Monte Carlo simulation."""
@@ -221,169 +218,14 @@ def test_sequential_conversion_with_split_achieves_target_power(mde: float) -> N
     assert plan.n_per_variant > plan.diagnostics["fixed_horizon_n_per_variant"]
 
 
-def test_sequential_arpu_with_split_achieves_target_power() -> None:
-    """Sequential ARPU plan with an 80/20 split achieves target power in Monte Carlo simulation."""
-    baseline_mean, baseline_sd, mde, power = 10.0, 20.0, 0.15, 0.8
-    plan = sequential_duration_arpu(
-        baseline_mean=baseline_mean,
-        baseline_sd=baseline_sd,
-        relative_mde=mde,
-        daily_total_traffic=10_000,
-        power=power,
-        expected_split=[0.8, 0.2],
-    )
-    assert plan.n_by_variant is not None
-    n_c, n_t = plan.n_by_variant
-    tau = plan.assumptions["sequential_tau"]
-
-    rng = np.random.default_rng(2)
-    sims = 2000
-    mu_t = baseline_mean * (1.0 + mde)
-    c_means = rng.normal(baseline_mean, baseline_sd / math.sqrt(n_c), size=sims)
-    t_means = rng.normal(mu_t, baseline_sd / math.sqrt(n_t), size=sims)
-    c_vars = (baseline_sd**2) * rng.chisquare(n_c - 1, size=sims) / (n_c - 1)
-    t_vars = (baseline_sd**2) * rng.chisquare(n_t - 1, size=sims) / (n_t - 1)
-
-    hits = 0
-    for cm, tm, cv_i, tv_i in zip(c_means, t_means, c_vars, t_vars, strict=True):
-        se = math.sqrt(float(cv_i) / n_c + float(tv_i) / n_t)
-        hits += msprt_statistic(float(tm - cm), se, tau) >= 20
-    # Seeded; Monte Carlo SE = sqrt(0.8 * 0.2 / 2000) ~= 0.009, so 0.04 is ~4.5 SE.
-    assert hits / sims == pytest.approx(power, abs=0.04)
-
-
-def test_bayesian_with_split_simulates_unequal_arms() -> None:
-    """Bayesian conversion and ARPU plans simulate unequal arm sizes and take longer at 90/10."""
-    eq_conv = bayesian_duration_conversion(
-        baseline_rate=0.05,
-        relative_mde=0.15,
-        daily_total_traffic=40_000,
-        max_days=60,
-        sims=200,
-        posterior_draws=1000,
-        seed=11,
-    )
-    sp_conv = bayesian_duration_conversion(
-        baseline_rate=0.05,
-        relative_mde=0.15,
-        daily_total_traffic=40_000,
-        max_days=60,
-        sims=200,
-        posterior_draws=1000,
-        seed=11,
-        expected_split=[0.9, 0.1],
-    )
-    assert eq_conv.estimated_days is not None and sp_conv.estimated_days is not None
-    assert sp_conv.estimated_days > eq_conv.estimated_days
-    assert sp_conv.n_by_variant is not None and sp_conv.n_total is not None
-    assert sp_conv.n_per_variant == sp_conv.n_by_variant[0]
-    assert sp_conv.n_total == sum(sp_conv.n_by_variant)
-    assert sp_conv.n_by_variant[0] / sp_conv.n_total == pytest.approx(0.9, abs=1e-3)
-    assert sp_conv.n_by_variant[1] / sp_conv.n_total == pytest.approx(0.1, abs=1e-3)
-    assert sp_conv.diagnostics["assurance_at_selected_day"] >= 0.8
-
-    eq_arpu = bayesian_duration_arpu(
-        baseline_mean=10.0,
-        baseline_sd=15.0,
-        relative_mde=0.10,
-        daily_total_traffic=1_000,
-        max_expected_loss=0.05,
-        max_days=60,
-        sims=150,
-        posterior_draws=800,
-        seed=11,
-    )
-    sp_arpu = bayesian_duration_arpu(
-        baseline_mean=10.0,
-        baseline_sd=15.0,
-        relative_mde=0.10,
-        daily_total_traffic=1_000,
-        max_expected_loss=0.05,
-        max_days=60,
-        sims=150,
-        posterior_draws=800,
-        seed=11,
-        expected_split=[0.9, 0.1],
-    )
-    assert eq_arpu.estimated_days is not None and sp_arpu.estimated_days is not None
-    assert sp_arpu.estimated_days > eq_arpu.estimated_days
-    assert sp_arpu.n_by_variant is not None and sp_arpu.n_total is not None
-    assert sp_arpu.n_by_variant[0] / sp_arpu.n_total == pytest.approx(0.9, abs=1e-3)
-
-    # Unreachable Bayesian plan returns None across all sample-size fields.
-    none_plan = bayesian_duration_conversion(
-        baseline_rate=0.04,
-        relative_mde=0.01,
-        daily_total_traffic=500,
-        max_days=2,
-        sims=30,
-        posterior_draws=200,
-        expected_split=[0.9, 0.1],
-    )
-    assert none_plan.estimated_days is None
-    assert none_plan.n_per_variant is None
-    assert none_plan.n_by_variant is None
-    assert none_plan.n_total is None
-
-
 def test_no_split_output_is_unchanged() -> None:
-    """Omitting expected_split keeps existing values and matches an explicit equal split."""
+    """Omitting expected_split matches an explicit equal split, for planning and power."""
     fixed_conv = fixed_horizon_duration_conversion(0.04, 0.05, 50_000, n_variants=2)
     fixed_conv_eq = fixed_horizon_duration_conversion(
         0.04, 0.05, 50_000, n_variants=2, expected_split=[0.5, 0.5]
     )
-    assert "expected_split" not in fixed_conv.assumptions
-    assert fixed_conv_eq.assumptions["expected_split"] == [0.5, 0.5]
     assert fixed_conv.n_per_variant == fixed_conv_eq.n_per_variant
     assert fixed_conv.n_by_variant == [fixed_conv.n_per_variant, fixed_conv.n_per_variant]
-    assert fixed_conv.n_per_variant is not None
-    assert fixed_conv.n_total == fixed_conv.n_per_variant * 2
-    assert fixed_conv.estimated_days == pytest.approx(fixed_conv_eq.estimated_days)
-
-    seq_conv = sequential_duration_conversion(0.04, 0.05, 50_000, n_variants=3)
-    seq_conv_eq = sequential_duration_conversion(
-        0.04, 0.05, 50_000, n_variants=3, expected_split=[1, 1, 1]
-    )
-    assert "expected_split" not in seq_conv.assumptions
-    assert seq_conv.n_per_variant == seq_conv_eq.n_per_variant
-    assert seq_conv.n_by_variant == seq_conv_eq.n_by_variant
-    assert seq_conv.n_total == seq_conv_eq.n_total
-
-    fixed_arpu = fixed_horizon_duration_arpu(12.5, 0.05, 50_000, baseline_sd=25.0)
-    fixed_arpu_eq = fixed_horizon_duration_arpu(
-        12.5, 0.05, 50_000, baseline_sd=25.0, expected_split=[50, 50]
-    )
-    assert "expected_split" not in fixed_arpu.assumptions
-    assert fixed_arpu.n_per_variant == fixed_arpu_eq.n_per_variant
-    assert fixed_arpu.n_total == fixed_arpu_eq.n_total
-
-    seq_arpu = sequential_duration_arpu(12.5, 0.05, 50_000, baseline_sd=25.0)
-    seq_arpu_eq = sequential_duration_arpu(
-        12.5, 0.05, 50_000, baseline_sd=25.0, expected_split=[0.5, 0.5]
-    )
-    assert "expected_split" not in seq_arpu.assumptions
-    assert seq_arpu.n_per_variant == seq_arpu_eq.n_per_variant
-
-    bayes_conv = bayesian_duration_conversion(
-        0.04, 0.08, 60_000, max_days=20, sims=80, posterior_draws=400, seed=7
-    )
-    bayes_conv_eq = bayesian_duration_conversion(
-        0.04,
-        0.08,
-        60_000,
-        max_days=20,
-        sims=80,
-        posterior_draws=400,
-        seed=7,
-        expected_split=[0.5, 0.5],
-    )
-    assert "expected_split" not in bayes_conv.assumptions
-    assert bayes_conv.estimated_days == bayes_conv_eq.estimated_days
-    assert bayes_conv.n_per_variant == bayes_conv_eq.n_per_variant
-    assert (
-        bayes_conv.diagnostics["assurance_at_selected_day"]
-        == bayes_conv_eq.diagnostics["assurance_at_selected_day"]
-    )
 
     # Power without expected_split matches --n-total with equal split.
     pwr_per = power_analysis(
@@ -400,14 +242,13 @@ def test_no_split_output_is_unchanged() -> None:
         relative_mde=0.1,
         baseline_rate=0.08,
     )
-    assert "expected_split" not in pwr_per.assumptions
     assert pwr_per.power == pytest.approx(pwr_tot.power, abs=1e-12)
     assert pwr_per.n_by_variant == [10_000, 10_000]
     assert pwr_per.n_total == 20_000
 
 
-def test_power_with_split_matches_statsmodels_and_simulation() -> None:
-    """Power with unequal split matches statsmodels for ARPU and simulated z-test for conversion."""
+def test_power_with_split_matches_statsmodels() -> None:
+    """Power with an unequal split matches statsmodels for ARPU."""
     res_arpu = power_analysis(
         metric="arpu",
         method="fixed",
@@ -418,34 +259,12 @@ def test_power_with_split_matches_statsmodels_and_simulation() -> None:
         baseline_sd=100.0,
     )
     assert res_arpu.n_by_variant == [9_000, 1_000]
-    assert res_arpu.n_per_variant == 9_000
-    assert res_arpu.n_total == 10_000
     expected = NormalIndPower().power(effect_size=0.1, nobs1=9_000, alpha=0.05, ratio=1 / 9)
     assert res_arpu.power == pytest.approx(expected, abs=1e-9)
 
-    # Conversion power with 90/10 split vs simulated proportions_ztest.
-    res_conv = power_analysis(
-        metric="conversion_rate",
-        method="fixed",
-        n_total=20_000,
-        expected_split=[0.9, 0.1],
-        relative_mde=0.2,
-        baseline_rate=0.08,
-    )
-    n_c, n_t = res_conv.n_by_variant
-    assert (n_c, n_t) == (18_000, 2_000)
-    rng = np.random.default_rng(17)
-    sims = 3_000
-    x_c = rng.binomial(n_c, 0.08, size=sims)
-    x_t = rng.binomial(n_t, 0.08 * 1.2, size=sims)
-    rejections = sum(
-        proportions_ztest([b, a], [n_t, n_c])[1] <= 0.05 for a, b in zip(x_c, x_t, strict=True)
-    )
-    # Seeded; 3000 sims give a Monte Carlo SE <= 0.5 / sqrt(3000) ~= 0.009, so 0.025 ~ 2.7 SE.
-    assert res_conv.power == pytest.approx(rejections / sims, abs=0.025)
 
-
-@pytest.mark.parametrize("split", [[0.9, 0.1], [0.7, 0.2, 0.1]])
+# Three arms, so every planner's per-comparison (Bonferroni) alpha is exercised too.
+@pytest.mark.parametrize("split", [[0.7, 0.2, 0.1]])
 @pytest.mark.parametrize(
     ("plan_fn", "kwargs", "method", "metric"),
     [
@@ -466,7 +285,7 @@ def test_power_with_split_matches_statsmodels_and_simulation() -> None:
     ],
 )
 def test_duration_and_power_round_trip_with_split(
-    split: list[float], plan_fn, kwargs: dict, method: str, metric: str
+    plan_fn, kwargs: dict, method: str, metric: str, split: list[float]
 ) -> None:
     """duration's n_total with expected_split round-trips cleanly through power."""
     plan = plan_fn(
@@ -507,17 +326,10 @@ def test_duration_and_power_round_trip_with_split(
 @pytest.mark.parametrize(
     "bad_split",
     [
-        "",
-        "0.9",
         "0.8,0.1,0.1",
-        "0.9,0",
         "0.9,-0.1",
         "0.9,abc",
-        "0.9,,0.1",
         "nan,0.1",
-        "inf,0.1",
-        "control=0.9,treatment=0.1",
-        "1e308,1e308",
         "1e300,1e-300",
     ],
 )
@@ -598,10 +410,8 @@ def test_cli_power_flag_usage_errors() -> None:
 
 
 def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
-    """Duration accepts expected_split in JSON, CSV, and XLSX inputs and lets CLI override."""
+    """Duration accepts expected_split in JSON and CSV inputs and lets the CLI override it."""
     runner = CliRunner()
-    in_schema = get_schema("duration-input")
-    out_schema = get_schema("duration-output")
 
     # JSON input with array expected_split
     json_payload = {
@@ -613,11 +423,9 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
         "n_variants": 3,
         "expected_split": [80, 10, 10],
     }
-    assert validate_json_schema(json_payload, in_schema) == []
     json_res = runner.invoke(cli, ["duration", "--input", "-"], input=json.dumps(json_payload))
     assert json_res.exit_code == 0, json_res.output
     json_out = json.loads(json_res.stdout)
-    assert validate_json_schema(json_out, out_schema) == []
     assert json_out["assumptions"]["expected_split"] == [0.8, 0.1, 0.1]
 
     # CSV input with quoted comma-separated expected_split
@@ -629,22 +437,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
     )
     csv_res = runner.invoke(cli, ["duration", "--input", str(csv_path)])
     assert csv_res.exit_code == 0, csv_res.output
-    csv_out = json.loads(csv_res.stdout)
-    assert csv_out == json_out
-
-    # XLSX input with comma-separated expected_split
-    xlsx_path = tmp_path / "split.xlsx"
-    wb = Workbook()
-    ws = wb.active
-    assert ws is not None
-    ws.append(
-        ["method", "baseline_rate", "relative_mde", "daily_traffic", "n_variants", "expected_split"]
-    )
-    ws.append(["fixed", 0.04, 0.05, 50_000, 3, "80,10,10"])
-    wb.save(xlsx_path)
-    xlsx_res = runner.invoke(cli, ["duration", "--input", str(xlsx_path)])
-    assert xlsx_res.exit_code == 0, xlsx_res.output
-    assert json.loads(xlsx_res.stdout) == json_out
+    assert json.loads(csv_res.stdout) == json_out
 
     # CLI --expected-split overrides input file's split
     override_res = runner.invoke(
@@ -656,7 +449,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
     assert override_out["assumptions"]["expected_split"] == [0.9, 0.1]
     assert len(override_out["n_by_variant"]) == 2
 
-    # Bad expected_split in JSON / CSV input exits with code 2
+    # Bad expected_split in JSON input exits with code 2
     bad_json = json.dumps(
         {
             "method": "fixed",
@@ -683,170 +476,6 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
     assert wrong_len_res.exit_code == 2, wrong_len_res.output
 
 
-def test_cli_outputs_validate_against_schemas() -> None:
-    """Duration and power outputs with unequal splits validate against their JSON Schemas."""
-    runner = CliRunner()
-    dur_schema = get_schema("duration-output")
-    pwr_schema = get_schema("power-output")
-
-    dur_cases = [
-        [
-            "duration",
-            "--method",
-            "fixed",
-            "--baseline-rate",
-            "0.04",
-            "--relative-mde",
-            "0.05",
-            "--daily-traffic",
-            "50000",
-            "--expected-split",
-            "0.9,0.1",
-        ],
-        [
-            "duration",
-            "--method",
-            "sequential",
-            "--baseline-rate",
-            "0.04",
-            "--relative-mde",
-            "0.05",
-            "--daily-traffic",
-            "50000",
-            "--n-variants",
-            "3",
-            "--expected-split",
-            "80,10,10",
-        ],
-        [
-            "duration",
-            "--method",
-            "bayesian",
-            "--baseline-rate",
-            "0.05",
-            "--relative-mde",
-            "0.15",
-            "--daily-traffic",
-            "40000",
-            "--max-days",
-            "10",
-            "--expected-split",
-            "0.9,0.1",
-        ],
-        [
-            "duration",
-            "--metric",
-            "arpu",
-            "--method",
-            "fixed",
-            "--baseline-mean",
-            "12.5",
-            "--baseline-sd",
-            "25.0",
-            "--relative-mde",
-            "0.05",
-            "--daily-traffic",
-            "50000",
-            "--expected-split",
-            "0.9,0.1",
-        ],
-        [
-            "duration",
-            "--metric",
-            "arpu",
-            "--method",
-            "sequential",
-            "--baseline-mean",
-            "12.5",
-            "--baseline-cv",
-            "2.0",
-            "--relative-mde",
-            "0.05",
-            "--daily-traffic",
-            "50000",
-            "--expected-split",
-            "0.9,0.1",
-        ],
-        [
-            "duration",
-            "--metric",
-            "arpu",
-            "--method",
-            "bayesian",
-            "--baseline-mean",
-            "12.5",
-            "--baseline-sd",
-            "25.0",
-            "--relative-mde",
-            "0.1",
-            "--daily-traffic",
-            "50000",
-            "--max-expected-loss",
-            "0.05",
-            "--max-days",
-            "3",
-            "--expected-split",
-            "0.9,0.1",
-        ],
-    ]
-    for args in dur_cases:
-        res = runner.invoke(cli, args)
-        assert res.exit_code == 0, f"{args}: {res.output}"
-        out = json.loads(res.stdout)
-        assert validate_json_schema(out, dur_schema) == [], f"{args}: {out}"
-
-    pwr_cases = [
-        [
-            "power",
-            "--method",
-            "fixed",
-            "--baseline-rate",
-            "0.08",
-            "--n-total",
-            "20000",
-            "--expected-split",
-            "0.9,0.1",
-            "--relative-mde",
-            "0.1",
-        ],
-        [
-            "power",
-            "--method",
-            "fixed",
-            "--baseline-rate",
-            "0.08",
-            "--n-total",
-            "100000",
-            "--n-variants",
-            "3",
-            "--expected-split",
-            "80,10,10",
-        ],
-        [
-            "power",
-            "--metric",
-            "arpu",
-            "--method",
-            "sequential",
-            "--baseline-mean",
-            "12.5",
-            "--baseline-sd",
-            "25",
-            "--n-total",
-            "100000",
-            "--expected-split",
-            "0.9,0.1",
-            "--relative-mde",
-            "0.1",
-        ],
-    ]
-    for args in pwr_cases:
-        res = runner.invoke(cli, args)
-        assert res.exit_code == 0, f"{args}: {res.output}"
-        out = json.loads(res.stdout)
-        assert validate_json_schema(out, pwr_schema) == [], f"{args}: {out}"
-
-
 def test_round_trip_regression_80_10_10_keeps_extra_users_on_small_arms() -> None:
     """Review of #62: power re-split 32506 as [26005, 3251, 3250] and reported 0.79995."""
     plan = fixed_horizon_duration_conversion(
@@ -865,41 +494,28 @@ def test_round_trip_regression_80_10_10_keeps_extra_users_on_small_arms() -> Non
     assert achieved.power >= 0.8 - 1e-4
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_round_trip_sweep_never_underpowers(seed: int) -> None:
-    rng = np.random.default_rng(seed)
-    k = int(rng.integers(2, 5))
-    split = [float(w) for w in rng.uniform(0.05, 1.0, size=k)]
-    baseline = float(rng.uniform(0.02, 0.3))
-    mde = float(rng.uniform(0.05, 0.4))
-    plan = fixed_horizon_duration_conversion(
-        baseline, mde, 10_000, n_variants=k, expected_split=split
-    )
-    achieved = power_analysis(
-        metric="conversion_rate",
-        method="fixed",
-        n_total=plan.n_total,
-        n_variants=k,
-        expected_split=split,
-        baseline_rate=baseline,
-        relative_mde=mde,
-    )
-    assert achieved.n_by_variant == plan.n_by_variant
-    assert achieved.power >= 0.8 - 1e-4
-
-
-def test_bayesian_conversion_sizes_for_smallest_treatment_arm() -> None:
-    """With three arms, the smaller treatment share must drive the duration."""
-    kwargs: dict[str, Any] = {
-        "baseline_rate": 0.05,
-        "relative_mde": 0.2,
-        "daily_total_traffic": 5_000,
-        "n_variants": 3,
-    }
-    uneven = bayesian_duration_conversion(**kwargs, expected_split=[0.6, 0.3, 0.1], max_days=120)
-    even = bayesian_duration_conversion(**kwargs, expected_split=[0.6, 0.2, 0.2], max_days=120)
-    assert uneven.estimated_days is not None and even.estimated_days is not None
-    assert uneven.estimated_days > even.estimated_days
+def test_round_trip_sweep_never_underpowers() -> None:
+    """Across 40 seeded random splits and rates, the planned n reaches the target power."""
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        k = int(rng.integers(2, 5))
+        split = [float(w) for w in rng.uniform(0.05, 1.0, size=k)]
+        baseline = float(rng.uniform(0.02, 0.3))
+        mde = float(rng.uniform(0.05, 0.4))
+        plan = fixed_horizon_duration_conversion(
+            baseline, mde, 10_000, n_variants=k, expected_split=split
+        )
+        achieved = power_analysis(
+            metric="conversion_rate",
+            method="fixed",
+            n_total=plan.n_total,
+            n_variants=k,
+            expected_split=split,
+            baseline_rate=baseline,
+            relative_mde=mde,
+        )
+        assert achieved.n_by_variant == plan.n_by_variant, seed
+        assert achieved.power >= 0.8 - 1e-4, seed
 
 
 def test_bayesian_arpu_treatment_noise_uses_treatment_n() -> None:

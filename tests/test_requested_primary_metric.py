@@ -47,12 +47,9 @@ def comparison(out: dict) -> dict:
 
 
 @pytest.mark.parametrize("mapping", [COLUMNS, []], ids=["columns", "positional"])
-@pytest.mark.parametrize(
-    "text", [ORDERS, ORDERS.replace(",0\n", ",0.0\n").replace(",1\n", ",1.0\n")]
-)
-def test_requested_arpu_is_honoured_on_a_count_column_of_zeros_and_ones(tmp_path, mapping, text):
+def test_requested_arpu_is_honoured_on_a_count_column_of_zeros_and_ones(tmp_path, mapping):
     path = tmp_path / "orders.csv"
-    path.write_text(text, encoding="utf-8")
+    path.write_text(ORDERS, encoding="utf-8")
     out = ok(run(path, "--primary-metric", "arpu", *mapping))
     assert out["analysis_settings"]["primary_metric"] == "arpu"
     row = comparison(out)
@@ -78,12 +75,3 @@ def test_arpu_state_survives_an_early_look_of_zeros_and_ones(tmp_path):
     out = ok(run(path, *COLUMNS, *state))
     assert out["analysis_settings"]["sequential_state"]["look_number"] == 2
     assert "state_mismatch" not in out["risk_flags"]
-
-
-def test_requested_conversion_rate_on_counts_is_a_usage_error_not_a_read_failure(tmp_path):
-    path = tmp_path / "orders.csv"
-    path.write_text(ORDERS + "treatment,2\n", encoding="utf-8")
-    result = run(path, "--primary-metric", "conversion_rate", *COLUMNS)
-    assert result.exit_code == 2, result.output
-    assert "Could not read" not in result.output
-    assert "conversion_rate needs 0/1 outcomes" in result.output

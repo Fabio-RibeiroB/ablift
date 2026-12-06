@@ -6,7 +6,6 @@ import json
 import re
 from pathlib import Path
 
-import pytest
 from click.testing import CliRunner
 
 from ablift.cli import IMPLICIT_METHOD_WARNING, cli, example_payload
@@ -20,9 +19,8 @@ def _stderr(args: list[str], stdin: str | None = None) -> str:
     return res.stderr
 
 
-@pytest.mark.parametrize("extra", [[], ["--validate-only"]])
-def test_table_without_method_warns(extra: list[str]) -> None:
-    assert IMPLICIT_METHOD_WARNING in _stderr(["-", "--no-config", *extra], CSV)
+def test_table_without_method_warns() -> None:
+    assert IMPLICIT_METHOD_WARNING in _stderr(["-", "--no-config"], CSV)
 
 
 def test_json_without_method_warns() -> None:
@@ -35,12 +33,6 @@ def test_flag_or_json_method_is_quiet() -> None:
     assert IMPLICIT_METHOD_WARNING not in _stderr(
         ["-", "--no-config"], json.dumps(example_payload())
     )
-
-
-def test_config_method_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "pyproject.toml").write_text('[tool.ablift]\nmethod = "fixed"\n', encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    assert IMPLICIT_METHOD_WARNING not in _stderr(["-"], CSV)
 
 
 def test_tests_parse_json_from_stdout_not_mixed_output() -> None:

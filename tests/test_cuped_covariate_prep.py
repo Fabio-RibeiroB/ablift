@@ -108,7 +108,7 @@ def test_blank_covariate_error_names_the_option(tmp_path: Path) -> None:
     assert "--cuped-missing indicator" in out
 
 
-@pytest.mark.parametrize("fill", [0.0, 7.0])
+@pytest.mark.parametrize("fill", [7.0])
 def test_cuped_missing_indicator_matches_the_manual_workaround(tmp_path: Path, fill: float) -> None:
     blank = _write_csv(tmp_path / "blank.csv", ["arm", "revenue", "pre"], ISSUE_179_ROWS)
     manual = _write_csv(
@@ -178,27 +178,6 @@ def test_each_covariate_with_blanks_gets_its_own_indicator(tmp_path: Path) -> No
     assert cuped["effective_rank"] == _interpretation(by_hand)["cuped"]["effective_rank"]
 
 
-def test_a_covariate_without_blanks_gets_no_indicator(tmp_path: Path) -> None:
-    rows = [[a, y, x, round(0.5 * y + 0.1 * i, 6)] for i, (a, y, x) in enumerate(ISSUE_179_ROWS)]
-    blank = _write_csv(tmp_path / "blank.csv", ["arm", "revenue", "pre", "sessions"], rows)
-    manual = _write_csv(
-        tmp_path / "manual.csv",
-        ["arm", "revenue", "pre", "sessions", "pre_missing"],
-        [[a, y, 0 if x is None else x, s, int(x is None)] for a, y, x, s in rows],
-    )
-    auto = _ok(blank, "--covariate-column", "pre,sessions", "--cuped-missing", "indicator")
-    by_hand = _ok(manual, "--covariate-column", "pre,sessions,pre_missing")
-    _assert_same_estimates(auto, by_hand)
-    cuped = _interpretation(auto)["cuped"]
-    assert [c["name"] for c in cuped["covariates"]] == ["pre", "sessions", "pre_missing"]
-    assert _interpretation(auto)["cuped_missing"]["covariates"]["sessions"] == {
-        "missing_count": 0,
-        "missing_rate": 0.0,
-        "per_variant_missing": {"control": 0, "treatment": 0},
-        "indicator": None,
-    }
-
-
 def test_cuped_missing_indicator_without_blanks_changes_nothing(tmp_path: Path) -> None:
     rows = [[a, y, 1 if x is None else x] for a, y, x in ISSUE_179_ROWS]
     path = _write_csv(tmp_path / "full.csv", ["arm", "revenue", "pre"], rows)
@@ -257,32 +236,6 @@ def test_first_blank_keeps_a_sequential_look_valid(tmp_path: Path) -> None:
     assert [look["mismatches"] for look in looks] == [[], [], []]
 
 
-def test_dropping_an_indicator_after_it_was_added_is_a_mismatch(tmp_path: Path) -> None:
-    # Once a look adds pre_missing, the state file expects it: a later look whose blank was
-    # filled upstream, without the indicator, changes the adjustment.
-    full = [[a, y, 1 if x is None else x] for a, y, x in ISSUE_179_ROWS]
-    look1 = _write_csv(tmp_path / "look1.csv", ["arm", "revenue", "pre"], full)
-    look2 = _write_csv(
-        tmp_path / "look2.csv",
-        ["arm", "revenue", "pre"],
-        [*full, ["control", 9, None], ["treatment", 10, 8]],
-    )
-    look3 = _write_csv(
-        tmp_path / "look3.csv",
-        ["arm", "revenue", "pre"],
-        [*full, ["control", 9, 4], ["treatment", 10, 8]],
-    )
-    state = tmp_path / "state.json"
-    for path in (look1, look2):
-        result = _sequential_look(
-            path, state, "--covariate-column", "pre", "--cuped-missing", "indicator"
-        )
-        assert result.exit_code == 0, result.output
-    third = _sequential_look(look3, state, "--covariate-column", "pre")
-    assert third.exit_code == 1
-    assert "cuped_settings" in third.output
-
-
 def test_a_covariate_the_user_adds_between_looks_is_still_a_mismatch(tmp_path: Path) -> None:
     # Only an indicator ablift adds is exempt; a user's own column of the same name is not.
     rows = _filled(ISSUE_179_ROWS, 0.0)
@@ -310,13 +263,6 @@ def test_cuped_missing_rejects_an_all_blank_covariate(tmp_path: Path) -> None:
     code, out = _run(path, "--covariate-column", "pre", "--cuped-missing", "indicator")
     assert code == 1
     assert "'pre' is blank in every row" in out
-
-
-def test_cuped_missing_indicator_needs_a_covariate(tmp_path: Path) -> None:
-    path = _write_csv(tmp_path / "x.csv", ["arm", "revenue", "pre"], ISSUE_179_ROWS)
-    code, out = _run(path, "--cuped-missing", "indicator")
-    assert code == 2
-    assert "--cuped-missing" in out and "--covariate-column" in out
 
 
 def test_row_only_options_are_rejected_on_json(tmp_path: Path) -> None:

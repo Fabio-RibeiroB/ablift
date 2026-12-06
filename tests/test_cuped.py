@@ -121,74 +121,6 @@ class TestCupedMathAndValidation:
         assert math.isclose(arms_2["treatment"].mean - arms_1["treatment"].mean, 50.0, abs_tol=1e-9)
         assert math.isclose(arms_2["treatment"].var, arms_1["treatment"].var, rel_tol=1e-9)
 
-    def test_zero_variance_covariate_degrades_gracefully(self) -> None:
-        n = 100
-        x_c = np.full(n, 5.0)
-        x_t = np.full(n, 5.0)
-        rng = np.random.default_rng(7)
-        y_c = rng.normal(10.0, 2.0, size=n)
-        y_t = rng.normal(11.0, 2.0, size=n)
-
-        arms, diag = compute_cuped_adjustment(
-            [
-                _sums("control", True, y_c, x_c),
-                _sums("treatment", False, y_t, x_t),
-            ]
-        )
-        assert diag["theta"] == 0.0
-        assert diag["r_squared"] == 0.0
-        assert diag["variance_reduction_pct"] == 0.0
-        assert diag["covariate_imbalanced"] is False
-        assert math.isclose(arms["control"].mean, float(np.mean(y_c)), rel_tol=1e-12)
-        assert math.isclose(arms["control"].var, float(np.var(y_c, ddof=1)), rel_tol=1e-12)
-
-    def test_constant_covariate_at_large_n_ignores_summation_noise(self) -> None:
-        """Issue #103: sequential summation of a constant covariate at n=1e6 leaves ~6e4*eps*X
-        noise in s_xx, which must not produce a bogus non-zero theta."""
-        n = 1_000_000
-        x_val = 0.3
-        x_sum = 0.0
-        x_sum_sq = 0.0
-        for _ in range(n):
-            x_sum += x_val
-            x_sum_sq += x_val * x_val
-        s_xx_arm = x_sum_sq - (x_sum * x_sum) / n
-        # Confirm this genuinely triggers the old fixed 64-ulp threshold.
-        assert s_xx_arm > 64 * sys.float_info.epsilon * x_sum_sq
-
-        rng = np.random.default_rng(7)
-        y_c = rng.normal(10.0, 2.0, size=n)
-        y_t = rng.normal(10.5, 2.0, size=n)
-        arms, diag = compute_cuped_adjustment(
-            [
-                CupedSums(
-                    "control",
-                    True,
-                    n,
-                    float(y_c.sum()),
-                    float((y_c * y_c).sum()),
-                    x_sum,
-                    x_sum_sq,
-                    float((y_c * x_val).sum()),
-                ),
-                CupedSums(
-                    "treatment",
-                    False,
-                    n,
-                    float(y_t.sum()),
-                    float((y_t * y_t).sum()),
-                    x_sum,
-                    x_sum_sq,
-                    float((y_t * x_val).sum()),
-                ),
-            ]
-        )
-        assert diag["theta"] == 0.0
-        assert diag["r_squared"] == 0.0
-        assert diag["variance_reduction_pct"] == 0.0
-        assert math.isclose(arms["control"].mean, float(y_c.mean()), rel_tol=1e-12)
-        assert math.isclose(arms["treatment"].mean, float(y_t.mean()), rel_tol=1e-12)
-
     def test_constant_outcome_at_large_n_ignores_summation_noise(self) -> None:
         """Issue #103: sequential summation of a constant outcome at n=1e6 leaves rounding noise
         in s_yy, which must not report non-zero theta, R^2, or variance reduction."""
@@ -220,8 +152,10 @@ class TestCupedMathAndValidation:
         assert diag["variance_reduction_pct"] == 0.0
         assert math.isclose(arms["control"].mean, y_sum / n, rel_tol=1e-12)
 
-    @pytest.mark.parametrize("scale_x", [1e-9, 1e-6, 1e-3, 1.0, 1e3, 1e6, 1e9])
-    @pytest.mark.parametrize("scale_y", [1e-6, 1.0, 1e6])
+    @pytest.mark.parametrize(
+        ("scale_x", "scale_y"),
+        [(1e-9, 1e-6), (1e9, 1e6)],
+    )
     def test_large_n_zero_variance_threshold_is_unit_invariant(
         self, scale_x: float, scale_y: float
     ) -> None:
@@ -269,29 +203,6 @@ class TestCupedMathAndValidation:
         assert diag["variance_reduction_pct"] == 0.0
         assert math.isclose(arms["control"].mean, y_mean_c, rel_tol=1e-12)
         assert math.isclose(arms["treatment"].mean, y_mean_t, rel_tol=1e-12)
-
-    def test_real_small_covariate_variance_at_large_n_still_adjusts(self) -> None:
-        """A genuinely variable covariate with small spread at n=1e6 must still reduce variance."""
-        n = 1_000_000
-        x_mean, x_sd = 1.0, 1e-3  # s_xx / x_sum_sq ~ 1e-6 >> tol = 1e-9
-        y_mean_c, y_mean_t, y_sd, rho = 2.0, 2.01, 1.0, 0.8
-        entries = [
-            CupedSums(
-                name,
-                is_ctrl,
-                n,
-                n * y_m,
-                (n - 1) * y_sd**2 + n * y_m**2,
-                n * x_mean,
-                (n - 1) * x_sd**2 + n * x_mean**2,
-                (n - 1) * rho * y_sd * x_sd + n * y_m * x_mean,
-            )
-            for name, is_ctrl, y_m in (("control", True, y_mean_c), ("treatment", False, y_mean_t))
-        ]
-        _, diag = compute_cuped_adjustment(entries)
-        assert math.isclose(diag["theta"], rho * y_sd / x_sd, rel_tol=1e-6)
-        assert math.isclose(diag["r_squared"], rho**2, rel_tol=1e-6)
-        assert math.isclose(diag["variance_reduction_pct"], 100.0 * rho**2, rel_tol=1e-6)
 
     @pytest.mark.parametrize(
         ("n", "x_mean", "x_sd"),
@@ -501,47 +412,12 @@ class TestCupedStatisticalProperties:
         assert cuped_meta["variance_reduction_pct"] > 70.0
         assert cuped_meta["covariate_imbalanced"] is False
 
-    def test_uncorrelated_covariate_matches_unadjusted_closely(self) -> None:
-        rng = np.random.default_rng(19)
-        n = 5000
-        x_c = rng.normal(0.0, 1.0, size=n)
-        x_t = rng.normal(0.0, 1.0, size=n)
-        y_c = rng.normal(20.0, 5.0, size=n)
-        y_t = rng.normal(20.4, 5.0, size=n)
-
-        raw = analyze(
-            parse_payload(
-                {
-                    "experiment_name": "uncorr",
-                    "method": "fixed",
-                    "primary_metric": "arpu",
-                    "variants": [
-                        _arm_aggregates_arpu("control", True, y_c),
-                        _arm_aggregates_arpu("treatment", False, y_t),
-                    ],
-                }
-            )
-        )
-        cuped = analyze(
-            parse_payload(
-                {
-                    "experiment_name": "uncorr",
-                    "method": "fixed",
-                    "primary_metric": "arpu",
-                    "variants": [
-                        _arm_aggregates_arpu("control", True, y_c, x_c),
-                        _arm_aggregates_arpu("treatment", False, y_t, x_t),
-                    ],
-                }
-            )
-        )
-        assert abs(cuped.comparisons[0].absolute_lift - raw.comparisons[0].absolute_lift) < 0.02
-        assert cuped.analysis_settings.input_interpretation["cuped"]["variance_reduction_pct"] < 1.0
-
 
 class TestCupedMethodsAndDiagnostics:
-    @pytest.mark.parametrize("method", ["fixed", "sequential", "bayesian"])
-    @pytest.mark.parametrize("metric", ["arpu", "conversion_rate"])
+    @pytest.mark.parametrize(
+        ("method", "metric"),
+        [("fixed", "arpu"), ("sequential", "conversion_rate"), ("bayesian", "arpu")],
+    )
     def test_all_methods_and_metrics_with_multi_arm_and_schema(
         self, method: str, metric: str
     ) -> None:

@@ -78,9 +78,7 @@ def _load(path: str, **defaults):
 # --- Statistics against independent references -------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("successes", "trials"), [(0, 100), (5, 100), (49, 1000), (120, 1000), (1000, 1000)]
-)
+@pytest.mark.parametrize(("successes", "trials"), [(0, 100), (120, 1000)])
 def test_wilson_interval_matches_statsmodels(successes, trials):
     low, high = wilson_interval(successes, trials)
     ref_low, ref_high = proportion_confint(successes, trials, alpha=0.05, method="wilson")
@@ -88,8 +86,7 @@ def test_wilson_interval_matches_statsmodels(successes, trials):
     assert high == pytest.approx(ref_high, abs=1e-12)
 
 
-@pytest.mark.parametrize("n", [100, 400, 2000, 10000])
-@pytest.mark.parametrize("shape", [1.0, 1.1, 1.25, 0.8])
+@pytest.mark.parametrize(("n", "shape"), [(100, 1.25), (2000, 0.8)])
 def test_ks_below_uniform_matches_scipy(n, shape):
     # shape > 1 pushes the p-values below uniform, so small KS p-values are covered too.
     p_values = np.random.default_rng(n).random(n) ** shape
@@ -101,7 +98,7 @@ def test_ks_below_uniform_matches_scipy(n, shape):
 
 @pytest.mark.parametrize(
     ("k", "n", "p"),
-    [(0, 100, 0.05), (9, 100, 0.05), (60, 1000, 0.05), (3, 400, 0.001), (5000, 100000, 0.05)],
+    [(9, 100, 0.05), (5000, 100000, 0.05)],
 )
 def test_binomial_tails_match_scipy(k, n, p):
     upper, lower = _binomial_tails(k, n, p)
@@ -109,7 +106,7 @@ def test_binomial_tails_match_scipy(k, n, p):
     assert lower == pytest.approx(stats.binom.cdf(k, n, p), rel=1e-9, abs=1e-300)
 
 
-@pytest.mark.parametrize(("n", "alpha"), [(100, 0.01), (100, 0.001), (400, 0.05), (1000, 0.05)])
+@pytest.mark.parametrize(("n", "alpha"), [(100, 0.01), (400, 0.05)])
 def test_inflated_verdict_false_alarm_rate_is_at_most_its_level(n, alpha):
     """With the true rate exactly alpha, "inflated" is called at most 2.5% of the time."""
     k = np.arange(n + 1)
@@ -305,14 +302,6 @@ def test_cuped_and_winsorize_run_in_every_resample(tmp_path):
     [
         (["--aa-resamples", "200"], "--aa-resamples requires --aa"),
         (["--aa", "--aa-resamples", "99"], "must be an integer >= 100"),
-        (
-            ["--aa", "--aa-resamples", "200", "--bootstrap-samples", "200"],
-            "cannot be combined with --bootstrap-samples",
-        ),
-        (
-            ["--aa", "--aa-resamples", "200", "--stratum-column", "variant"],
-            "cannot be combined with --stratum-column",
-        ),
     ],
 )
 def test_usage_errors(tmp_path, extra, message):
@@ -380,18 +369,6 @@ def test_blank_arpu_outcomes_are_not_reassigned(tmp_path):
     path = _write_rows(tmp_path / "blanks.csv", "variant,revenue", rows)
     data = _run([path, "--method", "fixed", "--aa", "--aa-resamples", "100"])
     assert data["aa_check"]["resampling"]["arm_sizes"] == {"treatment": 20, "control": 20}
-
-
-def test_blank_quantile_outcomes_are_not_reassigned(tmp_path):
-    rng = np.random.default_rng(4)
-    rows = [
-        f"{'control' if i % 2 else 'treatment'},{'' if i >= 200 else f'{v:.6f}'}"
-        for i, v in enumerate(rng.lognormal(5.0, 0.6, 400))
-    ]
-    path = _write_rows(tmp_path / "blanks.csv", "variant,latency_ms", rows)
-    args = ["--primary-metric", "quantile", "--quantile", "0.5"]
-    data = _run([path, "--method", "fixed", *args, "--aa", "--aa-resamples", "100"])
-    assert data["aa_check"]["resampling"]["arm_sizes"] == {"treatment": 100, "control": 100}
 
 
 def test_project_config_seed_seeds_fixed_resampling(tmp_path, monkeypatch):

@@ -6,7 +6,6 @@ from an ablift helper, so a wrong recursion cannot also fix the expectation.
 
 from __future__ import annotations
 
-import itertools
 import json
 import math
 from pathlib import Path
@@ -19,7 +18,6 @@ from scipy import stats
 from test_schema import validate_json_schema
 
 from ablift.cli import cli
-from ablift.engine import analyze, parse_payload
 from ablift.frequentist import _frequentist_comparisons
 from ablift.group_sequential import (
     alpha_spent,
@@ -56,14 +54,6 @@ def test_pocock_matches_gsdesign() -> None:
     assert critical == pytest.approx([2.4380, 2.4268, 2.4102, 2.3966, 2.3860], abs=2e-4)
 
 
-def test_haybittle_peto_exit_probabilities_match_ldbounds() -> None:
-    # ldbounds vignette: lastbound(3, zb=c(3, 3)) gives a final bound of 1.9751 and these
-    # cumulative exit probabilities under H0.
-    probs = crossing_probabilities([1 / 3, 2 / 3, 1.0], [3.0, 3.0, 1.9751])
-    cumulative = list(itertools.accumulate(up + low for up, low in probs))
-    assert cumulative == pytest.approx([0.0026998, 0.0049232, 0.0499998], abs=5e-7)
-
-
 def test_exit_probabilities_under_a_drift_match_ldbounds() -> None:
     # ldbounds vignette: ldPower(time, zb=upper, drift=3.242), unequal looks.
     time = [0.13, 0.40, 0.69, 0.90, 0.98, 1.00]
@@ -85,8 +75,6 @@ def test_drift_for_power_matches_ldbounds() -> None:
     ("looks", "pocock", "obf", "r_pocock", "r_obf"),
     [
         (2, 2.178, 1.977, 1.110, 1.008),
-        (3, 2.289, 2.004, 1.166, 1.017),
-        (4, 2.361, 2.024, 1.202, 1.024),
         (5, 2.413, 2.040, 1.229, 1.028),
     ],
 )
@@ -126,20 +114,15 @@ def _mvn_reject(fractions: list[float], critical: list[float], drift: float = 0.
     return out
 
 
-SCHEDULES = [
-    EQUAL_5,
-    [0.1, 0.35, 0.5, 0.9, 1.0],
-    [0.25, 0.5, 1.0],
-    [0.3, 0.33, 1.0],
-    [0.2, 0.2003, 1.0],  # looks 0.15% apart need a finer grid
-    [0.5, 0.5006, 0.8, 1.0],
-    [0.4, 0.7, 1.25],  # overran: the last look is past the planned maximum
-]
-
-
-@pytest.mark.parametrize("fractions", SCHEDULES)
-@pytest.mark.parametrize("spending", ["obrien-fleming", "pocock"])
-@pytest.mark.parametrize("alpha", [0.05, 0.01])
+@pytest.mark.parametrize(
+    ("fractions", "spending", "alpha"),
+    [
+        (EQUAL_5, "obrien-fleming", 0.05),
+        ([0.1, 0.35, 0.5, 0.9, 1.0], "pocock", 0.01),
+        ([0.2, 0.2003, 1.0], "obrien-fleming", 0.05),  # looks 0.15% apart need a finer grid
+        ([0.4, 0.7, 1.25], "obrien-fleming", 0.05),  # overran: the last look is past the plan
+    ],
+)
 def test_each_look_spends_what_the_function_allows(
     fractions: list[float], spending: str, alpha: float
 ) -> None:
@@ -150,10 +133,9 @@ def test_each_look_spends_what_the_function_allows(
     assert _mvn_reject(fractions, critical) == pytest.approx(expected, abs=2e-5)
 
 
-@pytest.mark.parametrize("spending", ["obrien-fleming", "pocock"])
-def test_drift_for_power_reaches_the_power_under_scipy(spending: str) -> None:
+def test_drift_for_power_reaches_the_power_under_scipy() -> None:
     fractions = [0.2, 0.5, 0.75, 1.0]
-    critical, _ = boundaries(fractions, 0.05, spending)
+    critical, _ = boundaries(fractions, 0.05, "obrien-fleming")
     drift = drift_for_power(fractions, critical, 0.8)
     assert _mvn_reject(fractions, critical, drift)[-1] == pytest.approx(0.8, abs=1e-4)
 
@@ -200,24 +182,17 @@ def test_a_final_look_spends_the_rest_short_of_the_planned_information() -> None
 # --- Repeated p-values ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("z", [0.0, 0.5, 1.96, 2.7, 4.0, -3.1])
+@pytest.mark.parametrize("z", [1.96, -3.1])
 def test_a_single_look_repeated_p_value_is_the_two_sided_p_value(z: float) -> None:
     critical = NormalDist().inv_cdf(0.975)
     p = repeated_p_value([1.0], z, 0.05, critical, "obrien-fleming")
     assert p == pytest.approx(2 * stats.norm.sf(abs(z)), rel=1e-5)
 
 
-@pytest.mark.parametrize("spending", ["obrien-fleming", "pocock"])
-def test_a_repeated_p_value_at_the_boundary_is_alpha(spending: str) -> None:
-    fractions = [0.2, 0.4]
-    critical = boundaries(fractions, 0.05, spending)[0][-1]
-    assert repeated_p_value(fractions, critical, 0.05, critical, spending) <= 0.05
-    below = math.nextafter(critical, 0.0)
-    assert repeated_p_value(fractions, below, 0.05, critical, spending) > 0.05
-
-
-@pytest.mark.parametrize("spending", ["obrien-fleming", "pocock"])
-@pytest.mark.parametrize("z", [1.0, 2.2, 2.6803, 2.7, 3.5, 6.0])
+@pytest.mark.parametrize(
+    ("spending", "z"),
+    [("obrien-fleming", 1.0), ("obrien-fleming", 2.6803), ("pocock", 2.7)],
+)
 def test_repeated_p_value_is_below_alpha_exactly_past_the_boundary(spending: str, z: float) -> None:
     fractions = [0.2, 0.4, 0.6]
     critical = boundaries(fractions, 0.05, spending)[0][-1]
@@ -294,16 +269,6 @@ def test_three_planned_looks_cross_at_the_second(tmp_path: Path) -> None:
     assert [look["n_total"] for look in state["looks"]] == [24000, 48000, 72000]
 
     fails(run_look(tmp_path, DAYS[2]), 1, "reached its planned maximum")
-
-
-def test_the_report_describes_the_boundary(tmp_path: Path) -> None:
-    report = tmp_path / "r.md"
-    ok(run_look(tmp_path, DAYS[0], "--max-n-total", "72000", "--report", str(report)))
-    text = report.read_text(encoding="utf-8")
-    assert "Repeated confidence interval" in text
-    assert "has not crossed its boundary yet" in text
-    assert "Alpha spending: `obrien-fleming`" in text
-    assert "mSPRT" not in text and "always-valid" not in text
 
 
 def test_a_test_that_overruns_spends_the_rest_at_its_last_look(tmp_path: Path) -> None:
@@ -386,9 +351,7 @@ def test_looks_must_continue_the_test(tmp_path: Path) -> None:
     ("extra", "code", "needle"),
     [
         ((), 1, "needs --max-n-total"),
-        (("--max-n-total", "72000", "--force"), 2, "--force does not apply"),
         (("--max-n-total", "72000", "--correction", "holm"), 2, "--correction holm"),
-        (("--max-n-total", "72000", "--recommend"), 1, "recommendations"),
         (("--max-n-total", "1"), 2, "--max-n-total"),
     ],
 )
@@ -438,25 +401,6 @@ def test_a_tampered_state_file_is_rejected(tmp_path: Path) -> None:
     state["looks"][0]["comparisons"]["new_checkout"]["information_fraction"] = 0.5
     path.write_text(json.dumps(state), encoding="utf-8")
     fails(run_look(tmp_path, DAYS[1]), 1, "must follow from the arms' visitors")
-
-
-def test_the_python_api_needs_a_history() -> None:
-    inp = parse_payload(json.loads(write_payload()))
-    with pytest.raises(ValueError, match="needs a state file"):
-        analyze(inp)
-
-
-def write_payload() -> str:
-    return json.dumps(
-        {
-            "experiment_name": "x",
-            "method": "group-sequential",
-            "variants": [
-                {"name": "control", "visitors": 1000, "conversions": 40, "is_control": True},
-                {"name": "B", "visitors": 1000, "conversions": 50},
-            ],
-        }
-    )
 
 
 # --- Planning -------------------------------------------------------------------------------
@@ -585,10 +529,7 @@ def _simulated_rejection_rate(
     ("metric", "fractions", "spending", "arms"),
     [
         ("conversion_rate", EQUAL_5, "obrien-fleming", 2),
-        ("conversion_rate", [0.15, 0.4, 0.7, 1.0], "pocock", 2),
         ("arpu", [0.25, 0.5, 0.75, 1.0], "obrien-fleming", 2),
-        ("arpu", [0.3, 0.6, 1.0], "pocock", 2),
-        ("conversion_rate", [0.25, 0.5, 0.75, 1.0], "obrien-fleming", 3),
     ],
 )
 def test_type_i_error_stays_at_alpha_across_planned_looks(

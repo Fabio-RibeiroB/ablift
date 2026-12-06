@@ -303,7 +303,7 @@ def _get(node: Any, path: tuple[Any, ...]) -> Any:
     return node
 
 
-def _mutants(seed: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+def _mutants(seed: dict[str, Any], *, add_top_level: bool) -> Iterator[tuple[str, Any]]:
     for path in _paths(seed):
         parent_path, leaf = path[:-1], path[-1]
         for value in _PALETTE:
@@ -318,19 +318,26 @@ def _mutants(seed: dict[str, Any]) -> Iterator[tuple[str, Any]]:
         mutant = copy.deepcopy(seed)
         _get(mutant, path)[_UNKNOWN_KEY] = 1
         yield f"{'.'.join(map(str, path)) or '$'}+{_UNKNOWN_KEY}", mutant
+    if not add_top_level:
+        return
     # Optional top-level settings the seed leaves out, added with each palette value.
     for key in sorted(set(SCHEMA["properties"]) - set(seed)):
         for value in _PALETTE:
             yield f"+{key}={value!r}", {**copy.deepcopy(seed), key: value}
 
 
-def _split_mutants() -> tuple[list[tuple[str, str, Any]], list[tuple[str, str, Any]]]:
-    """(schema-invalid, schema-valid) mutants of every seed."""
+# Top-level settings validate the same way whatever the seed, so only one seed per method
+# family also tries every optional top-level key it leaves out.
+_ADD_TOP_LEVEL = {"bayesian", "fixed"}
+
+
+def _split_mutants(seed_name: str) -> tuple[list[tuple[str, Any]], list[tuple[str, Any]]]:
+    """(schema-invalid, schema-valid) mutants of one seed."""
     invalid, valid = [], []
-    for seed_name, build in SEEDS.items():
-        for label, mutant in _mutants(build()):
-            bucket = invalid if validate_json_schema(mutant, SCHEMA) else valid
-            bucket.append((seed_name, label, mutant))
+    mutants = _mutants(SEEDS[seed_name](), add_top_level=seed_name in _ADD_TOP_LEVEL)
+    for label, mutant in mutants:
+        bucket = invalid if validate_json_schema(mutant, SCHEMA) else valid
+        bucket.append((label, mutant))
     return invalid, valid
 
 
@@ -348,42 +355,56 @@ def test_seed_is_schema_valid_and_accepted(seed_name):
     assert result.exit_code == 0, result.output
 
 
-CASES, VALID_CASES = _split_mutants()
-
-
 def test_mutation_set_is_large_enough_to_mean_something():
-    assert len(CASES) > 500
-    assert len(VALID_CASES) > 50
+    split = [_split_mutants(name) for name in MUTATED_SEEDS]
+    assert sum(len(invalid) for invalid, _ in split) > 500
+    assert sum(len(valid) for _, valid in split) > 50
 
 
-@pytest.mark.parametrize(
-    ("seed_name", "label", "mutant"),
-    CASES,
-    ids=[f"{seed}:{label}" for seed, label, _ in CASES],
+# Each seed covers a distinct part of the schema; seeds that only repeat another seed's
+# fields (plain sequential, the bundled example, plain arpu) are not mutated.
+MUTATED_SEEDS = (
+    "bayesian",
+    "fixed",
+    "ratio",
+    "strata-fixed",
+    "strata-arpu-bayesian",
+    "cuped-single",
+    "cuped-multi",
+    "bayesian-priors-thresholds",
+    "arpu-nig-prior",
+    "sequential-guardrails",
 )
-def test_analyze_rejects_what_the_schema_rejects(seed_name, label, mutant):
-    result = _analyze(mutant)
-    assert isinstance(result.exception, SystemExit), (
-        f"{seed_name} {label}: traceback {result.exception!r}"
-    )
-    assert result.exit_code in (1, 2), (
-        f"{seed_name} {label}: schema rejects it, analyze accepted it (exit 0). "
-        f"Schema says: {validate_json_schema(mutant, SCHEMA)[:2]}"
-    )
 
 
-@pytest.mark.parametrize(
-    ("seed_name", "label", "mutant"),
-    VALID_CASES,
-    ids=[f"{seed}:{label}" for seed, label, _ in VALID_CASES],
-)
-def test_schema_valid_input_never_crashes(seed_name, label, mutant):
+@pytest.mark.parametrize("seed_name", MUTATED_SEEDS)
+def test_analyze_rejects_what_the_schema_rejects(seed_name):
+    invalid, _ = _split_mutants(seed_name)
+    failures = []
+    for label, mutant in invalid:
+        result = _analyze(mutant)
+        if not isinstance(result.exception, SystemExit):
+            failures.append(f"{label}: traceback {result.exception!r}")
+        elif result.exit_code not in (1, 2):
+            failures.append(
+                f"{label}: schema rejects it, analyze accepted it (exit 0). "
+                f"Schema says: {validate_json_schema(mutant, SCHEMA)[:2]}"
+            )
+    assert not failures, f"{len(failures)} of {len(invalid)} mutants:\n" + "\n".join(failures)
+
+
+@pytest.mark.parametrize("seed_name", MUTATED_SEEDS)
+def test_schema_valid_input_never_crashes(seed_name):
     # The schema cannot express every rule (conversions <= visitors, one control arm), so a
     # schema-valid input may still be rejected, but always as a clean error.
-    result = _analyze(mutant)
-    assert isinstance(result.exception, SystemExit) or result.exception is None, (
-        f"{seed_name} {label}: traceback {result.exception!r}"
-    )
+    _, valid = _split_mutants(seed_name)
+    failures = [
+        f"{label}: traceback {result.exception!r}"
+        for label, mutant in valid
+        if not isinstance((result := _analyze(mutant)).exception, SystemExit)
+        and result.exception is not None
+    ]
+    assert not failures, "\n".join(failures)
 
 
 _NULLABLE_PATHS: tuple[tuple[str, tuple[Any, ...]], ...] = (

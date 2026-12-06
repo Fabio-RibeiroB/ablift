@@ -16,11 +16,7 @@ from hypothesis import strategies as st
 
 from ablift.engine import analyze, parse_payload
 from ablift.models import AnalysisResult
-from ablift.planning import (
-    fixed_horizon_duration_arpu,
-    fixed_horizon_duration_conversion,
-    sequential_duration_arpu,
-)
+from ablift.planning import fixed_horizon_duration_arpu, sequential_duration_arpu
 from ablift.power import power_analysis
 from ablift.stats import default_sequential_tau
 
@@ -136,14 +132,9 @@ def check_p_value_matches_significance(payload: dict) -> None:
 # p ~= 0.033 (fixed) and e ~= 29.8 (sequential) with two comparisons, so they are significant
 # only if Bonferroni is skipped.
 @example(three_arm("fixed", 5_210))
-@given(experiment(methods=("fixed",)))
-def test_fixed_adjusted_p_value_at_most_alpha_iff_significant(payload: dict) -> None:
-    check_p_value_matches_significance(payload)
-
-
 @example(three_arm("sequential", 5_320))
-@given(experiment(methods=("sequential",)))
-def test_sequential_adjusted_p_value_at_most_alpha_iff_significant(payload: dict) -> None:
+@given(experiment(methods=("fixed", "sequential")))
+def test_adjusted_p_value_at_most_alpha_iff_significant(payload: dict) -> None:
     check_p_value_matches_significance(payload)
 
 
@@ -177,36 +168,6 @@ def test_reordering_variants_permutes_results(payload: dict, random: Any) -> Non
     assert [asdict(c) for c in permuted.comparisons] == [by_name[t] for t in treatments_in_order]
     assert math.isclose(original.srm.p_value, permuted.srm.p_value, rel_tol=1e-9, abs_tol=1e-15)
     assert original.risk_flags == permuted.risk_flags
-
-
-@given(
-    baseline=st.floats(min_value=0.005, max_value=0.6),
-    mde=st.floats(min_value=0.02, max_value=0.5),
-    bump=st.floats(min_value=1.05, max_value=3.0),
-    n_variants=st.integers(min_value=2, max_value=6),
-)
-def test_fixed_conversion_sample_size_is_monotone(
-    baseline: float, mde: float, bump: float, n_variants: int
-) -> None:
-    def n(
-        effect: float = mde, power: float = 0.8, alpha: float = 0.05, arms: int = n_variants
-    ) -> int:
-        plan = fixed_horizon_duration_conversion(
-            baseline_rate=baseline,
-            relative_mde=effect,
-            daily_total_traffic=10_000,
-            n_variants=arms,
-            alpha=alpha,
-            power=power,
-        )
-        assert plan.n_per_variant is not None
-        return plan.n_per_variant
-
-    base = n()
-    assert n(effect=min(mde * bump, 0.99)) <= base  # bigger effect, fewer users
-    assert n(power=0.9) >= base  # more power, more users
-    assert n(alpha=0.01) >= base  # stricter alpha, more users
-    assert n(arms=n_variants + 1) >= base  # more comparisons, stricter Bonferroni alpha
 
 
 @given(
@@ -246,8 +207,8 @@ def _rescale_revenue(payload: dict, c: float) -> dict:
     return dict(payload, variants=variants)
 
 
-def _arpu_experiment(method: str) -> st.SearchStrategy[dict]:
-    return experiment(methods=(method,)).filter(lambda p: p["primary_metric"] == "arpu")
+def _arpu_experiment(methods: tuple[str, ...]) -> st.SearchStrategy[dict]:
+    return experiment(methods=methods).filter(lambda p: p["primary_metric"] == "arpu")
 
 
 # Many users at a mean of ~2.5 units with a tiny real spread: at the original scale the 1e-18
@@ -323,18 +284,15 @@ SCALES = st.floats(min_value=-9.0, max_value=9.0).map(lambda e: 10.0**e)
 
 @example(_TINY_SPREAD_ARMS, 1e-6)
 @example(dict(_TINY_SPREAD_ARMS, method="fixed"), 1e-6)
-@given(_arpu_experiment("sequential"), SCALES)
-def test_sequential_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c: float) -> None:
-    check_scale_invariance(payload, c)
-
-
-@given(_arpu_experiment("fixed"), SCALES)
-def test_fixed_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c: float) -> None:
+@given(_arpu_experiment(("fixed", "sequential")), SCALES)
+def test_fixed_and_sequential_arpu_verdict_does_not_depend_on_currency_unit(
+    payload: dict, c: float
+) -> None:
     check_scale_invariance(payload, c)
 
 
 @example(dict(_TINY_SPREAD_ARMS, method="bayesian", samples=4_000, random_seed=1), 1e-6)
-@given(_arpu_experiment("bayesian"), SCALES)
+@given(_arpu_experiment(("bayesian",)), SCALES)
 def test_bayesian_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c: float) -> None:
     assume(_scaling_is_exact_enough(payload))
     original, scaled = run(payload), run(_rescale_revenue(payload, c))

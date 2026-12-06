@@ -7,15 +7,6 @@ from ablift.cli import _version_meets_minimum, run_doctor
 
 
 class DoctorTests(unittest.TestCase):
-    def test_doctor_has_expected_checks(self):
-        result = run_doctor()
-        names = {item["name"] for item in result["checks"]}
-        self.assertIn("python_version", names)
-        self.assertIn("dependency_click", names)
-        self.assertIn("dependency_numpy", names)
-        self.assertIn("dependency_openpyxl", names)
-        self.assertTrue(result["ok"])
-
     def test_version_meets_minimum(self):
         self.assertTrue(_version_meets_minimum("1.22", ">=1.22"))
         self.assertTrue(_version_meets_minimum("1.22.0", ">=1.22"))

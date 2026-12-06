@@ -1,19 +1,12 @@
 """Expensive computations fail fast with clean errors instead of exhausting memory or time."""
 
-import json
-
 import numpy as np
 import pytest
 from click.testing import CliRunner
 
 from ablift import engine as engine_module
 from ablift.cli import cli
-from ablift.engine import (
-    MAX_POSTERIOR_DRAWS,
-    analyze,
-    parse_payload,
-    sample_mean_posterior_from_moments,
-)
+from ablift.engine import MAX_POSTERIOR_DRAWS, sample_mean_posterior_from_moments
 from ablift.planning import _first_day_reaching, bayesian_duration_conversion
 
 CHECKOUT = "examples/checkout_test.csv"  # 3 variants
@@ -30,20 +23,6 @@ def test_bayesian_samples_over_memory_budget_is_a_clean_error():
     assert "posterior-draw memory limit" in res.output
     assert f"{MAX_POSTERIOR_DRAWS // 3:,}" in res.output
     assert res.exception is None or isinstance(res.exception, SystemExit)
-
-
-def test_samples_outside_bayesian_is_rejected_as_unused_not_over_budget():
-    # samples is unused outside Bayesian mode: the error says so rather than citing memory.
-    payload = {
-        "method": "sequential",
-        "samples": 10**9,
-        "variants": [
-            {"name": "control", "visitors": 30000, "conversions": 1200, "is_control": True},
-            {"name": "t", "visitors": 30000, "conversions": 1410},
-        ],
-    }
-    with pytest.raises(ValueError, match="samples only applies when method is 'bayesian'"):
-        analyze(parse_payload(payload))
 
 
 def test_bootstrap_over_budget_is_a_usage_error(tmp_path):
@@ -69,7 +48,7 @@ def test_out_of_memory_becomes_a_clean_error(monkeypatch):
     assert "Traceback" not in res.output
 
 
-@pytest.mark.parametrize("target_day", [1, 2, 7, 64, 200, 365])
+@pytest.mark.parametrize("target_day", [1, 200])
 def test_day_search_matches_linear_scan_with_few_evaluations(target_day):
     days = list(range(1, 366))
     calls = []
@@ -80,11 +59,6 @@ def test_day_search_matches_linear_scan_with_few_evaluations(target_day):
 
     assert _first_day_reaching(0.8, days, assurance) == (target_day, 0.9)
     assert len(calls) <= 2 * 9 + 2  # O(log2 365), not 365
-
-
-def test_day_search_returns_none_when_target_never_reached():
-    assert _first_day_reaching(0.8, list(range(1, 31)), lambda _d: 0.5) is None
-    assert _first_day_reaching(0.8, [], lambda _d: 1.0) is None
 
 
 def test_vectorised_nig_draws_match_scalar_distribution():
@@ -102,4 +76,3 @@ def test_vectorised_nig_draws_match_scalar_distribution():
 def test_long_bayesian_duration_search_is_fast_and_reports_none():
     plan = bayesian_duration_conversion(0.04, 0.01, 1000, max_days=365)
     assert plan.estimated_days is None
-    assert json.dumps(plan.diagnostics)

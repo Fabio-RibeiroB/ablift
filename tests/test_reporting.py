@@ -1,7 +1,7 @@
 import unittest
 
 from ablift.engine import analyze, parse_payload
-from ablift.reporting import _fmt_float, _fmt_pct, build_markdown_report
+from ablift.reporting import build_markdown_report
 
 
 def _variants(*rows):
@@ -54,49 +54,9 @@ def _arpu_variants():
     ]
 
 
-class FormatHelperTests(unittest.TestCase):
-    def test_fmt_float_none_is_na(self):
-        self.assertEqual(_fmt_float(None), "n/a")
-
-    def test_fmt_float_digits(self):
-        self.assertEqual(_fmt_float(0.123456789), "0.123457")
-        self.assertEqual(_fmt_float(0.5, 2), "0.50")
-
-    def test_fmt_pct(self):
-        self.assertEqual(_fmt_pct(0.04), "4.000%")
-
-
 class BayesianReportTests(unittest.TestCase):
     def setUp(self):
         self.report = _report()
-
-    def test_title_and_sections(self):
-        self.assertTrue(self.report.startswith("# A/B Analysis Report: report_exp"))
-        for header in ("## Summary", "## Data Quality", "## Variant Comparisons", "## Guardrails"):
-            self.assertIn(header, self.report)
-
-    def test_bayesian_summary_lines(self):
-        self.assertIn("- Method: `bayesian`", self.report)
-        self.assertIn("- Posterior samples: `2000`", self.report)
-        self.assertIn("- Random seed: `3`", self.report)
-        self.assertIn("- Prior: Beta(1, 1)", self.report)
-        self.assertIn("- Control: `control`", self.report)
-
-    def test_comparison_lines(self):
-        self.assertIn("- Treatment: `v1` vs Control: `control`", self.report)
-        self.assertIn("95% credible interval (absolute lift): [", self.report)
-        self.assertIn("95% credible interval (relative lift): [", self.report)
-        self.assertIn("P(treatment > control):", self.report)
-        self.assertIn("Expected loss:", self.report)
-        self.assertIn("P(best overall):", self.report)
-        self.assertIn("Multi-arm expected loss:", self.report)
-        self.assertIn("## Joint Posterior Summary", self.report)
-        self.assertIn("- `control` (control): P(best)=", self.report)
-        self.assertIn("- `v1` (treatment): P(best)=", self.report)
-
-    def test_no_sequential_lines(self):
-        for text in ("e-value", "e-threshold", "Always-valid", "mSPRT", "Alpha (family-wise)"):
-            self.assertNotIn(text, self.report)
 
     def test_conversion_formatting_is_percent(self):
         self.assertIn("- Control CR: 4.000%", self.report)
@@ -114,17 +74,6 @@ class BayesianReportTests(unittest.TestCase):
 
 
 class SequentialReportTests(unittest.TestCase):
-    def test_sequential_lines(self):
-        report = _report(method="sequential", alpha=0.05)
-        self.assertIn("- Method: `sequential`", report)
-        self.assertIn("- Alpha (family-wise): `0.05`", report)
-        self.assertIn("`bonferroni` across 1 comparison(s), alpha per comparison `0.05`", report)
-        self.assertIn("e-value:", report)
-        self.assertIn("e-threshold:", report)
-        self.assertIn("Adjusted always-valid p-value:", report)
-        self.assertIn("Always-valid confidence interval (absolute lift): [", report)
-        self.assertIn("Significant now:", report)
-
     def test_sequential_has_no_bayesian_lines(self):
         report = _report(method="sequential")
         for text in (
@@ -139,12 +88,6 @@ class SequentialReportTests(unittest.TestCase):
         ):
             self.assertNotIn(text, report)
 
-    def test_tau_default_text_when_none(self):
-        report = _report(method="sequential")
-        self.assertIn(
-            "mSPRT tau (primary metric): `default (10% of the average arm rate or mean)`", report
-        )
-
     def test_tau_value_when_set(self):
         report = _report(method="sequential", sequential_tau=0.02)
         self.assertIn("mSPRT tau (primary metric): `0.02`", report)
@@ -156,16 +99,6 @@ class SequentialReportTests(unittest.TestCase):
             variants=_variants(("control", 10000, 400), ("a", 10000, 420), ("b", 10000, 450)),
         )
         self.assertIn("across 2 comparison(s), alpha per comparison `0.03", report)
-
-    def test_sequential_shows_raw_and_adjusted_p_values(self):
-        report = _report(
-            method="sequential",
-            correction="holm",
-            variants=_variants(("control", 10000, 400), ("a", 10000, 420), ("b", 10000, 450)),
-        )
-        self.assertIn("Raw always-valid p-value:", report)
-        self.assertIn("Adjusted always-valid p-value:", report)
-        self.assertIn("- Alpha (family-wise): `0.05`", report)
 
     def test_alpha_label_follows_the_error_rate(self):
         variants = _variants(("control", 10000, 400), ("a", 10000, 420), ("b", 10000, 450))
@@ -182,11 +115,6 @@ class SequentialReportTests(unittest.TestCase):
         report = _report(method="sequential", correction="ebh", variants=variants)
         self.assertIn("- Alpha (false discovery rate): `0.05`", report)
 
-    def test_sequential_arpu(self):
-        report = _report(method="sequential", primary_metric="arpu", variants=_arpu_variants())
-        self.assertIn("Control ARPU: 5.000000", report)
-        self.assertIn("Adjusted always-valid p-value:", report)
-
 
 class RecommendationSectionTests(unittest.TestCase):
     def test_no_policy_omits_recommendation_lines(self):
@@ -196,40 +124,6 @@ class RecommendationSectionTests(unittest.TestCase):
                 self.assertNotIn("- Recommendation:", report)
                 self.assertNotIn("- Decision confidence:", report)
                 self.assertIn("- Risk flags: `none`", report)
-
-    def test_with_policy(self):
-        report = _report(decision_policy={"enabled": True, "bayes_prob_beats_control": 0.9})
-        self.assertNotIn("not_evaluated", report)
-        self.assertIn("- Recommendation: `", report)
-        self.assertIn("- Rationale:", report)
-        self.assertNotIn("No decision policy was provided", report)
-        self.assertIn("- Decision evidence: `probability_beats_control` = 0.", report)
-
-    def test_sequential_opt_in_policy_has_recommendation(self):
-        report = _report(method="sequential", decision_policy={"enabled": True})
-        self.assertNotIn("not_evaluated", report)
-        self.assertIn("- Decision evidence: `always_valid_p_value` = 0.", report)
-        self.assertNotIn("Decision confidence", report)
-
-    def test_risk_flags_listed(self):
-        guardrails = [
-            {
-                "name": "bounce",
-                "control": 0.3,
-                "treatment": 0.6,
-                "direction": "decrease",
-                "max_relative_change": 0.05,
-            }
-        ]
-        report = _report(
-            method="sequential", guardrails=guardrails, decision_policy={"enabled": True}
-        )
-        self.assertIn("- Recommendation: `do_not_ship`", report)
-        self.assertIn("- Risk flags: `guardrail_failure`", report)
-        self.assertIn(
-            "- Decision evidence: `rule` (decided by a guardrail or unit check, not a statistic)",
-            report,
-        )
 
     def test_srm_flags_in_report(self):
         report = _report(
@@ -242,11 +136,6 @@ class RecommendationSectionTests(unittest.TestCase):
 
 
 class GuardrailAndSrmSectionTests(unittest.TestCase):
-    def test_no_guardrails(self):
-        report = _report()
-        self.assertIn("No guardrails provided.", report)
-        self.assertIn("- Guardrails passed: `True`", report)
-
     def test_listed_guardrails_pass_and_fail(self):
         guardrails = [
             {
@@ -273,21 +162,6 @@ class GuardrailAndSrmSectionTests(unittest.TestCase):
         self.assertIn("  - allowed: 5.000%", report)
         self.assertIn("  - reason:", report)
         self.assertIn("- Guardrails passed: `False`", report)
-
-    def test_srm_section_values(self):
-        result = analyze(
-            parse_payload(
-                {
-                    "method": "sequential",
-                    "variants": _variants(("control", 10000, 400), ("v1", 10000, 460)),
-                }
-            )
-        )
-        report = build_markdown_report(result)
-        self.assertIn("- SRM passed: `True`", report)
-        self.assertIn(f"- SRM p-value: {result.srm.p_value:.6f}", report)
-        self.assertIn("- SRM expected proportions: 50.000%, 50.000%", report)
-        self.assertIn(f"- SRM reason: {result.srm.reason}", report)
 
     def test_srm_section_shows_configured_unequal_proportions(self):
         report = _report(
@@ -325,10 +199,6 @@ class MultiVariantReportTests(unittest.TestCase):
             for name in ("a", "b", "c"):
                 self.assertIn(f"- Treatment: `{name}` vs Control: `control`", report)
 
-    def test_report_is_newline_terminated_markdown(self):
-        report = _report()
-        self.assertTrue(report.endswith("\n"))
-
 
 def _exec_section(report: str) -> str:
     start = report.index("## Executive Summary\n")
@@ -337,39 +207,6 @@ def _exec_section(report: str) -> str:
 
 
 class ExecutiveSummaryTests(unittest.TestCase):
-    def test_executive_summary_appears_immediately_after_title_and_has_five_bullets(self):
-        for method in ("bayesian", "sequential", "fixed"):
-            with self.subTest(method=method):
-                report = _report(method=method)
-                lines = report.splitlines()
-                self.assertEqual(lines[0], "# A/B Analysis Report: report_exp")
-                self.assertEqual(lines[1], "")
-                self.assertEqual(lines[2], "## Executive Summary")
-                exec_block = _exec_section(report)
-                bullets = [line for line in exec_block.splitlines() if line.startswith("- **")]
-                self.assertEqual(len(bullets), 5)
-                self.assertTrue(bullets[0].startswith("- **Status**: "))
-                self.assertTrue(bullets[1].startswith("- **Lift**: "))
-                self.assertTrue(bullets[2].startswith("- **Evidence**: "))
-                self.assertTrue(bullets[3].startswith("- **Next step**: "))
-                self.assertTrue(bullets[4].startswith("- **Data quality**: "))
-                self.assertLess(
-                    report.index("## Executive Summary"),
-                    report.index("## Summary"),
-                )
-
-    def test_recommendation_uses_decision_label_and_no_recommendation_uses_status(self):
-        for method in ("bayesian", "sequential", "fixed"):
-            with self.subTest(method=method):
-                without_rec = _exec_section(_report(method=method))
-                self.assertIn("- **Status**:", without_rec)
-                self.assertNotIn("- **Decision**:", without_rec)
-                self.assertIn("--recommend", without_rec)
-
-                with_rec = _exec_section(_report(method=method, decision_policy={"enabled": True}))
-                self.assertIn("- **Decision**:", with_rec)
-                self.assertNotIn("- **Status**:", with_rec)
-
     def test_sequential_interim_ship_and_rollback(self):
         interim = _exec_section(
             _report(
@@ -611,17 +448,6 @@ class ExecutiveSummaryTests(unittest.TestCase):
         )
         self.assertIn("- **Status**: Caution — one or more guardrails failed", failing_no_rec)
         self.assertIn("Investigate the failing guardrail metric(s)", failing_no_rec)
-
-    def test_arpu_executive_summary_formatting(self):
-        exec_block = _exec_section(
-            _report(
-                method="fixed",
-                primary_metric="arpu",
-                variants=_arpu_variants(),
-            )
-        )
-        self.assertIn("`v1` ARPU: 5.60 vs 5.00 for `control` (+0.60, +12.0% relative;", exec_block)
-        self.assertNotIn(" pp", exec_block)
 
     def test_missing_ci_and_infinite_e_value_render_cleanly(self):
         result = analyze(

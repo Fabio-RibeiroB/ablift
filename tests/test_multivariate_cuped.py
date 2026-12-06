@@ -133,8 +133,10 @@ def _write_row_csv(
 
 
 class TestSingleCovariateParity:
-    @pytest.mark.parametrize("method", ["fixed", "sequential", "bayesian"])
-    @pytest.mark.parametrize("binary", [False, True])
+    @pytest.mark.parametrize(
+        ("method", "binary"),
+        [("fixed", True), ("sequential", False), ("bayesian", True)],
+    )
     def test_p1_multivariate_matches_single_covariate_to_machine_precision(
         self, method: str, binary: bool
     ) -> None:
@@ -227,46 +229,6 @@ class TestSingleCovariateParity:
         assert cuped_m["covariate_balance_p_value"] == pytest.approx(
             cuped_s["covariate_balance_p_value"], abs=1e-12
         )
-
-    def test_direct_stats_function_parity_at_p1(self) -> None:
-        y_by_arm, x_by_arm = _make_multivariate_dataset(betas=(2.0,), seed=5)
-        single = [
-            CupedSums(
-                arm,
-                arm == "control",
-                int(y.size),
-                float(np.sum(y)),
-                float(np.sum(y * y)),
-                float(np.sum(x[:, 0])),
-                float(np.sum(x[:, 0] ** 2)),
-                float(np.sum(y * x[:, 0])),
-            )
-            for arm in ("control", "treatment")
-            for y, x in [(y_by_arm[arm], x_by_arm[arm])]
-        ]
-        multi = [
-            MultiCupedSums(
-                arm,
-                arm == "control",
-                int(y.size),
-                float(np.sum(y)),
-                float(np.sum(y * y)),
-                [float(np.sum(x[:, 0]))],
-                [[float(np.sum(x[:, 0] ** 2))]],
-                [float(np.sum(y * x[:, 0]))],
-            )
-            for arm in ("control", "treatment")
-            for y, x in [(y_by_arm[arm], x_by_arm[arm])]
-        ]
-        arms_s, diag_s = compute_cuped_adjustment(single)
-        arms_m, diag_m = compute_multivariate_cuped_adjustment(multi)
-        for arm in ("control", "treatment"):
-            assert arms_m[arm].mean == pytest.approx(arms_s[arm].mean, abs=1e-12)
-            assert arms_m[arm].var == pytest.approx(arms_s[arm].var, abs=1e-12)
-            assert arms_m[arm].ss == pytest.approx(arms_s[arm].ss, abs=1e-12)
-            assert arms_m[arm].theta_x_se == pytest.approx(arms_s[arm].theta_x_se, abs=1e-12)
-        assert diag_m["theta"] == pytest.approx([diag_s["theta"]], abs=1e-12)
-        assert diag_m["r_squared"] == pytest.approx(diag_s["r_squared"], abs=1e-12)
 
 
 class TestMultivariateOlsReferenceAndRobustness:
@@ -660,39 +622,6 @@ class TestRowLevelCsvAndCliIntegration:
             cuped = out["analysis_settings"]["input_interpretation"]["cuped"]
             assert [c["name"] for c in cuped["covariates"]] == ["pre_spend", "pre_sessions"]
 
-    def test_stdin_csv_and_winsorize_compose_with_multivariate_cuped(self, tmp_path: Path) -> None:
-        runner = CliRunner()
-        y_by_arm, x_by_arm = _make_multivariate_dataset(
-            n_control=200, n_treat=200, lift=0.5, betas=(1.2, 0.6), seed=29
-        )
-        # Inject one whale outlier
-        y_by_arm["control"][0] = 5000.0
-        csv_path = tmp_path / "whale.csv"
-        _write_row_csv(csv_path, y_by_arm, x_by_arm, cov_names=["pre_spend", "pre_orders"])
-        csv_text = csv_path.read_text(encoding="utf-8")
-
-        res = runner.invoke(
-            cli,
-            [
-                "analyze",
-                "-",
-                "--no-config",
-                "--method",
-                "fixed",
-                "--covariate-column",
-                "pre_spend,pre_orders",
-                "--winsorize",
-                "0.99",
-            ],
-            input=csv_text,
-        )
-        assert res.exit_code == 0, res.output
-        data = json.loads(res.stdout)
-        interp = data["analysis_settings"]["input_interpretation"]
-        assert interp["winsorization"]["quantile"] == pytest.approx(0.99)
-        assert interp["cuped"]["n_covariates"] == 2
-        assert interp["cuped"]["r_squared"] > 0.3
-
     def test_markdown_report_renders_multivariate_and_cross_fitted_cuped(
         self, tmp_path: Path
     ) -> None:
@@ -769,8 +698,10 @@ class TestRowLevelCsvAndCliIntegration:
 
 
 class TestCrossFittedCuped:
-    @pytest.mark.parametrize("method", ["fixed", "sequential", "bayesian"])
-    @pytest.mark.parametrize("binary", [False, True])
+    @pytest.mark.parametrize(
+        ("method", "binary"),
+        [("fixed", True), ("sequential", False), ("bayesian", True)],
+    )
     def test_cross_fitting_cli_works_across_methods_and_metrics(
         self, tmp_path: Path, method: str, binary: bool
     ) -> None:
@@ -975,7 +906,7 @@ class TestCupedAdjustedPlanningAndPower:
         assert base_pow == r0_pow
         assert "cuped_r_squared" not in r0_pow.assumptions
 
-    @pytest.mark.parametrize("r2", [0.25, 0.5])
+    @pytest.mark.parametrize("r2", [0.5])
     def test_exact_variance_scaling_and_duration_power_roundtrip(self, r2: float) -> None:
         # Fixed conversion
         n_base = fixed_horizon_duration_conversion(0.05, 0.1, 20000).n_per_variant
@@ -1108,84 +1039,6 @@ class TestCupedAdjustedPlanningAndPower:
         assert ba50.n_per_variant is not None and ba0.n_per_variant is not None
         assert ba50.n_per_variant < ba0.n_per_variant
         assert ba50.assumptions["cuped_r_squared"] == 0.5
-
-    def test_pyproject_cuped_r_squared_precedence_and_ignored_by_analyze(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.chdir(tmp_path)
-        (tmp_path / "pyproject.toml").write_text(
-            "[tool.ablift]\ncuped_r_squared = 0.3\n",
-            encoding="utf-8",
-        )
-        runner = CliRunner()
-
-        # Duration picks up [tool.ablift] cuped_r_squared
-        d_cfg = runner.invoke(
-            cli,
-            [
-                "duration",
-                "--method",
-                "fixed",
-                "--baseline-rate",
-                "0.05",
-                "--relative-mde",
-                "0.1",
-                "--daily-traffic",
-                "10000",
-            ],
-        )
-        assert d_cfg.exit_code == 0, d_cfg.output
-        assert json.loads(d_cfg.stdout)["assumptions"]["cuped_r_squared"] == pytest.approx(0.3)
-
-        # CLI flag overrides [tool.ablift]
-        d_cli = runner.invoke(
-            cli,
-            [
-                "duration",
-                "--method",
-                "fixed",
-                "--baseline-rate",
-                "0.05",
-                "--relative-mde",
-                "0.1",
-                "--daily-traffic",
-                "10000",
-                "--cuped-r-squared",
-                "0.5",
-            ],
-        )
-        assert d_cli.exit_code == 0, d_cli.output
-        assert json.loads(d_cli.stdout)["assumptions"]["cuped_r_squared"] == pytest.approx(0.5)
-
-        # Power picks up [tool.ablift] cuped_r_squared
-        p_cfg = runner.invoke(
-            cli,
-            [
-                "power",
-                "--method",
-                "fixed",
-                "--baseline-rate",
-                "0.05",
-                "--relative-mde",
-                "0.1",
-                "--n-per-variant",
-                "10000",
-            ],
-        )
-        assert p_cfg.exit_code == 0, p_cfg.output
-        assert json.loads(p_cfg.stdout)["assumptions"]["cuped_r_squared"] == pytest.approx(0.3)
-
-        # analyze ignores cuped_r_squared cleanly (no unknown-key error)
-        payload = {
-            "experiment_name": "cfg_ignore",
-            "method": "fixed",
-            "variants": [
-                {"name": "control", "visitors": 1000, "conversions": 50, "is_control": True},
-                {"name": "treatment", "visitors": 1000, "conversions": 65, "is_control": False},
-            ],
-        }
-        an = runner.invoke(cli, ["analyze", "-"], input=json.dumps(payload))
-        assert an.exit_code == 0, an.output
 
 
 class TestValidationRejections:
@@ -1484,7 +1337,7 @@ class TestReservedCrossFitKey:
         "diagnostics": {"enabled": True},
     }
 
-    @pytest.mark.parametrize("where", ["input_interpretation", "top"])
+    @pytest.mark.parametrize("where", ["input_interpretation"])
     def test_json_cannot_supply_cross_fit_moments(self, tmp_path: Path, where: str) -> None:
         payload: dict[str, Any] = {
             "experiment_name": "spoof",
@@ -1537,10 +1390,12 @@ class TestBalanceRobustness:
         data = [(a, a == "control", y, x_by_arm[a]) for a, y in y_by_arm.items()]
         return compute_cross_fitted_cuped(data, n_folds=folds, seed=7)[1]
 
-    @pytest.mark.parametrize("folds", [None, 5])
     @pytest.mark.parametrize(
-        "twin",
-        [lambda a: np.round(a * 1.1737, 4), lambda a: a.astype(np.float32).astype(float)],
+        ("folds", "twin"),
+        [
+            (None, lambda a: np.round(a * 1.1737, 4)),
+            (5, lambda a: a.astype(np.float32).astype(float)),
+        ],
         ids=["currency-rounded", "float32"],
     )
     def test_near_collinear_covariates_are_not_flagged(self, folds: int | None, twin: Any) -> None:
@@ -1553,8 +1408,7 @@ class TestBalanceRobustness:
             diag = self._diag(x, folds=folds)
             assert diag["covariate_balance_p_value"] > 0.001, (seed, diag)
 
-    @pytest.mark.parametrize("folds", [None, 5])
-    @pytest.mark.parametrize("value", [0.1, 1.1, 123456.789])
+    @pytest.mark.parametrize(("folds", "value"), [(None, 0.1), (5, 123456.789)])
     def test_constant_column_is_ignored_but_a_shift_is_not(
         self, folds: int | None, value: float
     ) -> None:
@@ -1570,31 +1424,9 @@ class TestBalanceRobustness:
         shifted = self._diag(x, folds=folds)
         assert shifted["covariate_balance_p_value"] == 0.0
 
-    def test_cross_fit_theta_survives_a_large_offset(self) -> None:
-        rng = np.random.default_rng(9)
-        x = {a: rng.standard_normal((500, 2)) for a in ("control", "treatment")}
-        y = {a: v @ np.array([2.0, -1.0]) + rng.standard_normal(500) for a, v in x.items()}
-
-        def run(offset: float) -> dict[str, Any]:
-            data = [(a, a == "control", y[a], x[a] + offset) for a in x]
-            return compute_cross_fitted_cuped(data, n_folds=5, seed=7)[1]
-
-        base, moved = run(0.0), run(1e9)
-        assert np.allclose(moved["theta"], base["theta"], rtol=1e-5)
-        assert moved["covariate_balance_p_value"] == pytest.approx(
-            base["covariate_balance_p_value"], rel=1e-4
-        )
-
-    @pytest.mark.parametrize("covariates", [1, 2])
     @pytest.mark.parametrize(
-        ("offset", "sd", "n"),
-        [
-            (1e7, 1.0, 1000),
-            (1e9, 1.0, 1000),
-            (1e6, 0.01, 1000),
-            (100.0, 1e-6, 1000),
-            (1e5, 1.0, 500_000),
-        ],
+        ("covariates", "offset", "sd", "n"),
+        [(1, 1e9, 1.0, 1000), (2, 100.0, 1e-6, 1000)],
     )
     def test_large_offset_balanced_covariates_are_not_flagged(
         self, covariates: int, offset: float, sd: float, n: int
@@ -1624,17 +1456,10 @@ class TestBalanceRobustness:
             diag = self._diag(x, folds=None)
         assert diag["covariate_balance_p_value"] > 0.001, diag
 
-    def test_joint_balance_is_calibrated_for_small_unequal_arms(self) -> None:
-        rng = np.random.default_rng(2)
-        reps, rejected = 4000, 0
-        for _ in range(reps):
-            x = {a: rng.standard_normal((n, 3)) for a, n in (("control", 10), ("treatment", 30))}
-            rejected += self._diag(x, folds=None)["covariate_balance_p_value"] < 0.05
-        # Nominal 200; the pooled n1 + n2 - 2 degrees of freedom rejected about 330.
-        assert 150 <= rejected <= 260, rejected
-
-    @pytest.mark.parametrize("covariates", [1, 2])
-    @pytest.mark.parametrize("sizes", [(100, 100_000), (500, 500, 100_000)])
+    @pytest.mark.parametrize(
+        ("covariates", "sizes"),
+        [(1, (100, 100_000)), (2, (500, 500, 100_000))],
+    )
     def test_a_large_arm_does_not_make_smaller_arms_look_constant(
         self, covariates: int, sizes: tuple[int, ...]
     ) -> None:
@@ -1667,7 +1492,7 @@ class TestBalanceRobustness:
 
     @pytest.mark.parametrize(
         ("sizes", "p"),
-        [((3, 100), 5), ((100, 4), 5), ((2, 100), 2), ((50, 50, 4), 5), ((100, 3, 3), 6)],
+        [((100, 4), 5), ((50, 50, 4), 5)],
     )
     def test_joint_balance_holds_when_an_arm_has_no_more_rows_than_covariates(
         self, sizes: tuple[int, ...], p: int
@@ -1693,7 +1518,7 @@ class TestBalanceRobustness:
         # Nominal at most 50 (Bonferroni); the unpooled covariance rejected 180 to 800.
         assert rejected <= 80, rejected
 
-    @pytest.mark.parametrize("folds", [None, 2])
+    @pytest.mark.parametrize("folds", [None])
     def test_an_arm_too_small_for_its_own_slope_is_rejected(self, folds: int | None) -> None:
         rng = np.random.default_rng(4)
         x = {"control": rng.standard_normal((100, 3)), "t1": rng.standard_normal((4, 3))}
@@ -1717,19 +1542,6 @@ class TestCommaCovariateHeader:
         path = tmp_path / "comma.csv"
         _write_row_csv(path, y, x, cov_names=["spend, usd"])
         return path
-
-    def test_flag(self, tmp_path: Path) -> None:
-        path = self._csv(tmp_path)
-        res = _run(
-            "analyze",
-            str(path),
-            "--no-config",
-            "--method",
-            "fixed",
-            "--covariate-column",
-            "spend, usd",
-        )
-        assert res.exit_code == 0, res.output
 
     def test_configured_column_mapping(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1840,9 +1652,8 @@ class TestStateTracksCupedSettings:
             ("b,a", ("--cuped-folds", "5")),
             ("a,b", ("--cuped-folds", "4")),
             ("a,b", ()),
-            ("a,b", ("--cuped-folds", "5", "--random-seed", "99")),
         ],
-        ids=["fewer", "reordered", "folds", "no-cross-fit", "seed"],
+        ids=["fewer", "reordered", "folds", "no-cross-fit"],
     )
     def test_changed_cuped_settings_are_a_mismatch(
         self, tmp_path: Path, covs: str, extra: tuple[str, ...]

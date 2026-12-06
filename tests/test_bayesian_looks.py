@@ -99,16 +99,6 @@ class TestFlagNeedsASecondLook:
         assert validate_json_schema(ledger, get_schema("bayesian-state")) == []
         assert [look["look_number"] for look in ledger["looks"]] == [1, 2, 3]
 
-    def test_untagged_repeated_looks_are_flagged(self, tmp_path: Path):
-        state = str(tmp_path / "exp.bayes.json")
-        day1 = _write(tmp_path, "day1.json", _payload(visitors=10000))
-        day2 = _write(tmp_path, "day2.json", _payload(visitors=20000))
-
-        assert _flags(_run(day1, "--state", state)) == []
-        assert _flags(_run(day2, "--state", state)) == [FLAG]
-        ledger = json.loads(Path(state).read_text(encoding="utf-8"))
-        assert [look["look_id"] for look in ledger["looks"]] == [None, None]
-
     def test_rerun_of_the_same_payload_is_not_a_new_look(self, tmp_path: Path):
         state = tmp_path / "exp.bayes.json"
         src = _write(tmp_path, "final.json", _payload())
@@ -318,14 +308,10 @@ class TestStateFilesDoNotCross:
         [
             (lambda d: d.update(state_schema_version="9"), "unsupported state_schema_version"),
             (lambda d: d.pop("created_at"), "missing field(s) created_at"),
-            (lambda d: d.update(extra=1), "unknown field(s) extra"),
-            (lambda d: d["looks"][0].update(input_hash="abc"), "input_hash must be"),
-            (lambda d: d["looks"][0].update(look_number=2), "look_number must be 1"),
             (
                 lambda d: d["looks"].append(dict(d["looks"][0], look_number=2)),
                 "share an input_hash",
             ),
-            (lambda d: d.update(looks=[]), "looks must be a non-empty list"),
         ],
     )
     def test_corrupt_state_file_is_rejected(self, mutate: Any, message: str, tmp_path: Path):

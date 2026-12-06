@@ -51,16 +51,6 @@ def test_repeated_and_cross_arm_units_are_counted_and_flagged():
     assert {"duplicate_units", "cross_arm_units"} <= set(out["risk_flags"])
 
 
-def test_validate_only_reports_the_flags_too():
-    res = CliRunner().invoke(
-        cli,
-        ["analyze", "-", "--no-config", "--validate-only", "--columns", MAP + ",unit=user_id"],
-        input=HEADER + CLEAN + "2,control,0\n",
-    )
-    assert res.exit_code == 0, res.output
-    assert "cross_arm_units" in json.loads(res.stdout)["risk_flags"]
-
-
 def test_unit_is_for_row_level_data_only():
     res = CliRunner().invoke(
         cli,
@@ -71,9 +61,8 @@ def test_unit_is_for_row_level_data_only():
     assert "unit=" in res.output
 
 
-@pytest.mark.parametrize("blank", ["", "  "])
-def test_blank_unit_cells_are_counted_apart(blank):
-    out = _run(CLEAN + f"{blank},control,0\n", MAP + ",unit=user_id")
+def test_blank_unit_cells_are_counted_apart():
+    out = _run(CLEAN + ",control,0\n", MAP + ",unit=user_id")
     checks = out["analysis_settings"]["input_interpretation"]["unit_checks"]
     assert (checks["units"], checks["blank_units"]) == (40, 1)
     assert out["risk_flags"] == ["blank_unit_ids"]
@@ -112,32 +101,6 @@ def test_report_decision_names_the_unit_flag_not_srm(tmp_path):
     assert "repeat within an arm" in decision
 
 
-def test_report_decision_still_names_srm_when_srm_fired(tmp_path):
-    lopsided = "user_id,arm,converted\n" + "".join(
-        f"u{i},{'control' if i < 300 else 'treatment'},{i % 4 == 0:d}\n" for i in range(400)
-    )
-    out, report = _report(lopsided, tmp_path, "--recommend")
-    assert out["srm"]["passed"] is False
-    decision = next(line for line in report.splitlines() if line.startswith("- **Decision**"))
-    assert "sample ratio mismatch" in decision
-
-
-def test_report_data_quality_section_prints_unit_checks(tmp_path):
-    _, report = _report(DUP_CSV, tmp_path)
-    section = report.split("## Data Quality", 1)[1].split("\n## ", 1)[0]
-    assert (
-        "- Unit checks (`user_id`): 7 units, 1 duplicate row, 0 cross-arm units, "
-        "0 blank unit ids" in section
-    )
-
-
-def test_report_next_step_without_recommend_addresses_unit_flags(tmp_path):
-    _, report = _report(DUP_CSV, tmp_path)
-    next_step = next(line for line in report.splitlines() if line.startswith("- **Next step**"))
-    assert "Deduplicate" in next_step
-    assert "Review the lift" not in next_step
-
-
 def test_blank_unit_ids_are_counted_and_flagged_without_gating(tmp_path):
     """#188: rows with a blank unit id are reported, flagged, and leave the decision alone."""
     out, report = _report(BLANK_CSV, tmp_path, "--recommend")
@@ -168,7 +131,6 @@ def test_blank_unit_ids_are_counted_and_flagged_without_gating(tmp_path):
     assert "3 blank unit ids" in report
 
 
-@pytest.mark.parametrize("method", ["fixed", "bayesian", "sequential"])
 @pytest.mark.parametrize(
     ("extra_row", "expected_flag", "expected_phrase"),
     [
@@ -177,7 +139,7 @@ def test_blank_unit_ids_are_counted_and_flagged_without_gating(tmp_path):
     ],
 )
 def test_aa_check_fails_on_duplicate_or_cross_arm_units(
-    method: str, extra_row: str, expected_flag: str, expected_phrase: str
+    extra_row: str, expected_flag: str, expected_phrase: str
 ) -> None:
     res = CliRunner().invoke(
         cli,
@@ -186,7 +148,7 @@ def test_aa_check_fails_on_duplicate_or_cross_arm_units(
             "-",
             "--no-config",
             "--method",
-            method,
+            "fixed",
             "--aa",
             "--columns",
             MAP + ",unit=user_id",

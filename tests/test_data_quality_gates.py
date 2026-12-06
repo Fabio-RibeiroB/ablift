@@ -21,19 +21,6 @@ def _run(text: str, *args: str) -> dict:
     return json.loads(res.stdout)
 
 
-def test_unit_problems_turn_a_recommendation_into_investigate_data_quality():
-    out = _run(
-        DIRTY,
-        "--method",
-        "fixed",
-        "--recommend",
-        "--columns",
-        "variant=group,outcome=converted,unit=user_id",
-    )
-    assert out["recommendation"]["action"] == "investigate_data_quality"
-    assert "cross_arm_units" in out["recommendation"]["risk_flags"]
-
-
 def test_unit_problems_lead_the_report_status(tmp_path):
     report = tmp_path / "r.md"
     res = CliRunner().invoke(

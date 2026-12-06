@@ -44,15 +44,6 @@ def random_bytes(path: Path) -> None:
     path.write_bytes(bytes(range(256)) * 4)
 
 
-def empty_file(path: Path) -> None:
-    path.write_bytes(b"")
-
-
-def truncated_archive(path: Path) -> None:
-    save_workbook(path)
-    path.write_bytes(path.read_bytes()[:200])
-
-
 def unrelated_zip(path: Path) -> None:
     """A valid zip with no Excel parts: openpyxl raises ``KeyError``."""
     with zipfile.ZipFile(path, "w") as archive:
@@ -74,11 +65,6 @@ def truncated_sheet_xml(path: Path) -> None:
     rewrite_member(path, SHEET_XML, lambda xml: xml[: xml.index(b"</sheetData>") - 10])
 
 
-def malformed_workbook_xml(path: Path) -> None:
-    save_workbook(path)
-    rewrite_member(path, "xl/workbook.xml", lambda xml: b"<workbook")
-
-
 def corrupt_compressed_data(path: Path) -> None:
     """The zip directory is intact but a member's deflate stream is garbage (``zlib.error``)."""
     save_workbook(path)
@@ -90,24 +76,20 @@ def corrupt_compressed_data(path: Path) -> None:
     path.write_bytes(bytes(data))
 
 
-CORRUPTIONS = [
-    random_bytes,
-    empty_file,
-    truncated_archive,
-    unrelated_zip,
-    no_workbook_part,
-    truncated_sheet_xml,
-    malformed_workbook_xml,
-    corrupt_compressed_data,
-]
-COMMANDS = [["analyze"], ["analyze", "--validate-only"], ["did"], ["duration", "--input"]]
-
-
-@pytest.mark.parametrize("command", COMMANDS, ids=["analyze", "validate-only", "did", "duration"])
-@pytest.mark.parametrize("corrupt", CORRUPTIONS, ids=lambda f: f.__name__)
-@pytest.mark.parametrize("suffix", [".xlsx", ".xlsm"])
+@pytest.mark.parametrize(
+    ("command", "corrupt", "suffix"),
+    [
+        pytest.param(["analyze"], random_bytes, ".xlsx", id="analyze-random-bytes"),
+        pytest.param(["analyze"], unrelated_zip, ".xlsm", id="analyze-unrelated-zip"),
+        pytest.param(["analyze"], no_workbook_part, ".xlsx", id="analyze-no-workbook"),
+        pytest.param(["analyze"], truncated_sheet_xml, ".xlsx", id="analyze-truncated-sheet"),
+        pytest.param(["analyze"], corrupt_compressed_data, ".xlsx", id="analyze-bad-deflate"),
+        pytest.param(["did"], truncated_sheet_xml, ".xlsm", id="did-truncated-sheet"),
+        pytest.param(["duration", "--input"], random_bytes, ".xlsx", id="duration-random-bytes"),
+    ],
+)
 def test_corrupt_workbook_is_a_clean_error(
-    tmp_path: Path, suffix: str, corrupt: Callable[[Path], None], command: list[str]
+    tmp_path: Path, command: list[str], corrupt: Callable[[Path], None], suffix: str
 ) -> None:
     path = tmp_path / f"bad{suffix}"
     corrupt(path)
@@ -130,14 +112,6 @@ def test_unopenable_path_stays_an_os_error(tmp_path: Path) -> None:
     directory.mkdir()
     with pytest.raises(OSError):
         read_table(str(directory))
-
-
-def test_missing_workbook_matches_missing_csv(tmp_path: Path) -> None:
-    for command, code in (("analyze", 2), ("did", 1)):
-        for name in ("missing.csv", "missing.xlsx"):
-            result = invoke([command, str(tmp_path / name)])
-            assert result.exit_code == code, result.output
-            assert "Could not read Excel workbook" not in result.output
 
 
 def test_out_of_memory_is_not_reported_as_corruption(

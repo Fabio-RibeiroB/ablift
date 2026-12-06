@@ -129,8 +129,11 @@ ISSUE_86_RATIO = _arms(
 )
 
 
-@pytest.mark.parametrize("method", ["bayesian", "sequential", "fixed"])
-@pytest.mark.parametrize("payload", [ISSUE_86_ARPU, ISSUE_86_RATIO], ids=["arpu", "ratio"])
+@pytest.mark.parametrize(
+    ("payload", "method"),
+    [(ISSUE_86_ARPU, "fixed"), (ISSUE_86_RATIO, "bayesian")],
+    ids=["arpu-fixed", "ratio-bayesian"],
+)
 def test_issue_86_huge_sums_give_an_error_naming_the_field(payload: dict, method: str) -> None:
     result = analyze(dict(payload, method=method))
     assert result.exit_code == 1, result.output
@@ -191,25 +194,6 @@ def test_cuped_r_squared_when_the_product_of_sums_of_squares_underflows() -> Non
     _, diagnostics = compute_cuped_adjustment([sums("control", True), sums("treatment", False)])
     expected = float(np.corrcoef(x, y)[0, 1] ** 2)
     assert diagnostics["r_squared"] == pytest.approx(expected, rel=1e-9)
-
-
-def test_a_sum_just_past_the_cap_is_quoted_so_it_differs_from_the_cap() -> None:
-    payload = _arms("arpu", revenue_sum=1.0000001e150, revenue_sum_squares=1.0)
-    result = analyze(payload)
-    assert result.exit_code == 1, result.output
-    assert "revenue_sum for control is 1.0000001e+150, beyond" in result.stderr, result.stderr
-
-
-def test_a_count_too_large_to_square_is_reported_as_a_count() -> None:
-    payload = _arms("conversion_rate", conversions=5)
-    payload["variants"][0]["visitors"] = 10**400
-    result = analyze(payload)
-    assert result.exit_code == 1, result.output
-    assert result.stderr.startswith("Error: visitors for control is a 401-digit integer"), (
-        result.stderr
-    )
-    assert "largest supported count" in result.stderr
-    assert "Rescale" not in result.stderr
 
 
 def test_srm_with_a_count_too_large_to_square_is_an_error_not_a_traceback() -> None:

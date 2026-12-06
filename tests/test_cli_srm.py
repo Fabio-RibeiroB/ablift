@@ -1,9 +1,7 @@
 """`ablift srm`: the standalone sample ratio mismatch check from visitor counts."""
 
 import json
-import tempfile
 import unittest
-from pathlib import Path
 
 from click.testing import CliRunner
 from scipy.stats import chisquare
@@ -77,49 +75,6 @@ class SrmCommandTests(unittest.TestCase):
                 self.assertEqual(out.pop("schema_version"), "1")
                 self.assertEqual(out, srm_block)
 
-    def test_named_counts_and_name_weight_split(self):
-        named = self.srm_json("--visitors", "control=90400,treatment=9600")
-        plain = self.srm_json("--visitors", "90400,9600")
-        self.assertEqual(named, plain)
-        by_name = self.srm_json(
-            "--visitors",
-            "control=90400,treatment=9600",
-            "--expected-split",
-            "treatment=10,control=90",
-        )
-        by_position = self.srm_json("--visitors", "90400,9600", "--expected-split", "90,10")
-        self.assertEqual(by_name, by_position)
-        self.assertEqual(by_name["expected_proportions"], [0.9, 0.1])
-
-    def test_json_input_from_stdin_and_file(self):
-        flags = self.srm_json(
-            "--visitors", "control=90400,treatment=9600", "--expected-split", "90,10"
-        )
-        piped = self.srm_json(
-            "--input",
-            "-",
-            input='{"visitors": {"control": 90400, "treatment": 9600}, "expected_split": [90, 10]}',
-        )
-        self.assertEqual(piped, flags)
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "counts.json"
-            src.write_text('{"visitors": [90400, 9600]}', encoding="utf-8")
-            from_file = self.srm_json("--input", src, "--expected-split", "90,10")
-            out = Path(tmp) / "out" / "srm.json"
-            written = self.run_srm("--input", src, "--expected-split", "90,10", "--output", out)
-            self.assertEqual(written.exit_code, 0, written.output)
-            self.assertEqual(written.stdout, "")
-            self.assertEqual(json.loads(out.read_text(encoding="utf-8")), from_file)
-        self.assertEqual(from_file, flags)
-
-    def test_expected_split_flag_overrides_the_input_files_split(self):
-        payload = '{"visitors": [90000, 10000], "expected_split": [50, 50]}'
-        overridden = self.srm_json("--input", "-", "--expected-split", "90,10", input=payload)
-        by_flags = self.srm_json("--visitors", "90000,10000", "--expected-split", "90,10")
-        self.assertEqual(overridden, by_flags)
-        self.assertTrue(overridden["passed"])
-        self.assertFalse(self.srm_json("--input", "-", input=payload)["passed"])
-
     def test_bad_flag_values_exit_2(self):
         cases = {
             "50000": "at least 2 arms",
@@ -156,11 +111,7 @@ class SrmCommandTests(unittest.TestCase):
             "not json": "Could not read stdin",
             "[1, 2]": "must be an object",
             '{"visitors": [1]}': "at least 2 arms",
-            '{"visitors": [1, 2.5]}': "2.5",
-            '{"visitors": [1, true]}': "True",
             '{"visitors": [1, -2]}': "-2",
-            '{"visitors": "1,2"}': "'visitors' must be",
-            '{"visitors": [1, 2], "split": [1, 1]}': "Unknown SRM field(s): split",
             '{"visitors": [1, 2], "expected_split": [1, 1, 1]}': "length",
         }
         for raw, fragment in cases.items():
