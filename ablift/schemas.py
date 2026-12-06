@@ -488,7 +488,11 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
         "name": {
             "type": "string",
             "minLength": 1,
-            "description": "Variant identifier (unique across variants).",
+            "description": (
+                "Variant identifier, unique across variants. Surrounding whitespace is "
+                "stripped; names differing only by case or Unicode form, or containing "
+                "control characters, are rejected."
+            ),
         },
         "visitors": {
             "type": ["integer", "null"] if submetric else "integer",

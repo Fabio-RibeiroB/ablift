@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import numbers
+import unicodedata
 from dataclasses import asdict, replace
 from typing import Any, TypeGuard, cast
 
@@ -38,7 +39,7 @@ from .stats import (
     sum_of_squares_is_feasible,
     validate_ratio_aggregates,
 )
-from .table import UsageOptionError
+from .table import UsageOptionError, variant_name
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio", "quantile"}
 _METRICS_TEXT = "'conversion_rate', 'arpu', 'ratio', or 'quantile'"
@@ -137,10 +138,26 @@ def _as_int_if_integral(value: Any) -> Any:
     return value
 
 
+def _with_variant_name(row: Any) -> Any:
+    """A JSON variant row with its name stripped, the ``variant_name`` rule CSV and XLSX use."""
+    if isinstance(row, dict) and isinstance(row.get("name"), str):
+        return {**row, "name": variant_name(row["name"])}
+    return row
+
+
+def _name_key(name: str) -> str:
+    """Names with the same key would read as one arm: same text up to case and Unicode form."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _check_variant_fields(variant: VariantInput, label: str, *, conversions: bool) -> None:
     """The field types the schema promises, checked before any arithmetic on them."""
     if not isinstance(variant.name, str) or not variant.name.strip():
         raise ValueError(f"{label}variant name must be a non-empty string, got {variant.name!r}.")
+    if any(unicodedata.category(ch) == "Cc" for ch in variant.name):
+        raise ValueError(
+            f"{label}variant name {variant.name!r} contains a control character; remove it."
+        )
     if not _is_count(variant.visitors):
         raise ValueError(
             f"{label}visitors must be a positive integer for {variant.name}, "
@@ -216,7 +233,7 @@ def _parse_submetric_variants(
     for row in raw_variants:
         if not isinstance(row, dict):
             raise ValueError(f"{label} variants entries must be JSON objects.")
-        row_copy: dict[str, Any] = dict(row)
+        row_copy: dict[str, Any] = _with_variant_name(row)
         name = row_copy.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"{label} variant entry requires a non-empty string 'name'.")
@@ -478,7 +495,7 @@ def _parse_strata(
         for row in raw_variants:
             if not isinstance(row, dict):
                 raise ValueError(f"Stratum {s_name!r} variants entries must be JSON objects.")
-            row_copy: dict[str, Any] = dict(row)
+            row_copy: dict[str, Any] = _with_variant_name(row)
             v_name = row_copy.get("name")
             if not isinstance(v_name, str) or not v_name.strip():
                 raise ValueError(
@@ -664,6 +681,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             raise ValueError("'variants' must be a list.")
         if primary_metric == "quantile":
             raw_variants = _with_quantile_visitors(raw_variants)
+        raw_variants = [_with_variant_name(row) for row in raw_variants]
         variants = [VariantInput(**row) for row in raw_variants]
         if primary_metric == "conversion_rate":
             for row in raw_variants:
@@ -1237,6 +1255,17 @@ def validate_input(inp: AnalysisInput) -> None:
         raise ValueError(
             f"Duplicate variant name(s): {', '.join(map(repr, duplicates))}. "
             "Each variant needs a unique name; aggregate repeated rows first."
+        )
+    by_key: dict[str, list[str]] = {}
+    for name in names:
+        by_key.setdefault(_name_key(name), []).append(name)
+    clashes = [group for group in by_key.values() if len(group) > 1]
+    if clashes:
+        raise ValueError(
+            "Variant names differ only by case or Unicode form: "
+            + "; ".join(" vs ".join(map(repr, group)) for group in clashes)
+            + ". These read as the same arm: rename them so they differ in more than case "
+            "or accents, or merge them if they are one arm."
         )
 
     controls = [v for v in inp.variants if v.is_control]
