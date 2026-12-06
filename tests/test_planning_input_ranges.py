@@ -249,3 +249,46 @@ def test_numeric_coercion_turns_overflow_into_an_input_error(coerce):
     func = getattr(connectors, coerce, None) or getattr(table, coerce)
     with pytest.raises(ValueError, match="'n' is too large to be a number"):
         func(10**400, "n")
+
+
+_BETA = {"alpha_prior": 1, "beta_prior": 1}
+_NIG = {"mu0": 0, "kappa0": 1, "alpha0": 2, "beta0": 1}
+
+
+@pytest.mark.parametrize(
+    "metric, extra",
+    [
+        *[("conversion", {"priors": {"beta": {**_BETA, key: 10**400}}}) for key in _BETA],
+        *[("arpu", {"priors": {"nig": {**_NIG, key: -(2**1024)}}}) for key in _NIG],
+        ("conversion", {"rope": [-(10**400), 0.01]}),
+        ("conversion", {"rope": [-0.01, 10**400]}),
+    ],
+)
+def test_analyze_rejects_a_json_prior_or_rope_past_the_largest_double(metric, extra):
+    # math.isfinite on a huge JSON int used to raise OverflowError past the input check (reef R8).
+    if metric == "conversion":
+        variants = [
+            {"name": "control", "visitors": 1000, "conversions": 50},
+            {"name": "treatment", "visitors": 1000, "conversions": 60},
+        ]
+    else:
+        variants = [
+            {
+                "name": "control",
+                "visitors": 1000,
+                "revenue_sum": 10000,
+                "revenue_sum_squares": 200000,
+            },
+            {
+                "name": "treatment",
+                "visitors": 1000,
+                "revenue_sum": 10500,
+                "revenue_sum_squares": 210000,
+            },
+        ]
+    payload = {"method": "bayesian", "variants": variants, **extra}
+    if metric == "arpu":
+        payload["primary_metric"] = "arpu"
+    result = _run(["analyze", "-", "--no-config"], stdin=json.dumps(payload))
+    _assert_clean_failure(result, "finite number")
+    assert result.exit_code == 1

@@ -59,7 +59,13 @@ _RATIO_FIELDS = (
 
 
 def _is_finite_number(value: object) -> TypeGuard[int | float]:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        # An int past the largest double raises OverflowError here; treat it as not finite.
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _check_revenue_sums(variant: VariantInput, label: str) -> None:
