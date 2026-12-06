@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 
 import numpy as np
 
+from .frequentist import interval_alpha
 from .models import CrossFitCupedPayload, RowCupedMomentsPayload
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
@@ -940,6 +941,11 @@ def _build_payload_from_row_level(
             raise UsageOptionError(
                 "--bootstrap-samples cannot be combined with stratified analysis (--stratum-column)."
             )
+    if covariate_column is not None and defaults.get("bootstrap_samples") is not None:
+        raise UsageOptionError(
+            "--bootstrap-samples cannot be combined with CUPED (--covariate-column): the "
+            "bootstrap resamples the unadjusted outcome, so it does not check the CUPED interval."
+        )
     if defaults.get("primary_metric") == "ratio":
         return _build_payload_from_ratio_row_level(table, defaults)
     cols = list(table.columns)
@@ -1138,8 +1144,10 @@ def _build_payload_from_row_level(
                 method = defaults.get("method") or "bayesian"
                 raw_alpha = defaults.get("alpha")
                 alpha = 0.05 if raw_alpha is None else float(raw_alpha)
-                if method in {"fixed", "sequential"} and defaults.get("correction") != "none":
-                    alpha_boot = alpha / max(len(treatment_names), 1)
+                # Match the comparison intervals: 1 - alpha_per_comparison. Bayesian stays at 95%.
+                if method in {"fixed", "sequential"}:
+                    correction = defaults.get("correction") or "bonferroni"
+                    alpha_boot = interval_alpha(alpha, len(treatment_names), correction)
                 else:
                     alpha_boot = 0.05
                 raw_seed = defaults.get("random_seed")
