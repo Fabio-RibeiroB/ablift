@@ -830,18 +830,51 @@ def _stale_tau_text(name: str, seq: dict) -> str:
     return f"`{name}` pinned {pinned:.6g}, this look's default {default:.6g} ({ratio:.3g}x)"
 
 
-def _expected_loss_threshold_line(thresholds: dict[str, Any] | None) -> str | None:
-    """Readable expected-loss cutoff, naming the relative threshold when one applied."""
+def _prior_line(priors: dict[str, Any]) -> str:
+    """The prior in words, e.g. ``Beta(1, 1) on each arm's conversion rate (default)``."""
+    family = priors.get("family")
+    if family == "beta_binomial":
+        a, b = priors["alpha_prior"], priors["beta_prior"]
+        default = " (default)" if (a, b) == (1.0, 1.0) else ""
+        return f"- Prior: Beta({a:.6g}, {b:.6g}) on each arm's conversion rate{default}"
+    if family in {"normal_inverse_gamma", "cuped_normal_inverse_gamma"}:
+        params = ", ".join(f"{k}={priors[k]:.6g}" for k in ("mu0", "kappa0", "alpha0", "beta0"))
+        target = "CUPED-adjusted mean" if family.startswith("cuped_") else "mean"
+        pooled = priors.get("beta0_scale") == "pooled_sample_variance"
+        default = ", beta0 scaled to the pooled sample variance (default)" if pooled else ""
+        return f"- Prior: Normal-Inverse-Gamma({params}) on each arm's {target}{default}"
+    if family == "delta_normal_asymptotic":
+        return (
+            "- Prior: none; posterior approximated by a normal on the delta-method ratio estimate"
+        )
+    return f"- Prior: {family}"
+
+
+def _decision_policy_line(policy: dict[str, Any]) -> str:
+    """The ship rule in words, naming the relative expected-loss threshold when one applied."""
+    if not policy.get("enabled"):
+        return (
+            "- Decision policy: off (add `--recommend` or set `decision_policy.enabled` to opt in)"
+        )
+    thresholds = policy.get("thresholds")
     if not isinstance(thresholds, dict):
-        return None
+        return "- Decision policy: on"
     cutoff = thresholds.get("max_expected_loss")
     relative = thresholds.get("max_relative_expected_loss")
     if relative is None:
-        return f"- Expected-loss threshold: {cutoff:.6g} (absolute, metric units)"
-    share = f"{relative * 100:.6g}% of |control value|"
-    if cutoff is None:
-        return f"- Expected-loss threshold: undefined ({share}, and the control value is 0)"
-    return f"- Expected-loss threshold: {cutoff:.6g} ({share})"
+        loss = f"{cutoff:.6g} (absolute, metric units)"
+    else:
+        share = f"{relative * 100:.6g}% of |control value|"
+        loss = (
+            f"{share} (undefined: the control value is 0)"
+            if cutoff is None
+            else f"{cutoff:.6g} ({share})"
+        )
+    source = ", from `decision_thresholds`" if policy.get("source") == "decision_thresholds" else ""
+    return (
+        f"- Decision policy: ship when P(beats control) >= "
+        f"{thresholds['bayes_prob_beats_control']:.6g} and expected loss <= {loss}{source}"
+    )
 
 
 def build_markdown_report(result: AnalysisResult) -> str:
@@ -865,17 +898,14 @@ def build_markdown_report(result: AnalysisResult) -> str:
             [
                 f"- Posterior samples: `{settings.samples}`",
                 f"- Random seed: `{settings.random_seed}`",
-                f"- Priors: `{settings.priors}`",
+                _prior_line(settings.priors),
             ]
         )
         if settings.rope is not None:
             lines.append(
                 f"- ROPE (absolute lift): `[{_fmt_float(settings.rope[0])}, {_fmt_float(settings.rope[1])}]`"
             )
-        lines.append(f"- Decision policy: `{settings.decision_policy}`")
-        loss_line = _expected_loss_threshold_line(settings.decision_policy.get("thresholds"))
-        if loss_line is not None:
-            lines.append(loss_line)
+        lines.append(_decision_policy_line(settings.decision_policy))
     elif result.method == "fixed":
         mc = settings.multiple_comparisons
         lines.extend(
