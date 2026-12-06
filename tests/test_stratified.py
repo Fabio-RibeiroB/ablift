@@ -1288,6 +1288,59 @@ class ZeroVarianceStratumContrastTests(unittest.TestCase):
                     assert tested.p_value is not None and tested.raw_p_value is not None
                     self.assertAlmostEqual(tested.p_value, tested.raw_p_value)
 
+    def test_bayesian_arpu_contrast_with_proper_prior_stays_tested(self) -> None:
+        # Constant arms have zero sample variance, but a proper NIG prior keeps the posterior
+        # of each mean spread out, so the contrast is a valid posterior summary.
+        prior = {"mu0": 0.0, "kappa0": 1.0, "alpha0": 2.0, "beta0": 1.0}
+
+        def arm(name: str, value: float) -> dict:
+            return {
+                "name": name,
+                "visitors": 100,
+                "revenue_sum": 100 * value,
+                "revenue_sum_squares": 100 * value * value,
+                "is_control": name == "control",
+            }
+
+        def posterior_var(value: float) -> float:
+            n = 100
+            kappa_n = prior["kappa0"] + n
+            alpha_n = prior["alpha0"] + n / 2
+            beta_n = prior["beta0"] + prior["kappa0"] * n * (value - prior["mu0"]) ** 2 / (
+                2 * kappa_n
+            )
+            return beta_n / (kappa_n * (alpha_n - 1))
+
+        values = {"a": (5.0, 6.0), "b": (5.0, 8.0)}
+        payload = {
+            "experiment_name": "nig_constant_strata",
+            "method": "bayesian",
+            "primary_metric": "arpu",
+            "samples": 200_000,
+            "random_seed": 7,
+            "priors": {"nig": prior},
+            "strata": [
+                {"name": name, "variants": [arm("control", c), arm("treatment", t)]}
+                for name, (c, t) in values.items()
+            ],
+        }
+        res = analyze(parse_payload(payload))
+        assert res.stratified is not None
+        (contrast,) = res.stratified.interactions[0].contrasts
+        expected_sd = math.sqrt(sum(posterior_var(v) for pair in values.values() for v in pair))
+        self.assertAlmostEqual(expected_sd, 0.123258536, places=8)
+        self.assertIsNone(contrast.null_reason)
+        self.assertAlmostEqual(contrast.contrast, 2.0)
+        assert contrast.se is not None
+        assert contrast.ci_low is not None and contrast.ci_high is not None
+        self.assertAlmostEqual(contrast.se, expected_sd, delta=0.002)
+        # The posterior mean shrinks the observed contrast of 2 by n / kappa_n = 100 / 101.
+        posterior_mean = 2.0 * 100 / 101
+        self.assertAlmostEqual(contrast.ci_low, posterior_mean - 1.96 * expected_sd, delta=0.01)
+        self.assertAlmostEqual(contrast.ci_high, posterior_mean + 1.96 * expected_sd, delta=0.01)
+        self.assertEqual(contrast.probability_positive, 1.0)
+        self.assertIn("subgroup_interaction_detected", res.risk_flags)
+
     def test_cli_issue_repro_reports_untested_contrast(self) -> None:
         csv_text = (
             "variant,visitors,conversions,segment\n"
