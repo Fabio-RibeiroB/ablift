@@ -74,10 +74,42 @@ def _shared_properties() -> dict[str, Any]:
     }
 
 
+def _leave_one_out() -> dict[str, Any]:
+    number = {"type": "number"}
+    units = {"type": "array", "items": {"type": "string"}}
+    refit = _object(
+        {
+            "unit": {"type": "string"},
+            "estimate": number,
+            "standard_error": {"type": "number", "minimum": 0},
+            "df": {"type": "number", "exclusiveMinimum": 0},
+            "p_value": _p_value(),
+            "ci_low": _optional_number(),
+            "ci_high": _optional_number(),
+            "significant": {"type": "boolean"},
+        }
+    )
+    return _object(
+        {
+            "n_refits": {"type": "integer", "minimum": 0},
+            "skipped_units": units,
+            "estimate_min": _optional_number(),
+            "estimate_max": _optional_number(),
+            "most_influential_unit": {"type": ["string", "null"]},
+            "estimate_without_most_influential": _optional_number(),
+            "sign_changes": {"type": "boolean"},
+            "significance_changes": {"type": "boolean"},
+            "overturning_units": units,
+            "refits": {"type": "array", "items": refit},
+        }
+    )
+
+
 def build_did_output_schema() -> dict[str, Any]:
     """Return the JSON Schema for ``ablift did`` JSON output payloads."""
     number = {"type": "number"}
     shared = _shared_properties()
+    flags = [*shared["risk_flags"]["items"]["enum"], "influential_unit"]
     effect = _object(
         {
             "estimate": number,
@@ -111,7 +143,8 @@ def build_did_output_schema() -> dict[str, Any]:
                 "effect": effect,
                 "panel": shared["panel"],
                 "pre_trend": shared["pre_trend"],
-                "risk_flags": shared["risk_flags"],
+                "leave_one_out": _leave_one_out(),
+                "risk_flags": {"type": "array", "items": {"type": "string", "enum": flags}},
             }
         ),
     }
