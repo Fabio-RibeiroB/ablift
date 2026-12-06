@@ -232,14 +232,22 @@ def _geo_example() -> Panel:
     return build_panel(rows, columns)
 
 
+def _repeated_schedules(panel: Panel) -> Panel:
+    """Each switchback schedule twice, the copies in other positions, with fresh outcomes."""
+    order = [0, 1, 2, 3, 2, 0, 3, 1]
+    noise = np.random.default_rng(11).standard_normal((len(order), len(panel.periods)))
+    return _panel(panel.outcome[order] + noise, panel.treated[order])
+
+
 @pytest.mark.parametrize(
     "panel",
     [
         _geo_example(),
         _geo(np.random.default_rng(3), n_treated=3, n_control=5),
         _switchback(np.random.default_rng(7)),
+        _repeated_schedules(_switchback(np.random.default_rng(5), n=4)),
     ],
-    ids=["geo-example", "geo", "switchback"],
+    ids=["geo-example", "geo", "switchback", "switchback-repeated-schedules"],
 )
 def test_each_refit_matches_statsmodels_on_the_reduced_panel(panel):
     alpha = 0.1
