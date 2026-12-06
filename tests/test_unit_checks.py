@@ -6,8 +6,10 @@ import json
 
 import pytest
 from click.testing import CliRunner
+from test_schema import validate_json_schema
 
 from ablift.cli import cli
+from ablift.schemas import get_schema
 
 HEADER = "user_id,group,converted\n"
 CLEAN = "".join(f"{i},{'control' if i % 2 else 'treatment'},{i % 3 == 0:d}\n" for i in range(40))
@@ -164,3 +166,51 @@ def test_blank_unit_ids_are_counted_and_flagged_without_gating(tmp_path):
     baseline = json.loads(without_unit.output)["recommendation"]
     assert out["recommendation"]["action"] == baseline["action"] != "investigate_data_quality"
     assert "3 blank unit ids" in report
+
+
+@pytest.mark.parametrize("method", ["fixed", "bayesian", "sequential"])
+@pytest.mark.parametrize(
+    ("extra_row", "expected_flag", "expected_phrase"),
+    [
+        ("1,control,0\n", "duplicate_units", "duplicate units within an arm"),
+        ("2,control,0\n", "cross_arm_units", "cross-arm units"),
+    ],
+)
+def test_aa_check_fails_on_duplicate_or_cross_arm_units(
+    method: str, extra_row: str, expected_flag: str, expected_phrase: str
+) -> None:
+    res = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            "-",
+            "--no-config",
+            "--method",
+            method,
+            "--aa",
+            "--columns",
+            MAP + ",unit=user_id",
+        ],
+        input=HEADER + CLEAN + extra_row,
+    )
+    assert res.exit_code == 0, res.output
+    data = json.loads(res.output)
+    assert validate_json_schema(data, get_schema("analyze-output")) == []
+    aa = data["aa_check"]
+    assert aa["unit_checks_passed"] is False
+    assert aa["passed"] is False
+    assert expected_phrase in aa["reason"]
+    assert {expected_flag, "aa_validation_failed"} <= set(data["risk_flags"])
+
+
+def test_aa_check_passes_on_clean_or_blank_only_units() -> None:
+    clean = _run(CLEAN, MAP + ",unit=user_id", "--aa")
+    assert validate_json_schema(clean, get_schema("analyze-output")) == []
+    assert clean["aa_check"]["unit_checks_passed"] is True
+    assert clean["aa_check"]["passed"] is True
+
+    blank = _run(CLEAN + ",control,0\n", MAP + ",unit=user_id", "--aa")
+    assert validate_json_schema(blank, get_schema("analyze-output")) == []
+    assert blank["aa_check"]["unit_checks_passed"] is True
+    assert blank["aa_check"]["passed"] is True
+    assert blank["risk_flags"] == ["blank_unit_ids"]

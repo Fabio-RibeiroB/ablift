@@ -158,7 +158,7 @@ def test_readme_links_work_on_pypi() -> None:
 
 def test_links_and_anchors_resolve() -> None:
     broken = []
-    for path in DOC_FILES:
+    for path in [*DOC_FILES, ROOT / "skills" / "ablift" / "SKILL.md"]:
         for target in re.findall(r"\]\(([^)\s]+)\)", path.read_text(encoding="utf-8")):
             local = REPO_URL.match(target)
             if not local and re.match(r"https?://|mailto:", target):

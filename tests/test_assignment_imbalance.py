@@ -189,4 +189,57 @@ def test_aa_check_lists_no_failed_strata_without_strata(tmp_path: Path) -> None:
     )
     data = _run(["analyze", str(src), "--no-config", "--method", "fixed", "--aa"])
     assert data["aa_check"]["srm_failed_strata"] == []
+    assert data["aa_check"]["unit_checks_passed"] is None
     assert data["aa_check"]["passed"] is True
+
+
+def test_stratum_srm_report_without_recommend_warns_on_data_quality(tmp_path: Path) -> None:
+    src = tmp_path / "mix.csv"
+    src.write_text(MIX_CSV, encoding="utf-8")
+    res = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            str(src),
+            "--no-config",
+            "--method",
+            "fixed",
+            "--stratum-column",
+            "segment",
+            "--output",
+            str(tmp_path / "out.json"),
+            "--report",
+            "-",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    status = next(line for line in res.output.splitlines() if line.startswith("- **Status**"))
+    next_step = next(line for line in res.output.splitlines() if line.startswith("- **Next step**"))
+    assert "Data quality warning" in status
+    assert "`stratum_srm_detected`" in status
+    assert "within each stratum" in next_step
+    assert "Review the detailed metrics" not in next_step
+
+
+def test_covariate_imbalance_report_without_recommend_warns_on_data_quality(tmp_path: Path) -> None:
+    src = tmp_path / "imbalanced.json"
+    src.write_text(json.dumps(IMBALANCED_COVARIATE), encoding="utf-8")
+    res = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            str(src),
+            "--no-config",
+            "--output",
+            str(tmp_path / "out.json"),
+            "--report",
+            "-",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    status = next(line for line in res.output.splitlines() if line.startswith("- **Status**"))
+    next_step = next(line for line in res.output.splitlines() if line.startswith("- **Next step**"))
+    assert "Data quality warning" in status
+    assert "`covariate_imbalance`" in status
+    assert "predates assignment" in next_step
+    assert "Review the detailed metrics" not in next_step

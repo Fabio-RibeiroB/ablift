@@ -200,9 +200,10 @@ printf 'variant,visitors,conversions\ncontrol,20000,800\ntreatment,20000,805\n' 
   - `aa_check.srm_passed`: whether the traffic split passed SRM (`srm.passed`).
   - `aa_check.srm_failed_strata`: with stratified input, the strata whose within-stratum SRM check failed (`[]` otherwise). The pooled split can pass while every stratum is skewed, so any entry fails the check and `reason` names each stratum with its SRM p-value.
   - `aa_check.covariate_balanced`: `true` or `false` when CUPED covariates are present (`not covariate_imbalanced`), otherwise `null`.
+  - `aa_check.unit_checks_passed`: `true` when `--columns ...,unit=` checks find no `duplicate_units` or `cross_arm_units`, `false` when either fires, and `null` when no `unit=` column was provided (`blank_unit_ids` alone does not fail `--aa`).
   - `aa_check.flagged_variants`: treatments showing an unexpected difference from control. For `fixed` and `sequential`, this lists variants with `significant: true`. For `bayesian`, it lists variants where `probability_beats_control >= 1 - alpha/2` or `<= alpha/2` (at default `alpha = 0.05`, `>= 0.975` or `<= 0.025`), without flagging exact zero-difference zero-width intervals (`absolute_lift == 0`, `ci_low == 0`, `ci_high == 0`).
   - `aa_check.null_preserved`: `true` when `flagged_variants` is empty.
-  - `aa_check.passed`: `true` when `srm_passed`, `srm_failed_strata` is empty, `null_preserved`, and `covariate_balanced` is not `false`.
+  - `aa_check.passed`: `true` when `srm_passed`, `srm_failed_strata` is empty, `null_preserved`, `covariate_balanced` is not `false`, and `unit_checks_passed` is not `false`.
 - **Failure handling:** when `aa_check.passed` is `false`, `aa_validation_failed` is added to `risk_flags`. The command still exits `0` on valid input (consistent with `ablift srm`), so inspect `aa_check.passed`.
 - **Disabled recommendations and incompatible flags:** `--aa` forces `recommendation` to `null` (even if the input JSON or `pyproject.toml` enabled `decision_policy`), and exits `2` if combined with `--validate-only`, `--state`, `--force`, `--recommend` / `--no-recommend`, `--prob-threshold`, `--max-expected-loss`, or `--max-relative-expected-loss`.
 
