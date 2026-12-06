@@ -274,7 +274,7 @@ cli.add_command(power)
     "input_arg",
     metavar="[INPUT]",
     required=False,
-    type=click.Path(exists=True, allow_dash=True),
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True),
 )
 @_option(
     IO,
@@ -282,7 +282,7 @@ cli.add_command(power)
     "input_opt",
     required=False,
     default=None,
-    type=click.Path(exists=True, allow_dash=True),
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True),
     help=(
         "Path to input .json, .csv, .xlsx, or .xlsm, or '-' to read from stdin "
         "(alias for positional INPUT)."
@@ -1052,7 +1052,7 @@ Examples:
 @click.option(
     "--input",
     "input_path",
-    type=click.Path(exists=True, allow_dash=True),
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True),
     default=None,
     help="JSON file or '-' for stdin with 'visitors' and optional 'expected_split' fields.",
 )
@@ -1123,11 +1123,17 @@ Examples:
 
 
 @cli.command(epilog=DID_EPILOG)
-@click.argument("input_arg", metavar="[INPUT]", required=False)
+@click.argument(
+    "input_arg",
+    metavar="[INPUT]",
+    required=False,
+    type=click.Path(dir_okay=False, allow_dash=True),
+)
 @click.option(
     "--input",
     "input_opt",
     default=None,
+    type=click.Path(dir_okay=False, allow_dash=True),
     help="Panel CSV/XLSX file, or '-' for CSV on stdin (alias for INPUT).",
 )
 @click.option(

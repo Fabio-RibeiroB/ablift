@@ -162,3 +162,24 @@ def test_output_in_a_read_only_directory_is_a_clean_error(tmp_path: Path) -> Non
         read_only.chmod(0o700)
     assert_write_error(result)
     assert f"Error: Could not write {target}: Permission denied" in result.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["analyze", "{dir}", "--method", "fixed"],
+        ["analyze", "--input", "{dir}", "--method", "fixed"],
+        ["did", "{dir}"],
+        ["did", "--input", "{dir}"],
+        ["srm", "--input", "{dir}"],
+        ["duration", "--method", "fixed", "--input", "{dir}"],
+    ],
+    ids=["analyze", "analyze-input", "did", "did-input", "srm", "duration"],
+)
+def test_input_path_that_is_a_directory_is_a_usage_error(args: list[str], tmp_path: Path) -> None:
+    directory = tmp_path / "d.csv"
+    directory.mkdir()
+    result = invoke([str(directory) if a == "{dir}" else a for a in args])
+    assert result.exit_code == 2, result.output
+    assert "is a directory" in result.output
+    assert "Traceback" not in result.output
