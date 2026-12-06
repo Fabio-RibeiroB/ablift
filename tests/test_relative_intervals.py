@@ -794,3 +794,45 @@ def test_sparse_report_says_the_verdict_follows_fishers_test() -> None:
         "  - Test: Fisher's exact (sparse counts); the verdict follows this p-value, and the "
         "score intervals above can exclude 0 when it is not significant" in report
     )
+
+
+def _score_ratio_bounds_decimal(x_c: int, n_c: int, x_t: int, n_t: int, z: float) -> list[float]:
+    """Koopman score-interval bounds for ``p_t / p_c`` in 60-digit arithmetic, by bisection on
+    ``log k`` around the observed ratio; an independent reference free of float cancellation."""
+    getcontext().prec = 60
+    xc, nc, xt, nt, zz = (Decimal(v) for v in (x_c, n_c, x_t, n_t, repr(z)))
+    pc_hat, pt_hat = xc / nc, xt / nt
+
+    def score(k: Decimal) -> Decimal:
+        a, b, c = (nc + nt) * k, -(nt * k + xt + nc + xc * k), xt + xc
+        q_c = 2 * c / (-b + (b * b - 4 * a * c).sqrt())
+        q_t = min(q_c * k, Decimal(1))
+        var = q_t * (1 - q_t) / nt + k * k * q_c * (1 - q_c) / nc
+        return (pt_hat - k * pc_hat) / var.sqrt()
+
+    observed = (pt_hat / pc_hat).ln()
+    bounds = []
+    for target, step in ((zz, Decimal(-1)), (-zz, Decimal(1))):
+        lo, hi = observed, observed + step
+        while (score(hi.exp()) - target) * step > 0:
+            hi += step
+        for _ in range(200):
+            mid = (lo + hi) / 2
+            if (score(mid.exp()) - target) * step > 0:
+                lo = mid
+            else:
+                hi = mid
+        bounds.append(float(((lo + hi) / 2).exp() - 1))
+    return bounds
+
+
+def test_fixed_relative_interval_does_not_cancel_when_both_arms_are_near_full() -> None:
+    """``b^2 - 4ac`` subtracted two numbers near 9e36 here, which shifted the lower bound to
+    -6.1e-10; the expanded discriminant keeps it at the score test's -1.92e-9."""
+    arms = [(10**9, 10**9), (2 * 10**9, 2 * 10**9)]
+    ((low, high),) = _rel_ci(_conversion_payload("fixed", arms))
+    ref_low, ref_high = _score_ratio_bounds_decimal(
+        10**9, 10**9, 2 * 10**9, 2 * 10**9, 1.959963984540054
+    )
+    assert low == pytest.approx(ref_low, rel=1e-6)
+    assert high == pytest.approx(ref_high, rel=1e-6)

@@ -877,12 +877,13 @@ def _risk_ratio_null(
         treatment.conversions,
         treatment.visitors,
     )
-    # p_c is the smaller root of a * p^2 + b * p + c, written as 2c / (-b + sqrt(disc)) so it
-    # does not cancel when k is tiny.
-    a = (n_c + n_t) * k
+    # p_c is the smaller root of a * p^2 + b * p + c with a = (n_c + n_t) * k, written as
+    # 2c / (-b + sqrt(disc)) so it does not cancel when k is tiny. disc = b^2 - 4ac, expanded
+    # into non-negative terms: subtracting cancels when both arms are near 100% at large n.
     b = -(n_t * k + x_t + n_c + x_c * k)
     c = x_t + x_c
-    p_c = 2.0 * c / (-b + math.sqrt(max(b * b - 4.0 * a * c, 0.0)))
+    disc = ((n_t + x_c) * k - (n_c + x_t)) ** 2 + 4.0 * k * (n_c - x_c) * (n_t - x_t)
+    p_c = 2.0 * c / (-b + math.sqrt(disc))
     return p_c, min(p_c * k, 1.0)
 
 
