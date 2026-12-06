@@ -113,7 +113,13 @@ def _locked(path: str) -> Iterator[None]:
             import msvcrt
 
             fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            except OSError as exc:  # LK_LOCK gives up after about 10 s of retries
+                raise StateError(
+                    f"State file {path} is locked by another run; nothing was written. "
+                    "Re-run this look."
+                ) from exc
             try:
                 yield
             finally:
