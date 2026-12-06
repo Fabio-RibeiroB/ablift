@@ -183,6 +183,25 @@ class AnalysisSettings:
 
 
 @dataclass
+class RatioComponentLift:
+    """Per-unit mean of one side of a ratio (numerator or denominator) in each arm."""
+
+    control_mean: float
+    treatment_mean: float
+    absolute_lift: float
+    # None when the control mean is 0 (or within summation rounding of 0).
+    relative_lift: float | None
+    # Unpooled standard error of absolute_lift: sqrt(s_c^2 / n_c + s_t^2 / n_t).
+    standard_error: float
+
+
+@dataclass
+class RatioComponents:
+    numerator: RatioComponentLift
+    denominator: RatioComponentLift
+
+
+@dataclass
 class ComparisonResult:
     treatment: str
     control: str
@@ -212,6 +231,8 @@ class ComparisonResult:
     relative_ci_high: float | None = None
     # The mSPRT mixing scale this comparison used (given or default); None unless sequential.
     sequential_tau: float | None = None
+    # Ratio metrics only: which side of the ratio moved (per-unit means of each side).
+    ratio_components: RatioComponents | None = None
 
 
 @dataclass

@@ -407,6 +407,16 @@ def _exec_lift_bullet(
         f"({lift_part}; {ci_part})."
     )
 
+    parts = focal.ratio_components
+    if parts is not None:
+        sides = [
+            f"{name} {_fmt_exec_rate(side.treatment_mean, metric)} vs "
+            f"{_fmt_exec_rate(side.control_mean, metric)}"
+            + (f" ({_fmt_exec_rel(side.relative_lift)})" if side.relative_lift is not None else "")
+            for name, side in (("numerator", parts.numerator), ("denominator", parts.denominator))
+        ]
+        summary += f" Per unit: {sides[0]}, {sides[1]}."
+
     others = [c for c in result.comparisons if c.treatment != focal.treatment]
     if others:
         other_parts: list[str] = []
@@ -658,6 +668,17 @@ def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
         f"  - Absolute lift: {abs_lift_display}",
         f"  - Relative lift: {_fmt_pct(comp.relative_lift)}",
     ]
+    if comp.ratio_components is not None:
+        for name, side in (
+            ("Numerator", comp.ratio_components.numerator),
+            ("Denominator", comp.ratio_components.denominator),
+        ):
+            lines.append(
+                f"  - {name} per unit: {_fmt_float(side.control_mean)} control, "
+                f"{_fmt_float(side.treatment_mean)} treatment (lift "
+                f"{_fmt_float(side.absolute_lift)}, SE {_fmt_float(side.standard_error)}; "
+                f"{_fmt_pct(side.relative_lift)} relative)"
+            )
     if method == "bayesian":
         lines.append(
             f"  - 95% credible interval (absolute lift): "
