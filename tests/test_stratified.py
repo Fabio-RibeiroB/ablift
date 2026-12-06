@@ -1167,5 +1167,146 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
         self.assertNotIn("## Stratified Analysis", build_markdown_report(unstrat))
 
 
+def _zero_variance_stratum_payload(
+    metric: str, method: str, *, extra_stratum: bool = False
+) -> dict:
+    """``web`` is an ordinary stratum; ``bot``'s lift has zero plug-in variance (#244)."""
+    rng = np.random.default_rng(244)
+
+    def arm(name: str, kind: str, shift: float = 0.0) -> dict:
+        is_control = name == "control"
+        if metric == "conversion_rate":
+            if kind == "bot":
+                return {"name": name, "visitors": 1, "conversions": 1 if is_control else 0}
+            return {"name": name, "visitors": 5000, "conversions": 500 if is_control else 550}
+        if kind == "bot":
+            num = np.full(2, 5.0 if is_control else 0.0)
+        else:
+            num = rng.exponential(10.0 + shift + (0.0 if is_control else 0.5), size=400)
+        if metric == "arpu":
+            n, s, ss = _arpu_stats(num)
+            return {"name": name, "visitors": n, "revenue_sum": s, "revenue_sum_squares": ss}
+        den = np.ones(2) if kind == "bot" else rng.uniform(1.0, 3.0, size=400)
+        return {"name": name, **_ratio_stats(num, den)}
+
+    strata = [("web", "web", 0.0), ("bot", "bot", 0.0)]
+    if extra_stratum:
+        strata.append(("app", "web", 1.0))
+    payload: dict = {
+        "experiment_name": "zero_variance_stratum",
+        "method": method,
+        "primary_metric": metric,
+        "strata": [
+            {
+                "name": name,
+                "variants": [
+                    {**arm("control", kind, shift), "is_control": True},
+                    {**arm("treatment", kind, shift), "is_control": False},
+                ],
+            }
+            for name, kind, shift in strata
+        ],
+    }
+    if method == "bayesian":
+        payload["samples"] = 4000
+        payload["random_seed"] = 7
+    return payload
+
+
+class ZeroVarianceStratumContrastTests(unittest.TestCase):
+    """A contrast against a stratum whose effect variance is zero is untested (#244)."""
+
+    # Sequential and Bayesian conversion contrasts use smoothed SEs and Beta posteriors,
+    # which never collapse to zero, so those contrasts stay tested.
+    UNTESTED = [
+        ("conversion_rate", "fixed"),
+        ("arpu", "fixed"),
+        ("arpu", "sequential"),
+        ("arpu", "bayesian"),
+        ("ratio", "fixed"),
+        ("ratio", "sequential"),
+        ("ratio", "bayesian"),
+    ]
+
+    def test_contrast_with_zero_variance_stratum_is_null_and_never_flags(self) -> None:
+        for metric, method in self.UNTESTED:
+            with self.subTest(metric=metric, method=method):
+                res = analyze(parse_payload(_zero_variance_stratum_payload(metric, method)))
+                assert res.stratified is not None
+                inter = res.stratified.interactions[0]
+                self.assertIsNone(inter.omnibus_q)
+                (contrast,) = inter.contrasts
+                self.assertEqual((contrast.stratum_a, contrast.stratum_b), ("web", "bot"))
+                self.assertAlmostEqual(contrast.contrast, contrast.lift_b - contrast.lift_a)
+                for field in (
+                    "se",
+                    "p_value",
+                    "raw_p_value",
+                    "test_statistic",
+                    "degrees_of_freedom",
+                    "e_value",
+                    "e_threshold",
+                    "significant",
+                    "probability_positive",
+                    "ci_low",
+                    "ci_high",
+                ):
+                    self.assertIsNone(getattr(contrast, field), field)
+                self.assertIn("'bot'", contrast.null_reason or "")
+                self.assertNotIn("subgroup_interaction_detected", res.risk_flags)
+                self.assertNotIn("subgroup_interaction_detected", res.stratified.risk_flags)
+
+    def test_smoothed_conversion_contrasts_stay_tested(self) -> None:
+        for method in ("sequential", "bayesian"):
+            with self.subTest(method=method):
+                payload = _zero_variance_stratum_payload("conversion_rate", method)
+                res = analyze(parse_payload(payload))
+                assert res.stratified is not None
+                (contrast,) = res.stratified.interactions[0].contrasts
+                self.assertIsNone(contrast.null_reason)
+                self.assertIsNotNone(contrast.ci_low)
+                self.assertNotIn("subgroup_interaction_detected", res.risk_flags)
+
+    def test_estimable_pairs_are_still_tested_and_corrected_among_themselves(self) -> None:
+        for metric, method in self.UNTESTED:
+            with self.subTest(metric=metric, method=method):
+                payload = _zero_variance_stratum_payload(metric, method, extra_stratum=True)
+                if method != "bayesian":
+                    payload["correction"] = "bonferroni"
+                res = analyze(parse_payload(payload))
+                assert res.stratified is not None
+                by_pair = {
+                    (c.stratum_a, c.stratum_b): c for c in res.stratified.interactions[0].contrasts
+                }
+                self.assertIsNotNone(by_pair["web", "bot"].null_reason)
+                self.assertIsNotNone(by_pair["bot", "app"].null_reason)
+                tested = by_pair["web", "app"]
+                self.assertIsNone(tested.null_reason)
+                self.assertIsNotNone(tested.ci_low)
+                if method != "bayesian":
+                    # One tested pair: Bonferroni over one contrast leaves its p-value alone.
+                    self.assertAlmostEqual(tested.p_value, tested.raw_p_value)
+
+    def test_cli_issue_repro_reports_untested_contrast(self) -> None:
+        csv_text = (
+            "variant,visitors,conversions,segment\n"
+            "control,5000,500,web\ntreatment,5000,550,web\n"
+            "control,1,1,bot\ntreatment,1,0,bot\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "strata.csv"
+            path.write_text(csv_text)
+            result = CliRunner().invoke(
+                cli, ["analyze", str(path), "--method", "fixed", "--stratum-column", "segment"]
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        out = json.loads(result.stdout)
+        self.assertNotIn("subgroup_interaction_detected", out["risk_flags"])
+        (contrast,) = out["stratified"]["interactions"][0]["contrasts"]
+        self.assertIsNone(contrast["p_value"])
+        self.assertIsNone(contrast["significant"])
+        self.assertIn("'bot'", contrast["null_reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
