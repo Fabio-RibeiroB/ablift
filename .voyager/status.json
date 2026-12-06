@@ -2,10 +2,11 @@
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
   "northStar": "A feature-rich, fast, statistically rigorous A/B testing CLI — backed by a sleek, zero-bloat codebase — that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-06T17:11:20Z",
+  "updatedAt": "2026-12-06T17:29:15Z",
   "headingDeg": 1,
   "wind": "tailwind",
   "plan": {
+    "ahead": 2,
     "done": 10,
     "total": 12,
     "driftPrs": 0
