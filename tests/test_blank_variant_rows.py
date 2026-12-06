@@ -35,7 +35,7 @@ def run(*args: object, input: str | None = None) -> Result:
 def ok(*args: object, input: str | None = None) -> str:
     result = run(*args, input=input)
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     data["analysis_settings"].pop("run_at", None)
     return json.dumps(data, indent=2) + "\n"
 

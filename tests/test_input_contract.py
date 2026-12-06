@@ -419,7 +419,7 @@ def test_null_means_the_same_as_leaving_the_field_out(seed_name, path):
     assert validate_json_schema(with_null, SCHEMA) == []
     a, b = _analyze(with_null), _analyze(without)
     assert a.exit_code == 0, a.output
-    out_a, out_b = json.loads(a.output), json.loads(b.output)
+    out_a, out_b = json.loads(a.stdout), json.loads(b.stdout)
     for d in (out_a, out_b):
         d["analysis_settings"].pop("run_at")
         d["analysis_settings"].pop("input_hash")

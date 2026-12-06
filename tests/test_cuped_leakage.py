@@ -59,7 +59,7 @@ def _analyze(csv_path: Path, covariate: str, *extra: str) -> dict:
     args += ["--columns", "variant=variant,outcome=revenue", "--covariate-column", covariate]
     res = CliRunner().invoke(cli, [*args, *extra])
     assert res.exit_code == 0, res.output
-    data = json.loads(res.output)
+    data = json.loads(res.stdout)
     schema = "validate-output" if "--validate-only" in extra else "analyze-output"
     assert validate_json_schema(data, get_schema(schema)) == []
     return data
@@ -230,7 +230,7 @@ def test_aggregated_input_flags_the_outcome_as_covariate(tmp_path: Path) -> None
     src.write_text(json.dumps(payload), encoding="utf-8")
     res = CliRunner().invoke(cli, ["analyze", str(src), "--no-config", "--recommend"])
     assert res.exit_code == 0, res.output
-    data = json.loads(res.output)
+    data = json.loads(res.stdout)
     assert FLAG in data["risk_flags"]
     assert data["recommendation"]["action"] == "investigate_data_quality"
 

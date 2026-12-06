@@ -105,7 +105,7 @@ def run(*args: object, input: str | None = None) -> Result:
 def ok(*args: object, input: str | None = None) -> str:
     result = run(*args, input=input)
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     data["analysis_settings"].pop("run_at", None)
     return json.dumps(data, indent=2) + "\n"
 
@@ -501,7 +501,7 @@ def test_config_columns_mapping_applies(tmp_path):
     result = run_in(tmp_path, "wide.csv")
     assert result.exit_code == 0, result.output
     expected = run_in(tmp_path, "narrow.csv", "--no-config")
-    data, want = json.loads(result.output), json.loads(expected.output)
+    data, want = json.loads(result.stdout), json.loads(expected.stdout)
     assert data["analysis_settings"].pop("config_source") == str(tmp_path / "pyproject.toml")
     want["analysis_settings"].pop("config_source")
     data["analysis_settings"].pop("run_at", None)
@@ -514,7 +514,7 @@ def test_cli_columns_replace_config_columns_entirely(tmp_path):
     write(tmp_path, "wide.csv", WIDE_AGG)
     result = run_in(tmp_path, "wide.csv", "--columns", AGG_ARPU_MAP)
     assert result.exit_code == 0, result.output
-    roles = json.loads(result.output)["analysis_settings"]["input_interpretation"]["column_roles"]
+    roles = json.loads(result.stdout)["analysis_settings"]["input_interpretation"]["column_roles"]
     assert set(roles) == {"variant", "visitors", "revenue_sum", "revenue_sum_squares"}
 
 

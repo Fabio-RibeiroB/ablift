@@ -1,0 +1,42 @@
+"""`analyze` warns on stderr when it falls back to bayesian without a chosen method."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from ablift.cli import IMPLICIT_METHOD_WARNING, cli, example_payload
+
+CSV = "variant,visitors,conversions\ncontrol,30000,1200\ntreatment,30000,1410\n"
+
+
+def _stderr(args: list[str], stdin: str | None = None) -> str:
+    res = CliRunner().invoke(cli, ["analyze", *args], input=stdin)
+    assert res.exit_code == 0, res.output
+    return res.stderr
+
+
+@pytest.mark.parametrize("extra", [[], ["--validate-only"]])
+def test_table_without_method_warns(extra: list[str]) -> None:
+    assert IMPLICIT_METHOD_WARNING in _stderr(["-", "--no-config", *extra], CSV)
+
+
+def test_json_without_method_warns() -> None:
+    payload = {k: v for k, v in example_payload().items() if k != "method"}
+    assert IMPLICIT_METHOD_WARNING in _stderr(["-", "--no-config"], json.dumps(payload))
+
+
+def test_flag_or_json_method_is_quiet() -> None:
+    assert IMPLICIT_METHOD_WARNING not in _stderr(["-", "--no-config", "--method", "fixed"], CSV)
+    assert IMPLICIT_METHOD_WARNING not in _stderr(
+        ["-", "--no-config"], json.dumps(example_payload())
+    )
+
+
+def test_config_method_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "pyproject.toml").write_text('[tool.ablift]\nmethod = "fixed"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert IMPLICIT_METHOD_WARNING not in _stderr(["-"], CSV)

@@ -35,7 +35,7 @@ uv tool install ablift   # or: pip install ablift
 
 <!-- docs-test: run -->
 ```bash
-# Analyze a starter JSON experiment (Bayesian by default)
+# Analyze a starter JSON experiment (its "method" field picks Bayesian)
 ablift example-input | ablift analyze -
 
 # Pipe in a CSV and run a sequential test you can re-check every day

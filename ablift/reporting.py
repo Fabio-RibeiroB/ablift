@@ -1481,7 +1481,7 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
         ]
     )
     for st in strat.strata:
-        srm_disp = "pass" if st.srm.passed else f"FAIL (p={_fmt_float(st.srm.p_value, 4)})"
+        srm_disp = "pass" if st.srm.passed else f"FAIL (p={st.srm.p_value:.3g})"
         for comp in st.comparisons:
             if method == "bayesian":
                 evidence = f"P(win)={_fmt_float(comp.probability_beats_control, 4)}"

@@ -23,7 +23,7 @@ def _run(text: str, mapping: str, *extra: str) -> dict:
         input=HEADER + text,
     )
     assert res.exit_code == 0, res.output
-    return json.loads(res.output)
+    return json.loads(res.stdout)
 
 
 def test_clean_units_raise_no_flags_and_leave_the_analysis_unchanged():
@@ -58,7 +58,7 @@ def test_validate_only_reports_the_flags_too():
         input=HEADER + CLEAN + "2,control,0\n",
     )
     assert res.exit_code == 0, res.output
-    assert "cross_arm_units" in json.loads(res.output)["risk_flags"]
+    assert "cross_arm_units" in json.loads(res.stdout)["risk_flags"]
 
 
 def test_unit_is_for_row_level_data_only():
@@ -98,7 +98,7 @@ def _report(csv: str, tmp_path, *extra: str) -> tuple[dict, str]:
         input=csv,
     )
     assert res.exit_code == 0, res.output
-    return json.loads(res.output), report.read_text()
+    return json.loads(res.stdout), report.read_text()
 
 
 def test_report_decision_names_the_unit_flag_not_srm(tmp_path):
@@ -163,7 +163,7 @@ def test_blank_unit_ids_are_counted_and_flagged_without_gating(tmp_path):
         input=BLANK_CSV,
     )
     assert without_unit.exit_code == 0, without_unit.output
-    baseline = json.loads(without_unit.output)["recommendation"]
+    baseline = json.loads(without_unit.stdout)["recommendation"]
     assert out["recommendation"]["action"] == baseline["action"] != "investigate_data_quality"
     assert "3 blank unit ids" in report
 
@@ -194,7 +194,7 @@ def test_aa_check_fails_on_duplicate_or_cross_arm_units(
         input=HEADER + CLEAN + extra_row,
     )
     assert res.exit_code == 0, res.output
-    data = json.loads(res.output)
+    data = json.loads(res.stdout)
     assert validate_json_schema(data, get_schema("analyze-output")) == []
     aa = data["aa_check"]
     assert aa["unit_checks_passed"] is False

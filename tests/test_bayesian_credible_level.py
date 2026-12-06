@@ -60,7 +60,7 @@ def test_cli_interval_follows_alpha_on_the_issue_example():
             ],
         )
         assert res.exit_code == 0, res.output
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         assert data["method"] == "bayesian"
         assert validate_json_schema(data, get_schema("analyze-output")) == []
         mc = data["analysis_settings"]["multiple_comparisons"]
@@ -80,7 +80,7 @@ def test_credible_level_reads_as_the_alpha_given():
     )
     assert res.exit_code == 0, res.output
     assert (
-        json.loads(res.output)["analysis_settings"]["multiple_comparisons"]["credible_level"]
+        json.loads(res.stdout)["analysis_settings"]["multiple_comparisons"]["credible_level"]
         == 0.93
     )
     assert "0.9299999" not in res.output
