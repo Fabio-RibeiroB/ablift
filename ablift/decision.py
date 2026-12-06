@@ -158,7 +158,7 @@ def _run_metric_comparisons(
     cuped_arms: dict[str, CupedArm] | None = None,
     sequential_taus: TauPins | None = None,
     default_tau: DefaultTau = default_sequential_tau,
-    critical_value: float | None = None,
+    critical_values: dict[str, float] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
         rates, draws, control_denom_draws = _draw_bayesian_samples(
@@ -183,7 +183,7 @@ def _run_metric_comparisons(
             cuped_arms=cuped_arms,
             sequential_taus=sequential_taus,
             default_tau=default_tau,
-            critical_value=critical_value,
+            critical_values=critical_values,
         ),
         None,
     )

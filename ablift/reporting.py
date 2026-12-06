@@ -557,10 +557,11 @@ def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None
         p_label = "adjusted repeated p" if adjusted else "repeated p"
         p_expr = _fmt_exec_p_expr(p_label, focal.p_value)
         first = gs["first_crossing_look"][focal.treatment]
+        critical = gs["critical_values"][focal.treatment]
         boundary = (
-            f"|z| = {abs(focal.test_statistic or 0.0):.2f} vs boundary "
-            f"{gs['critical_value']:.2f} at look {gs['look_number']}"
-            if gs["critical_value"] is not None
+            f"|z| = {abs(focal.test_statistic or 0.0):.2f} vs boundary {critical:.2f} at look "
+            f"{gs['look_number']}"
+            if critical is not None
             else f"no alpha to spend at look {gs['look_number']}"
         )
         if focal.significant:
@@ -995,25 +996,24 @@ def _group_sequential_lines(gs: dict | None) -> list[str]:
     """The boundary and look-history lines of a group-sequential look."""
     if gs is None:
         return []
-    critical = gs["critical_value"]
-    boundary = f"`{critical:.4f}`" if critical is not None else "none (no alpha to spend yet)"
     lines = [
         f"- Alpha spending: `{gs['spending']}` (Lan-DeMets), planned maximum "
         f"`{gs['max_n_total']:,}` visitors",
-        f"- Look: `{gs['look_number']}` at information fraction "
-        f"`{gs['information_fraction']:.4f}` ({gs['n_total']:,} visitors"
-        f"{'; final look' if gs['final_look'] else ''})",
-        f"- Boundary on |z|: {boundary}; alpha spent so far per comparison "
-        f"`{_fmt_float(gs['alpha_spent'], 6)}` of `{gs['alpha_per_comparison']:g}`",
+        f"- Look: `{gs['look_number']}` ({gs['n_total']:,} visitors"
+        f"{'; final look' if gs['final_look'] else ''}), alpha per comparison "
+        f"`{gs['alpha_per_comparison']:g}`",
     ]
+    for name, fraction in gs["information_fractions"].items():
+        critical = gs["critical_values"][name]
+        boundary = f"`{critical:.4f}`" if critical is not None else "none (no alpha to spend yet)"
+        lines.append(
+            f"- `{name}`: information fraction `{fraction:.4f}`, boundary on |z| {boundary}, "
+            f"alpha spent so far `{_fmt_float(gs['alpha_spent'][name], 6)}`"
+        )
     previous = gs["previous_looks"]
     if previous:
         history = ", ".join(
-            f"{look['look_number']}: t={look['information_fraction']:.3f}, "
-            f"c={look['critical_value']:.3f}"
-            if look["critical_value"] is not None
-            else f"{look['look_number']}: t={look['information_fraction']:.3f}, no boundary"
-            for look in previous
+            f"{look['look_number']} ({look['n_total']:,} visitors)" for look in previous
         )
         lines.append(f"- Earlier looks: {history}")
     return lines

@@ -131,6 +131,8 @@ SCHEDULES = [
     [0.1, 0.35, 0.5, 0.9, 1.0],
     [0.25, 0.5, 1.0],
     [0.3, 0.33, 1.0],
+    [0.2, 0.2003, 1.0],  # looks 0.15% apart need a finer grid
+    [0.5, 0.5006, 0.8, 1.0],
     [0.4, 0.7, 1.25],  # overran: the last look is past the planned maximum
 ]
 
@@ -176,11 +178,23 @@ def test_a_look_with_nothing_to_spend_cannot_reject() -> None:
     assert critical[1] == pytest.approx(NormalDist().inv_cdf(0.975), abs=1e-6)
 
 
-def test_fractions_must_increase() -> None:
+def test_fractions_must_increase_by_a_resolvable_step() -> None:
     with pytest.raises(ValueError, match="increase strictly"):
         boundaries([0.5, 0.5], 0.05, "pocock")
-    with pytest.raises(ValueError, match="only the last"):
-        boundaries([1.0, 1.2], 0.05, "pocock")
+    with pytest.raises(ValueError, match="at least 0.1%"):
+        boundaries([0.2, 0.200001, 1.0], 0.05, "obrien-fleming")
+
+
+def test_after_alpha_is_spent_a_look_cannot_reject() -> None:
+    critical, cumulative = boundaries([0.5, 1.1, 1.3], 0.05, "pocock")
+    assert cumulative == [pytest.approx(alpha_spent(0.5, 0.05, "pocock")), 0.05, 0.05]
+    assert critical[2] == math.inf
+
+
+def test_a_final_look_spends_the_rest_short_of_the_planned_information() -> None:
+    critical, cumulative = boundaries([0.3, 0.8], 0.05, "obrien-fleming", final=True)
+    assert cumulative[-1] == 0.05
+    assert _mvn_reject([0.3, 0.8], critical)[-1] == pytest.approx(0.05, abs=2e-5)
 
 
 # --- Repeated p-values ----------------------------------------------------------------------
@@ -191,6 +205,15 @@ def test_a_single_look_repeated_p_value_is_the_two_sided_p_value(z: float) -> No
     critical = NormalDist().inv_cdf(0.975)
     p = repeated_p_value([1.0], z, 0.05, critical, "obrien-fleming")
     assert p == pytest.approx(2 * stats.norm.sf(abs(z)), rel=1e-5)
+
+
+@pytest.mark.parametrize("spending", ["obrien-fleming", "pocock"])
+def test_a_repeated_p_value_at_the_boundary_is_alpha(spending: str) -> None:
+    fractions = [0.2, 0.4]
+    critical = boundaries(fractions, 0.05, spending)[0][-1]
+    assert repeated_p_value(fractions, critical, 0.05, critical, spending) <= 0.05
+    below = math.nextafter(critical, 0.0)
+    assert repeated_p_value(fractions, below, 0.05, critical, spending) > 0.05
 
 
 @pytest.mark.parametrize("spending", ["obrien-fleming", "pocock"])
@@ -240,16 +263,19 @@ def test_three_planned_looks_cross_at_the_second(tmp_path: Path) -> None:
     looks = [ok(run_look(tmp_path, day, "--max-n-total", "72000")) for day in DAYS]
     settings = [look["analysis_settings"]["group_sequential"] for look in looks]
     critical, _ = boundaries([1 / 3, 2 / 3, 1.0], 0.05, "obrien-fleming")
-    assert [s["critical_value"] for s in settings] == pytest.approx(critical, abs=1e-9)
-    assert [s["critical_value"] for s in settings] == pytest.approx([3.710, 2.511, 1.993], abs=1e-3)
+    bounds = [s["critical_values"]["new_checkout"] for s in settings]
+    assert bounds == pytest.approx(critical, abs=1e-9)
+    assert bounds == pytest.approx([3.710, 2.511, 1.993], abs=1e-3)
+    fractions = [s["information_fractions"]["new_checkout"] for s in settings]
+    assert fractions == pytest.approx([1 / 3, 2 / 3, 1.0], rel=1e-12)
     assert [s["final_look"] for s in settings] == [False, False, True]
     comps = [look["comparisons"][0] for look in looks]
     assert [c["significant"] for c in comps] == [False, True, True]
     assert [s["first_crossing_look"]["new_checkout"] for s in settings] == [None, 2, 2]
-    for comp, s in zip(comps, settings, strict=True):
+    for comp, bound in zip(comps, bounds, strict=True):
         # The repeated confidence interval matches the boundary decision.
         se = comp["absolute_lift"] / comp["test_statistic"]
-        assert comp["ci_low"] == pytest.approx(comp["absolute_lift"] - s["critical_value"] * se)
+        assert comp["ci_low"] == pytest.approx(comp["absolute_lift"] - bound * se)
         assert (comp["raw_p_value"] <= 0.05) == comp["significant"]
     # Look 3 is significant from look 2: its p-value is the smaller repeated p-value so far.
     assert comps[2]["p_value"] == min(
@@ -285,12 +311,26 @@ def test_a_test_that_overruns_spends_the_rest_at_its_last_look(tmp_path: Path) -
     last = write_arms(tmp_path / "b.json", {"control": (60000, 2400), "B": (60000, 2480)})
     ok(run_look(tmp_path, first, "--max-n-total", "100000"))
     settings = ok(run_look(tmp_path, last))["analysis_settings"]["group_sequential"]
-    assert settings["information_fraction"] == 1.2
+    assert settings["information_fractions"]["B"] == pytest.approx(1.2)
     assert settings["final_look"] is True
-    assert settings["alpha_spent"] == 0.05
-    assert settings["critical_value"] == pytest.approx(
+    assert settings["alpha_spent"]["B"] == 0.05
+    assert settings["critical_values"]["B"] == pytest.approx(
         boundaries([0.4, 1.2], 0.05, "obrien-fleming")[0][1]
     )
+
+
+def test_information_follows_a_changed_traffic_split(tmp_path: Path) -> None:
+    # A 90/10 ramp to 75/25: visitors reach 40% of the plan, but the comparison's information,
+    # 1 / (1/n_c + 1/n_t), reaches 5/6 of what 20,000 visitors at 90/10 would give.
+    first = write_arms(tmp_path / "a.json", {"control": (4500, 180), "B": (500, 20)})
+    later = write_arms(tmp_path / "b.json", {"control": (6000, 240), "B": (2000, 80)})
+    ok(run_look(tmp_path, first, "--max-n-total", "20000", "--spending", "pocock"))
+    settings = ok(run_look(tmp_path, later))["analysis_settings"]["group_sequential"]
+    assert settings["information_fractions"]["B"] == pytest.approx(1500 / 1800)
+    assert settings["critical_values"]["B"] == pytest.approx(
+        boundaries([0.25, 1500 / 1800], 0.05, "pocock")[0][1]
+    )
+    assert settings["final_look"] is False
 
 
 def test_treatments_share_a_bonferroni_boundary(tmp_path: Path) -> None:
@@ -298,9 +338,11 @@ def test_treatments_share_a_bonferroni_boundary(tmp_path: Path) -> None:
     out = ok(run_look(tmp_path, write_arms(tmp_path / "a.json", arms), "--max-n-total", "180000"))
     settings = out["analysis_settings"]["group_sequential"]
     assert settings["alpha_per_comparison"] == 0.025
-    assert settings["critical_value"] == pytest.approx(
-        boundaries([0.5], 0.025, "obrien-fleming")[0][0]
-    )
+    expected = boundaries([0.5], 0.025, "obrien-fleming")[0][0]
+    assert settings["critical_values"] == {
+        "B": pytest.approx(expected),
+        "C": pytest.approx(expected),
+    }
     b, c = out["comparisons"]
     assert b["significant"] and not c["significant"]
     assert b["p_value"] == pytest.approx(2 * b["raw_p_value"])
@@ -319,7 +361,7 @@ def test_pocock_spending_is_recorded_and_fixed(tmp_path: Path) -> None:
 def test_looks_must_continue_the_test(tmp_path: Path) -> None:
     ok(run_look(tmp_path, DAYS[1], "--max-n-total", "72000"))
     fails(run_look(tmp_path, DAYS[0]), 1, "visitors for control decreased")
-    fails(run_look(tmp_path, DAYS[1]), 1, "No new visitors since look 1")
+    fails(run_look(tmp_path, DAYS[1]), 1, "adds almost no information")
     fails(run_look(tmp_path, DAYS[2], "--alpha", "0.1"), 1, "alpha: 0.05 in the state file")
 
 
@@ -376,9 +418,9 @@ def test_a_tampered_state_file_is_rejected(tmp_path: Path) -> None:
     ok(run_look(tmp_path, DAYS[0], "--max-n-total", "72000"))
     path = tmp_path / "gs.json"
     state = json.loads(path.read_text(encoding="utf-8"))
-    state["looks"][0]["information_fraction"] = 0.5
+    state["looks"][0]["comparisons"]["new_checkout"]["information_fraction"] = 0.5
     path.write_text(json.dumps(state), encoding="utf-8")
-    fails(run_look(tmp_path, DAYS[1]), 1, "information_fraction must be n_total / max_n_total")
+    fails(run_look(tmp_path, DAYS[1]), 1, "must follow from the arms' visitors")
 
 
 def test_the_python_api_needs_a_history() -> None:
@@ -417,15 +459,27 @@ def test_duration_inflates_the_fixed_horizon_size(spending: str, inflation: floa
     fixed = plan("--method", "fixed")
     out = plan("--method", "group-sequential", "--spending", spending)
     diag = out["diagnostics"]
-    assert diag["group_sequential_inflation"] == pytest.approx(inflation, abs=1e-4)
-    assert out["n_per_variant"] == math.ceil(
-        diag["group_sequential_inflation"] * fixed["n_per_variant"]
-    )
+    # Balanced and a small lift: the analysis statistic's variance is the planning one.
+    assert diag["group_sequential_inflation"] == pytest.approx(inflation, abs=2e-4)
     assert diag["fixed_horizon_n_per_variant"] == fixed["n_per_variant"]
     assert diag["critical_values"] == pytest.approx(boundaries(EQUAL_5, 0.05, spending)[0])
     assert out["n_total"] * 0.5 < diag["expected_n_total_at_mde"] < out["n_total"]
     assert out["assumptions"]["looks"] == 5
     assert validate_json_schema(out, get_schema("duration-output")) == []
+
+
+def test_arpu_duration_is_r_times_the_fixed_one() -> None:
+    args = ["--metric", "arpu", "--baseline-mean", "12.5", "--baseline-sd", "25"]
+    fixed = plan_arpu(*args, "--method", "fixed")
+    out = plan_arpu(*args, "--method", "group-sequential")
+    drift = drift_for_power(EQUAL_5, boundaries(EQUAL_5, 0.05, "obrien-fleming")[0], 0.8)
+    r = (drift / (NormalDist().inv_cdf(0.975) + NormalDist().inv_cdf(0.8))) ** 2
+    assert out["n_per_variant"] == math.ceil(r * fixed["n_per_variant"])
+
+
+def plan_arpu(*extra: str) -> dict:
+    args = ["duration", "--relative-mde", "0.05", "--daily-traffic", "10000"]
+    return ok(CliRunner().invoke(cli, [*args, *extra]))
 
 
 def test_duration_with_a_split_and_three_arms() -> None:
@@ -501,7 +555,8 @@ def _simulated_rejection_rate(
                 variants.append(variant)
             variants[0].is_control = True
             inp = AnalysisInput("sim", "group-sequential", variants, primary_metric=metric)
-            comps = _frequentist_comparisons(inp, variants[0], variants[1:], critical_value=c)
+            bounds = {v.name: c for v in variants[1:]}
+            comps = _frequentist_comparisons(inp, variants[0], variants[1:], critical_values=bounds)
             if any(abs(comp.test_statistic or 0.0) >= c for comp in comps):
                 rejected += 1
                 break
@@ -537,3 +592,33 @@ def test_type_i_error_stays_at_alpha_across_planned_looks(
     # with one treatment it is alpha up to simulation error.
     assert rate <= 0.05 + 3 * se
     assert rate >= 0.05 - 3 * se - (0.01 if arms > 2 else 0.0)
+
+
+@pytest.mark.slow
+def test_a_skewed_conversion_plan_reaches_its_power() -> None:
+    # 1% -> 2% with a 90/10 split: the analysis SE (the larger of the pooled null and the
+    # unpooled one) is far from the two-proportion planning variance, so the plan is solved for
+    # the analysis statistic. Scaling the fixed-horizon plan by R gave 11,610 visitors and ~64%.
+    args = ["--baseline-rate", "0.01", "--relative-mde", "1.0", "--expected-split", "0.9,0.1"]
+    out = plan("--method", "group-sequential", *args)
+    n_c, n_t = out["n_by_variant"]
+    critical, _ = boundaries(EQUAL_5, 0.05, "obrien-fleming")
+    rng = np.random.default_rng(1850)
+    reps, rejected = 4000, 0
+    for _ in range(reps):
+        cum_c = np.cumsum(rng.random(n_c) < 0.01)
+        cum_t = np.cumsum(rng.random(n_t) < 0.02)
+        for t, c in zip(EQUAL_5, critical, strict=True):
+            m_c, m_t = round(t * n_c), round(t * n_t)
+            variants = [
+                VariantInput("control", m_c, int(cum_c[m_c - 1]), is_control=True),
+                VariantInput("B", m_t, int(cum_t[m_t - 1])),
+            ]
+            inp = AnalysisInput("sim", "group-sequential", variants)
+            (comp,) = _frequentist_comparisons(
+                inp, variants[0], variants[1:], critical_values={"B": c}
+            )
+            if abs(comp.test_statistic or 0.0) >= c:
+                rejected += (comp.test_statistic or 0.0) > 0
+                break
+    assert rejected / reps >= 0.8 - 3 * math.sqrt(0.8 * 0.2 / reps)

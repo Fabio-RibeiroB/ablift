@@ -132,7 +132,7 @@ def _frequentist_comparisons(
     *,
     sequential_taus: TauPins | None = None,
     default_tau: DefaultTau = default_sequential_tau,
-    critical_value: float | None = None,
+    critical_values: dict[str, float] | None = None,
 ) -> list[ComparisonResult]:
     """Multiplicity-adjusted comparisons of each treatment with the control.
 
@@ -140,7 +140,8 @@ def _frequentist_comparisons(
     ``sequential_tau`` is set) and records the tau this look used, and whether to pin it.
 
     ``group-sequential`` computes each look's z-statistic with the sequential standard error
-    and the repeated confidence interval ``diff +/- critical_value * se`` (Jennison & Turnbull
+    and the repeated confidence interval ``diff +/- c * se``, with ``c`` the treatment's
+    boundary in ``critical_values`` (Jennison & Turnbull
     2000, chapter 9); its p-values and verdicts come from ``GroupSequentialHistory.decide``.
 
     ``sequential`` runs the always-valid mSPRT (Johari et al. 2017). ``fixed`` runs a
@@ -200,11 +201,18 @@ def _frequentist_comparisons(
                 se = math.sqrt(var) if var > 0.0 else _mean_rounding_error(c_n, c_mean, t_n, t_mean)
                 exact = se == 0.0
             if inp.method == "group-sequential":
-                if critical_value is None:
+                if critical_values is None:
                     raise ValueError("A group-sequential comparison needs its look's boundary.")
                 out.append(
                     _group_sequential_comparison(
-                        control, treatment, metric, c_mean, t_mean, se, exact, critical_value
+                        control,
+                        treatment,
+                        metric,
+                        c_mean,
+                        t_mean,
+                        se,
+                        exact,
+                        critical_values[treatment.name],
                     )
                 )
                 continue

@@ -449,7 +449,7 @@ def _analyze(
         treatments,
         cuped_arms=cuped_arms,
         sequential_taus=sequential_taus,
-        critical_value=group_sequential.critical_value if group_sequential else None,
+        critical_values=group_sequential.critical_values if group_sequential else None,
     )
     group_sequential_state: dict[str, Any] | None = None
     if group_sequential is not None:

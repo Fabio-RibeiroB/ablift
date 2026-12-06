@@ -19,6 +19,7 @@ density at the look before.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from collections.abc import Callable, Sequence
@@ -28,7 +29,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from .planning import DurationPlan, allocate_split
+from .planning import DurationPlan, _msprt_conversion_variances, allocate_split
 from .state import (
     _ARM_FIELDS,
     _CONFIG_FIELDS,
@@ -53,8 +54,12 @@ SPENDING_FUNCTIONS = ("obrien-fleming", "pocock")
 
 # Grid density of Jennison & Turnbull (2000, section 19.2.1). They report r = 16 accurate to
 # about 1e-6 in the error probabilities; 32 keeps boundaries well inside the 1e-3 of published
-# tables at a cost of milliseconds.
+# tables at a cost of milliseconds. Closely spaced looks need a finer grid (see _grid_density).
 _GRID_R = 32
+# The smallest share of the information so far a look must add, (t_k - t_{k-1}) / t_k. Below it
+# the transition density between looks is too narrow to integrate on a grid of practical size,
+# and a look that close to the one before adds nothing worth analyzing.
+MIN_INFORMATION_STEP = 1e-3
 _INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
 # Beyond |z| = 38 the normal tail underflows to 0, so no boundary is ever larger.
 _MAX_CRITICAL = 38.0
@@ -85,14 +90,26 @@ def _upper_tail(x: np.ndarray) -> np.ndarray:
     return np.array([0.5 * math.erfc(v / math.sqrt(2.0)) for v in x.ravel()]).reshape(x.shape)
 
 
-def _grid(mean: float, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
+def _grid_density(fractions: Sequence[float]) -> int:
+    """The grid parameter ``r`` that resolves every transition between ``fractions``.
+
+    The density of ``Z_k`` given ``Z_{k-1}`` has standard deviation ``sqrt((t_k - t_{k-1}) /
+    t_k)`` on the ``Z_k`` scale (and a wider one on the ``Z_{k-1}`` scale). The grid's central
+    spacing, ``3 / (2 r)``, is kept below a third of the narrowest such deviation.
+    """
+    narrowest = min(
+        (math.sqrt((t - prev) / t) for prev, t in itertools.pairwise(fractions)), default=1.0
+    )
+    return max(_GRID_R, math.ceil(4.5 / narrowest))
+
+
+def _grid(mean: float, low: float, high: float, r: int) -> tuple[np.ndarray, np.ndarray]:
     """Points and Simpson weights for integrating over ``(low, high)``, centred on ``mean``.
 
     Jennison & Turnbull (2000, section 19.2.1): uniform spacing within 3 of the mean and
     logarithmic spacing out to ``3 + 4 log r`` beyond it, cut at the boundaries, with the
     midpoints added for Simpson's rule.
     """
-    r = _GRID_R
     i = np.arange(1, 6 * r, dtype=float)
     x = np.where(
         i < r,
@@ -125,8 +142,9 @@ class _Recursion:
     ``drift`` is ``theta sqrt(I_max)``: ``Z_k`` has mean ``drift sqrt(t_k)`` (0 under H0).
     """
 
-    def __init__(self, drift: float = 0.0) -> None:
+    def __init__(self, drift: float = 0.0, r: int = _GRID_R) -> None:
         self.drift = drift
+        self.r = r
         self.t_prev = 0.0
         self.points: np.ndarray | None = None
         self.mass: np.ndarray | None = None  # weight times density at each point
@@ -151,7 +169,7 @@ class _Recursion:
 
     def advance(self, t: float, critical: float) -> None:
         """Move to the look at ``t``, continuing where ``|Z| < critical``."""
-        points, weights = _grid(self.drift * math.sqrt(t), -critical, critical)
+        points, weights = _grid(self.drift * math.sqrt(t), -critical, critical, self.r)
         if self.points is None:
             density = _INV_SQRT_2PI * np.exp(-0.5 * (points - self.drift * math.sqrt(t)) ** 2)
         else:
@@ -221,23 +239,26 @@ def _solve_critical(recursion: _Recursion, t: float, target: float) -> float:
 
 
 def boundaries(
-    fractions: Sequence[float], alpha: float, spending: str
+    fractions: Sequence[float], alpha: float, spending: str, *, final: bool = False
 ) -> tuple[list[float], list[float]]:
     """Two-sided critical values ``c_k`` for looks at information ``fractions``.
 
-    ``fractions`` must increase strictly from above 0, and only the last may reach or pass 1
-    (a test that overran its planned maximum). That look spends what is left of ``alpha``: the
-    spending uses ``min(t, 1)``, the correlation between looks the information reached.
-    Returns the critical values and the cumulative alpha spent at each look. A look that may
-    spend nothing (an O'Brien-Fleming look at a tiny fraction) gets ``inf``: it cannot reject.
+    ``fractions`` must increase strictly from above 0. Spending uses ``min(t, 1)`` and the
+    correlation between looks the information reached, so a test that overran its planned
+    maximum stays exact. ``final`` makes the last look spend what is left of ``alpha`` whatever
+    its fraction (the planned maximum sample size was reached with less information than
+    planned). Returns the critical values and the cumulative alpha spent at each look. A look
+    that may spend nothing (an O'Brien-Fleming look at a tiny fraction, or one after alpha is
+    spent) gets ``inf``: it cannot reject.
     """
     _check_fractions(fractions)
-    recursion = _Recursion()
+    recursion = _Recursion(r=_grid_density(fractions))
     critical: list[float] = []
     cumulative: list[float] = []
     spent_before = 0.0
-    for t in fractions:
-        spent = alpha_spent(min(t, 1.0), alpha, spending)
+    for k, t in enumerate(fractions):
+        time = 1.0 if final and k == len(fractions) - 1 else min(t, 1.0)
+        spent = alpha_spent(time, alpha, spending)
         c = _solve_critical(recursion, t, spent - spent_before)
         critical.append(c)
         cumulative.append(spent)
@@ -254,7 +275,7 @@ def crossing_probabilities(
     ``drift`` is the mean of ``Z`` at ``t = 1``; 0 gives the probabilities under H0.
     """
     _check_fractions(fractions)
-    recursion = _Recursion(drift)
+    recursion = _Recursion(drift, _grid_density(fractions))
     out = []
     for t, c in zip(fractions, critical, strict=True):
         out.append(recursion.crossing(t, c))
@@ -285,7 +306,13 @@ _P_FLOOR = 1e-300
 
 
 def repeated_p_value(
-    fractions: Sequence[float], z: float, alpha: float, critical: float, spending: str
+    fractions: Sequence[float],
+    z: float,
+    alpha: float,
+    critical: float,
+    spending: str,
+    *,
+    final: bool = False,
 ) -> float:
     """The smallest level at which the boundaries over ``fractions`` reject ``z`` at the last.
 
@@ -298,9 +325,10 @@ def repeated_p_value(
 
     def margin(log_level: float) -> float:
         """Positive while the boundary at ``exp(log_level)`` does not reject ``z``."""
-        return boundaries(fractions, math.exp(log_level), spending)[0][-1] - z
+        return boundaries(fractions, math.exp(log_level), spending, final=final)[0][-1] - z
 
-    if z >= critical:
+    crossed = z >= critical
+    if crossed:
         low, high = math.log(_P_FLOOR), math.log(alpha)
         if margin(low) <= 0.0:
             return _P_FLOOR
@@ -308,34 +336,40 @@ def repeated_p_value(
         low, high = math.log(alpha), 0.0
         if margin(high) > 0.0:
             return 1.0
-    # The level that rejects (high), within a relative 1e-6 of the smallest one.
-    return math.exp(_bracketed_root(margin, low, high, 1e-6)[1])
+    # The level that rejects (high), within a relative 1e-6 of the smallest one. exp(log(alpha))
+    # need not be alpha, so the side of alpha is pinned to the decision.
+    p = math.exp(_bracketed_root(margin, low, high, 1e-6)[1])
+    return min(p, alpha) if crossed else max(p, math.nextafter(alpha, 1.0))
 
 
-def design(
-    looks: int, alpha: float, power: float, spending: str
-) -> tuple[float, list[float], float]:
-    """The inflation factor, boundaries and expected stopping fraction of ``looks`` equal looks.
+def _power_design(
+    fractions: Sequence[float], critical: Sequence[float], power: float, scale: float = 1.0
+) -> tuple[float, float]:
+    """The drift that reaches ``power``, and the expected stopping fraction at that drift.
 
-    Returns ``R``, the maximum sample size over the fixed-horizon one; the critical values; and
-    the expected fraction of the maximum used when the true effect is the one planned for.
+    The statistic is ``scale * W`` with ``W`` of unit variance, so it rejects when ``|W| >= c /
+    scale``: ``scale`` is ``sd_true / se_test`` for a test whose standard error is not the
+    estimator's true one (1 when it is).
     """
-    fractions = [k / looks for k in range(1, looks + 1)]
-    critical, _ = boundaries(fractions, alpha, spending)
-    drift = drift_for_power(fractions, critical, power)
-    fixed = NormalDist().inv_cdf(1.0 - alpha / 2.0) + NormalDist().inv_cdf(power)
-    stops = [up + low for up, low in crossing_probabilities(fractions, critical, drift)]
+    scaled = [c / scale for c in critical]
+    drift = drift_for_power(fractions, scaled, power)
+    stops = [up + low for up, low in crossing_probabilities(fractions, scaled, drift)]
     expected = sum(p * t for p, t in zip(stops, fractions, strict=True)) + (1.0 - sum(stops))
-    return (drift / fixed) ** 2, critical, expected
+    return drift, expected
 
 
 def group_sequential_duration(
     fixed: DurationPlan, *, looks: int, spending: str, daily_total_traffic: int
 ) -> DurationPlan:
-    """The maximum sample size of a group-sequential test: ``R`` times the ``fixed`` one.
+    """The maximum sample size of a group-sequential test with ``looks`` equal looks.
 
-    ``fixed`` is the fixed-horizon plan for the same assumptions, so its Bonferroni alpha per
-    comparison is the level the boundaries are computed at, as in ``analyze``.
+    ``fixed`` is the fixed-horizon plan for the same assumptions; its Bonferroni alpha per
+    comparison is the level the boundaries are computed at, as in ``analyze``. For ARPU the
+    plan is ``R`` times the fixed one, ``R = (drift / (z_{1-alpha/2} + z_power))^2`` (Jennison &
+    Turnbull 2000, chapter 2). A conversion test's standard error is the larger of the pooled
+    null and the unpooled one, as in ``analyze`` (``sequential_conversion_se``), so its maximum
+    sample size is solved for that statistic directly: with a skewed split or a large lift the
+    two-proportion plan scaled by ``R`` would fall short of the power asked for.
     """
     if isinstance(looks, bool) or not isinstance(looks, int) or not 1 <= looks <= MAX_LOOKS:
         raise ValueError(f"looks must be a whole number from 1 to {MAX_LOOKS}, got {looks!r}.")
@@ -346,16 +380,35 @@ def group_sequential_duration(
     assert fixed.n_per_variant is not None and fixed.n_total is not None
     alpha = fixed.diagnostics["alpha_per_comparison"]
     power = fixed.assumptions["power"]
-    inflation, critical, expected = design(looks, alpha, power, spending)
+    fractions = [k / looks for k in range(1, looks + 1)]
+    critical, _ = boundaries(fractions, alpha, spending)
     proportions = fixed.assumptions.get("expected_split")
     n_variants = fixed.assumptions["n_variants"]
+    if fixed.assumptions["metric"] == "conversion_rate":
+        p1, p2 = fixed.diagnostics["p_control"], fixed.diagnostics["p_treatment"]
+        variance_factor = 1.0 - fixed.assumptions.get("cuped_r_squared", 0.0)
+        weights = (
+            [(1.0, 1.0)] if proportions is None else [(proportions[0], p) for p in proportions[1:]]
+        )
+        required, expected = 0.0, 1.0
+        for w_c, w_t in weights:
+            v_test, v_true = _msprt_conversion_variances(p1, p2, w_c, w_t)
+            drift, stop = _power_design(fractions, critical, power, math.sqrt(v_true / v_test))
+            n = drift**2 * v_true * variance_factor / (p2 - p1) ** 2
+            if n > required:
+                required, expected = n, stop
+    else:
+        drift, expected = _power_design(fractions, critical, power)
+        z_fixed = NormalDist().inv_cdf(1.0 - alpha / 2.0) + NormalDist().inv_cdf(power)
+        inflation = (drift / z_fixed) ** 2
+        required = inflation * (fixed.n_per_variant if proportions is None else fixed.n_total)
     if proportions is None:
-        n_per_variant = math.ceil(inflation * fixed.n_per_variant)
+        n_per_variant = max(2, math.ceil(required))
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
     else:
-        n_by_variant = allocate_split(inflation * fixed.n_total, proportions)
+        n_by_variant = allocate_split(required, proportions)
         n_total = sum(n_by_variant)
         n_per_variant = n_by_variant[0]
         estimated_days = n_total / daily_total_traffic
@@ -370,7 +423,7 @@ def group_sequential_duration(
             **fixed.diagnostics,
             "fixed_horizon_n_per_variant": fixed.n_per_variant,
             "fixed_horizon_n_total": fixed.n_total,
-            "group_sequential_inflation": inflation,
+            "group_sequential_inflation": n_total / fixed.n_total,
             "critical_values": critical,
             "expected_n_total_at_mde": expected * n_total,
             "note": (
@@ -385,11 +438,15 @@ def group_sequential_duration(
 
 def _check_fractions(fractions: Sequence[float]) -> None:
     previous = 0.0
-    for i, t in enumerate(fractions):
-        if not (math.isfinite(t) and t > previous and (t < 1.0 or i == len(fractions) - 1)):
+    for t in fractions:
+        if not (math.isfinite(t) and t > previous):
             raise ValueError(
-                "Information fractions must increase strictly from above 0, with only the last "
-                f"at or beyond 1, got {list(fractions)}."
+                f"Information fractions must increase strictly from above 0, got {list(fractions)}."
+            )
+        if (t - previous) / t < MIN_INFORMATION_STEP:
+            raise ValueError(
+                f"Each look must add at least {MIN_INFORMATION_STEP:.1%} of the information so "
+                f"far, got {list(fractions)}."
             )
         previous = t
 
@@ -410,32 +467,53 @@ _REQUIRED = (
     "created_at",
     "looks",
 )
-_LOOK_FIELDS = (
-    "look_number",
-    "timestamp",
-    "arms",
-    "n_total",
+_LOOK_FIELDS = ("look_number", "timestamp", "arms", "n_total", "final_look", "comparisons")
+_COMPARISON_NUMBERS = {
     "information_fraction",
     "alpha_spent",
-    "critical_value",
-    "comparisons",
-)
-_COMPARISON_NUMBERS = {"z", "repeated_p_value", "p_value", "absolute_lift"}
+    "z",
+    "repeated_p_value",
+    "p_value",
+    "absolute_lift",
+}
 _COMPARISON_INTERVAL = {"ci_low", "ci_high", "running_ci_low", "running_ci_high"}  # or null
-_COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "significant"}
+_COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "critical_value", "significant"}
+
+
+def _information(visitors: dict[str, int], control: str, treatment: str) -> float:
+    """A comparison's information in visitors, ``1 / (1/n_c + 1/n_t)`` (0 with an empty arm)."""
+    n_c, n_t = visitors[control], visitors[treatment]
+    return 0.0 if n_c <= 0 or n_t <= 0 else 1.0 / (1.0 / n_c + 1.0 / n_t)
+
+
+def information_fractions(
+    looks: Sequence[dict[str, int]], control: str, treatment: str, max_n_total: int
+) -> list[float]:
+    """Each look's information fraction for one comparison, from its visitors per arm.
+
+    The planned maximum information is what the comparison would have at ``max_n_total`` with
+    the first look's traffic split, so at the first look the fraction is ``n_total /
+    max_n_total``, and while the split holds it stays the share of the planned visitors. When
+    the split changes (a ramp from 90/10 to 50/50, say), information stops growing in step with
+    visitors, and the fraction follows the information: a boundary spent on the visitor count
+    would then be computed for the wrong correlation between looks.
+    """
+    first = looks[0]
+    planned = _information(first, control, treatment) * max_n_total / sum(first.values())
+    return [_information(arms, control, treatment) / planned for arms in looks]
 
 
 class GroupSequentialHistory(LookHistory):
     """The looks of one group-sequential test, read from (and written to) ``path``.
 
     The first look fixes the plan (``max_n_total`` and ``spending``) with the experiment's
-    configuration. Each look's information fraction is its total visitors over
-    ``max_n_total``; the boundaries are recomputed from the recorded fractions, so they depend
-    only on the looks already taken. A look at or past ``max_n_total`` is the last.
+    configuration. Each comparison's boundaries are recomputed from its recorded information
+    fractions (see ``information_fractions``), so they depend only on the looks already taken.
+    The look at or past ``max_n_total`` visitors is the last, and spends what is left of alpha.
 
-    Use: ``open`` the file, ``check`` this look against it (which sets ``critical_value``), pass
-    the history to ``engine.analyze`` (which calls ``decide`` and ``look_settings``), then ``record``
-    the result and write the returned JSON to ``path``.
+    Use: ``open`` the file, ``check`` this look against it (which sets ``critical_values``),
+    pass the history to ``engine.analyze`` (which calls ``decide`` and ``look_settings``), then
+    ``record`` the result and write the returned JSON to ``path``.
     """
 
     def __init__(self, path: str, data: dict[str, Any] | None) -> None:
@@ -447,10 +525,11 @@ class GroupSequentialHistory(LookHistory):
         self.spending: str = DEFAULT_SPENDING if data is None else data["spending"]
         self.max_n_total: int | None = None if data is None else data["max_n_total"]
         self.n_total = 0
-        self.fractions: list[float] = []
-        self.critical: list[float] = []
-        self.spent: list[float] = []
+        self.final = False
         self.alpha_level = 0.0
+        self.fractions: dict[str, list[float]] = {}
+        self.critical: dict[str, list[float]] = {}
+        self.spent: dict[str, list[float]] = {}
         self._own_p: dict[str, float] = {}
 
     @staticmethod
@@ -504,7 +583,7 @@ class GroupSequentialHistory(LookHistory):
         return history
 
     def check(self, inp: AnalysisInput, *, correction: str, force: bool) -> None:
-        """Check this look continues the test, and set its information fraction and boundary.
+        """Check this look continues the test, and set each comparison's fraction and boundary.
 
         Raises ``StateError`` when it does not: there is no ``--force``, since a boundary
         computed from a broken history controls nothing.
@@ -531,29 +610,48 @@ class GroupSequentialHistory(LookHistory):
                     "same settings, or the boundaries no longer control the type I error."
                 )
             last = self.looks[-1]
-            if last["information_fraction"] >= 1.0:
+            if last["final_look"]:
                 raise StateError(
                     f"The test in {self.path} reached its planned maximum (max_n_total "
                     f"{self.max_n_total}) at look {last['look_number']} and is over; that look's "
                     "verdict is final. Start a new state file for a new test."
                 )
-        self.n_total = sum(v.visitors for v in inp.variants)
-        fraction = self.n_total / self.max_n_total
-        earlier = [look["information_fraction"] for look in self.looks]
-        if earlier and fraction <= earlier[-1]:
-            raise StateError(
-                f"No new visitors since look {self.look_number - 1} of {self.path} (n_total "
-                f"{self.n_total}): a look must add data."
+        control = next(v.name for v in inp.variants if v.is_control)
+        treatments = [v.name for v in inp.variants if not v.is_control]
+        visitors = [
+            *(
+                {arm: counts["visitors"] for arm, counts in look["arms"].items()}
+                for look in self.looks
+            ),
+            {v.name: v.visitors for v in inp.variants},
+        ]
+        self.n_total = sum(visitors[-1].values())
+        self.final = self.n_total >= self.max_n_total
+        self.alpha_level = inp.alpha if correction == "none" else inp.alpha / len(treatments)
+        for name in treatments:
+            fractions = information_fractions(visitors, control, name, self.max_n_total)
+            if fractions[0] <= 0.0:
+                raise StateError(
+                    f"The first look of {self.path} has no visitors in {control} or {name}, so "
+                    "the comparison has no information to plan from."
+                )
+            if len(fractions) > 1 and (
+                (fractions[-1] - fractions[-2]) / fractions[-1] < MIN_INFORMATION_STEP
+            ):
+                raise StateError(
+                    f"Look {self.look_number} adds almost no information for {name} since look "
+                    f"{self.look_number - 1} of {self.path} (less than "
+                    f"{MIN_INFORMATION_STEP:.1%}): wait for more visitors in {control} and {name}."
+                )
+            self.fractions[name] = fractions
+            self.critical[name], self.spent[name] = boundaries(
+                fractions, self.alpha_level, self.spending, final=self.final
             )
-        treatments = sum(1 for v in inp.variants if not v.is_control)
-        self.alpha_level = inp.alpha if correction == "none" else inp.alpha / treatments
-        self.fractions = [*earlier, fraction]
-        self.critical, self.spent = boundaries(self.fractions, self.alpha_level, self.spending)
 
     @property
-    def critical_value(self) -> float:
-        """This look's two-sided boundary on ``|z|`` (``inf``: it cannot reject)."""
-        return self.critical[-1]
+    def critical_values(self) -> dict[str, float]:
+        """Each comparison's two-sided boundary on ``|z|`` at this look (``inf``: none)."""
+        return {name: critical[-1] for name, critical in self.critical.items()}
 
     def decide(self, comparisons: list[ComparisonResult], correction: str) -> None:
         """Set each comparison's repeated p-value and verdict, kept from its first crossing.
@@ -566,11 +664,12 @@ class GroupSequentialHistory(LookHistory):
         m = len(comparisons)
         for comp in comparisons:
             own = repeated_p_value(
-                self.fractions,
+                self.fractions[comp.treatment],
                 comp.test_statistic or 0.0,
                 self.alpha_level,
-                self.critical_value,
+                self.critical[comp.treatment][-1],
                 self.spending,
+                final=self.final,
             )
             self._own_p[comp.treatment] = own
             raw = min([own, *self._earlier(comp.treatment, "repeated_p_value")])
@@ -579,16 +678,11 @@ class GroupSequentialHistory(LookHistory):
             comp.significant = raw <= self.alpha_level
 
     def _earlier(self, treatment: str, field: str) -> list[Any]:
-        return [
-            look["comparisons"][treatment][field]
-            for look in self.looks
-            if treatment in look["comparisons"]
-        ]
+        return [look["comparisons"][treatment][field] for look in self.looks]
 
     def _first_crossing(self, treatment: str) -> int | None:
         for look in self.looks:
-            comp = look["comparisons"].get(treatment)
-            if comp is not None and comp["repeated_p_value"] <= self.alpha_level:
+            if look["comparisons"][treatment]["repeated_p_value"] <= self.alpha_level:
                 return look["look_number"]
         return self.look_number if self._own_p[treatment] <= self.alpha_level else None
 
@@ -603,14 +697,13 @@ class GroupSequentialHistory(LookHistory):
         """
         out: dict[str, dict[str, float | None]] = {}
         for comp in comparisons:
-            intervals = [
-                (
-                    look["comparisons"][comp.treatment]["ci_low"],
-                    look["comparisons"][comp.treatment]["ci_high"],
+            intervals = list(
+                zip(
+                    self._earlier(comp.treatment, "ci_low"),
+                    self._earlier(comp.treatment, "ci_high"),
+                    strict=True,
                 )
-                for look in self.looks
-                if comp.treatment in look["comparisons"]
-            ]
+            )
             intervals.append((comp.ci_low, comp.ci_high))
             bounded = [(lo, hi) for lo, hi in intervals if lo is not None and hi is not None]
             low = max((lo for lo, _ in bounded), default=None)
@@ -622,23 +715,20 @@ class GroupSequentialHistory(LookHistory):
 
     def look_settings(self, comparisons: list[ComparisonResult]) -> dict[str, Any]:
         """The ``analysis_settings.group_sequential`` object for this look."""
-        assert self.max_n_total is not None
-        critical = self.critical_value
+        names = [c.treatment for c in comparisons]
         return {
             "spending": self.spending,
             "max_n_total": self.max_n_total,
             "look_number": self.look_number,
             "n_total": self.n_total,
-            "information_fraction": self.fractions[-1],
-            "final_look": self.fractions[-1] >= 1.0,
+            "final_look": self.final,
             "alpha_per_comparison": self.alpha_level,
-            "alpha_spent": self.spent[-1],
-            "critical_value": critical if math.isfinite(critical) else None,
+            "information_fractions": {name: self.fractions[name][-1] for name in names},
+            "alpha_spent": {name: self.spent[name][-1] for name in names},
+            "critical_values": {name: _finite(self.critical[name][-1]) for name in names},
             "previous_looks": [dict(look) for look in self.looks],
-            "repeated_p_values": {c.treatment: self._own_p[c.treatment] for c in comparisons},
-            "first_crossing_look": {
-                c.treatment: self._first_crossing(c.treatment) for c in comparisons
-            },
+            "repeated_p_values": {name: self._own_p[name] for name in names},
+            "first_crossing_look": {name: self._first_crossing(name) for name in names},
             "running_intervals": self.running_intervals(comparisons),
         }
 
@@ -685,11 +775,12 @@ class GroupSequentialHistory(LookHistory):
                 "timestamp": stamp,
                 "arms": {v.name: {f: _count(v, f) for f in fields} for v in inp.variants},
                 "n_total": self.n_total,
-                "information_fraction": self.fractions[-1],
-                "alpha_spent": self.spent[-1],
-                "critical_value": gs["critical_value"],
+                "final_look": self.final,
                 "comparisons": {
                     c.treatment: {
+                        "information_fraction": self.fractions[c.treatment][-1],
+                        "alpha_spent": self.spent[c.treatment][-1],
+                        "critical_value": _finite(self.critical[c.treatment][-1]),
                         "z": c.test_statistic or 0.0,
                         "repeated_p_value": self._own_p[c.treatment],
                         "p_value": c.p_value,
@@ -707,6 +798,10 @@ class GroupSequentialHistory(LookHistory):
         # Never write a file the loader (and the schema) would reject at the next look.
         _validate(data, self.path)
         return json.dumps(data, indent=2) + "\n"
+
+
+def _finite(value: float) -> float | None:
+    return value if math.isfinite(value) else None
 
 
 def _validate(data: Any, path: str) -> None:
@@ -756,23 +851,35 @@ def _validate(data: Any, path: str) -> None:
     looks: Any = data["looks"]
     if not isinstance(looks, list) or not looks:
         raise fail("looks must be a non-empty list.")
-    previous = 0.0
+    arms = [data["control_variant"], *data["treatments"]]
     for i, look in enumerate(cast("list[Any]", looks)):
-        problem = _look_problem(look, i + 1, set(data["treatments"]))
+        problem = _look_problem(look, i + 1, arms)
         if problem:
             raise fail(f"looks[{i}]{problem}")
-        fraction = look["information_fraction"]
-        if fraction <= previous or (previous >= 1.0):
+        if look["n_total"] != sum(counts["visitors"] for counts in look["arms"].values()):
+            raise fail(f"looks[{i}].n_total must be the visitors of its arms.")
+        if look["final_look"] != (look["n_total"] >= data["max_n_total"]):
+            raise fail(f"looks[{i}].final_look must say whether n_total reached max_n_total.")
+        if i < len(looks) - 1 and look["final_look"]:
+            raise fail(f"looks[{i}] is the final look, so no look may follow it.")
+    visitors = [{arm: c["visitors"] for arm, c in look["arms"].items()} for look in looks]
+    for name in data["treatments"]:
+        fractions = information_fractions(
+            visitors, data["control_variant"], name, data["max_n_total"]
+        )
+        recorded = [look["comparisons"][name]["information_fraction"] for look in looks]
+        if recorded != fractions:
             raise fail(
-                f"looks[{i}].information_fraction must exceed the look before's, and no look may "
-                "follow one at or past 1."
+                f"the information_fraction of {name} must follow from the arms' visitors and "
+                "max_n_total."
             )
-        if fraction != look["n_total"] / data["max_n_total"]:
-            raise fail(f"looks[{i}].information_fraction must be n_total / max_n_total.")
-        previous = fraction
+        try:
+            _check_fractions(fractions)
+        except ValueError as exc:
+            raise fail(f"the looks of {name}: {exc}") from exc
 
 
-def _look_problem(look: Any, number: int, treatments: set[str]) -> str | None:
+def _look_problem(look: Any, number: int, arms_expected: list[str]) -> str | None:
     """What is wrong with one recorded look, or None."""
     if not isinstance(look, dict):
         return " must be an object."
@@ -784,16 +891,11 @@ def _look_problem(look: Any, number: int, treatments: set[str]) -> str | None:
         return ".timestamp must be a string."
     if not _is_int(look["n_total"]) or look["n_total"] < 1:
         return ".n_total must be a whole number >= 1."
-    if not _is_number(look["information_fraction"]) or look["information_fraction"] <= 0:
-        return ".information_fraction must be a positive number."
-    if not _is_number(look["alpha_spent"]) or not 0 <= look["alpha_spent"] < 1:
-        return ".alpha_spent must be a number in [0, 1)."
-    critical = look["critical_value"]
-    if critical is not None and (not _is_number(critical) or critical < 0):
-        return ".critical_value must be a number >= 0, or null."
+    if not isinstance(look["final_look"], bool):
+        return ".final_look must be true or false."
     arms: Any = look["arms"]
-    if not isinstance(arms, dict):
-        return ".arms must be an object."
+    if not isinstance(arms, dict) or set(arms) != set(arms_expected):
+        return f".arms must have an entry for exactly {', '.join(arms_expected)}."
     for arm, counts in arms.items():
         if (
             not isinstance(counts, dict)
@@ -809,10 +911,8 @@ def _look_problem(look: Any, number: int, treatments: set[str]) -> str | None:
                 "and revenue_sum, numerator_sum or denominator_sum to numbers."
             )
     comparisons: Any = look["comparisons"]
-    if not isinstance(comparisons, dict) or set(comparisons) != treatments:
+    if not isinstance(comparisons, dict) or set(comparisons) != set(arms_expected[1:]):
         return ".comparisons must have an entry for exactly the treatments."
-    if not set(comparisons) < set(arms):
-        return ".comparisons must name arms in .arms."
     for name, comp in comparisons.items():
         if (
             not isinstance(comp, dict)
@@ -820,12 +920,14 @@ def _look_problem(look: Any, number: int, treatments: set[str]) -> str | None:
             or not isinstance(comp["significant"], bool)
             or not all(_is_number(comp[k]) for k in _COMPARISON_NUMBERS)
             or not all(comp[k] is None or _is_number(comp[k]) for k in _COMPARISON_INTERVAL)
+            or not (comp["critical_value"] is None or _is_number(comp["critical_value"]))
+            or not 0 <= comp["alpha_spent"] < 1
             or not 0 <= comp["repeated_p_value"] <= 1
             or not 0 <= comp["p_value"] <= 1
         ):
             return (
                 f".comparisons.{name} must hold numeric {', '.join(sorted(_COMPARISON_NUMBERS))} "
-                "(p-values in [0, 1]), "
+                "(alpha_spent and p-values in [0, 1]), critical_value as a number or null, "
                 f"{', '.join(sorted(_COMPARISON_INTERVAL))} as numbers or null, and significant "
                 "true or false."
             )

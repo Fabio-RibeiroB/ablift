@@ -303,30 +303,37 @@ def _group_sequential_look_schema() -> dict[str, Any]:
                 },
             },
             "n_total": {"type": "integer", "minimum": 1},
-            "information_fraction": {
-                "type": "number",
-                "exclusiveMinimum": 0,
-                "description": "n_total / max_n_total; at or past 1 at the final look.",
-            },
-            "alpha_spent": {
-                "type": "number",
-                "minimum": 0,
-                "exclusiveMaximum": 1,
-                "description": "Cumulative alpha spent per comparison by this look.",
-            },
-            "critical_value": {
-                "type": ["number", "null"],
-                "minimum": 0,
-                "description": (
-                    "The look's two-sided boundary on |z|, or null when it had no alpha to "
-                    "spend (it could not reject)."
-                ),
+            "final_look": {
+                "type": "boolean",
+                "description": "n_total reached max_n_total: the look spent what was left.",
             },
             "comparisons": {
                 "type": "object",
                 "additionalProperties": {
                     "type": "object",
                     "properties": {
+                        "information_fraction": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                            "description": (
+                                "The comparison's information, 1 / (1/n_c + 1/n_t), over what "
+                                "it would have at max_n_total with the first look's split."
+                            ),
+                        },
+                        "alpha_spent": {
+                            "type": "number",
+                            "minimum": 0,
+                            "exclusiveMaximum": 1,
+                            "description": "Cumulative alpha spent by this look.",
+                        },
+                        "critical_value": {
+                            "type": ["number", "null"],
+                            "minimum": 0,
+                            "description": (
+                                "The look's two-sided boundary on |z|, or null when it had no "
+                                "alpha to spend (it could not reject)."
+                            ),
+                        },
                         "z": {"type": "number"},
                         "repeated_p_value": {
                             "type": "number",
@@ -343,6 +350,9 @@ def _group_sequential_look_schema() -> dict[str, Any]:
                         "running_ci_high": interval,
                     },
                     "required": [
+                        "information_fraction",
+                        "alpha_spent",
+                        "critical_value",
                         "z",
                         "repeated_p_value",
                         "p_value",
@@ -362,9 +372,7 @@ def _group_sequential_look_schema() -> dict[str, Any]:
             "timestamp",
             "arms",
             "n_total",
-            "information_fraction",
-            "alpha_spent",
-            "critical_value",
+            "final_look",
             "comparisons",
         ],
         "additionalProperties": False,
@@ -386,23 +394,33 @@ def _group_sequential_settings_schema() -> dict[str, Any]:
             "max_n_total": {"type": "integer", "minimum": 2},
             "look_number": {"type": "integer", "minimum": 1},
             "n_total": {"type": "integer", "minimum": 1},
-            "information_fraction": {"type": "number", "exclusiveMinimum": 0},
             "final_look": {
                 "type": "boolean",
-                "description": "n_total reached max_n_total: no further looks are allowed.",
+                "description": (
+                    "n_total reached max_n_total: this look spent what was left of alpha, and no "
+                    "further looks are allowed."
+                ),
             },
             "alpha_per_comparison": {"type": "number", "exclusiveMinimum": 0},
-            "alpha_spent": {
-                "type": "number",
-                "minimum": 0,
-                "description": "Cumulative alpha spent per comparison by this look.",
-            },
-            "critical_value": {
-                "type": ["number", "null"],
-                "minimum": 0,
+            "information_fractions": {
+                **treatment_map,
+                "additionalProperties": {"type": "number", "exclusiveMinimum": 0},
                 "description": (
-                    "This look's two-sided boundary on |z| at alpha_per_comparison, or null "
-                    "when the look has no alpha to spend."
+                    "Per treatment, its information 1 / (1/n_c + 1/n_t) over what it would have "
+                    "at max_n_total with the first look's traffic split."
+                ),
+            },
+            "alpha_spent": {
+                **treatment_map,
+                "additionalProperties": {"type": "number", "minimum": 0},
+                "description": "Per treatment, the cumulative alpha spent by this look.",
+            },
+            "critical_values": {
+                **treatment_map,
+                "additionalProperties": {"type": ["number", "null"], "minimum": 0},
+                "description": (
+                    "Per treatment, this look's two-sided boundary on |z| at "
+                    "alpha_per_comparison, or null when the look has no alpha to spend."
                 ),
             },
             "previous_looks": {"type": "array", "items": _group_sequential_look_schema()},
@@ -438,11 +456,11 @@ def _group_sequential_settings_schema() -> dict[str, Any]:
             "max_n_total",
             "look_number",
             "n_total",
-            "information_fraction",
             "final_look",
             "alpha_per_comparison",
+            "information_fractions",
             "alpha_spent",
-            "critical_value",
+            "critical_values",
             "previous_looks",
             "repeated_p_values",
             "first_crossing_look",
@@ -2773,8 +2791,8 @@ def build_group_sequential_state_schema() -> dict[str, Any]:
                 "type": "integer",
                 "minimum": 2,
                 "description": (
-                    "The planned maximum visitors across all arms, fixed at the first look; "
-                    "each look's information fraction is its n_total over it."
+                    "The planned maximum visitors across all arms, fixed at the first look. "
+                    "The look that reaches it is the last."
                 ),
             },
             "created_at": sequential["created_at"],
