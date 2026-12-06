@@ -716,8 +716,8 @@ def _comparison_result_schema() -> dict[str, Any]:
                 "description": (
                     "Interval for relative_lift at the level of ci_low/ci_high: Bayesian "
                     "1 - alpha posterior quantiles; fixed and sequential (always-valid) Fieller "
-                    "interval at 1 - alpha_per_comparison. Null when the control mean is 0 or "
-                    "its own interval contains 0."
+                    "interval at 1 - alpha_per_comparison; null for group-sequential. Null "
+                    "when the control mean is 0 or its own interval contains 0."
                 ),
             },
             "relative_ci_high": {
@@ -725,8 +725,8 @@ def _comparison_result_schema() -> dict[str, Any]:
                 "description": (
                     "Interval for relative_lift at the level of ci_low/ci_high: Bayesian "
                     "1 - alpha posterior quantiles; fixed and sequential (always-valid) Fieller "
-                    "interval at 1 - alpha_per_comparison. Null when the control mean is 0 or "
-                    "its own interval contains 0."
+                    "interval at 1 - alpha_per_comparison; null for group-sequential. Null "
+                    "when the control mean is 0 or its own interval contains 0."
                 ),
             },
             "sequential_tau": {
