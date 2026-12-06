@@ -91,8 +91,11 @@ class AdjustedSequentialPValue(unittest.TestCase):
                 assert comp.p_value is not None and comp.e_value is not None
                 self.assertAlmostEqual(comp.p_value, min(1.0, 2.0 / comp.e_value))
                 self.assertEqual(comp.p_value <= 0.05, comp.significant, conv)
-                self.assertGreaterEqual(res.recommendation.decision_confidence, 0.0)
-                self.assertLessEqual(res.recommendation.decision_confidence, 1.0)
+                self.assertEqual(res.recommendation.evidence.kind, "always_valid_p_value")
+                value = res.recommendation.evidence.value
+                assert value is not None
+                self.assertGreaterEqual(value, 0.0)
+                self.assertLessEqual(value, 1.0)
 
 
 class CodexReviewFindings(unittest.TestCase):

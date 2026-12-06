@@ -38,7 +38,10 @@ class EngineTests(unittest.TestCase):
         result = analyze(parse_payload(payload))
         assert result.recommendation is not None
         self.assertTrue(result.recommendation.action.startswith("ship_"))
-        self.assertGreaterEqual(result.recommendation.decision_confidence, 0.9)
+        self.assertEqual(result.recommendation.evidence.kind, "probability_beats_control")
+        value = result.recommendation.evidence.value
+        assert value is not None
+        self.assertGreaterEqual(value, 0.9)
 
     def test_guardrail_failure_blocks_ship(self):
         payload = {

@@ -374,6 +374,16 @@ def analyze(state: PipelineState) -> PipelineState:
 
 
 # --- Node 4: interpret ---
+def _evidence(ev: dict) -> str:
+    """Label the decision statistic by its kind. A p-value is not a chance the effect is real,
+    so never print it (or 1 - p) as a "confidence" percentage."""
+    if ev["kind"] == "rule":
+        return "decided by a rule"
+    if ev["kind"] == "probability_beats_control":
+        return f"P(beats control)={ev['value']:.1%}"
+    return f"{ev['kind']}={ev['value']:.3g}"
+
+
 def interpret(state: PipelineState) -> PipelineState:
     """Read the structured JSON output (never scrape the Markdown) and build a concise summary."""
     res = state["result_json"]
@@ -382,7 +392,7 @@ def interpret(state: PipelineState) -> PipelineState:
 
     lines = [
         f"Experiment `{res['experiment_name']}` ({state['snapshot_date']}, method={res['method']})",
-        f"Recommendation: `{rec['action']}` (confidence={rec['decision_confidence']:.2%})",
+        f"Recommendation: `{rec['action']}` ({_evidence(rec['evidence'])})",
         f"Rationale: {rec['rationale']}",
         f"Guardrails passed: {res['guardrails_passed']} | Risk flags: {', '.join(flags) or 'none'}",
     ]

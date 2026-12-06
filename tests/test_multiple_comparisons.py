@@ -351,7 +351,8 @@ def test_holm_ships_where_bonferroni_cannot() -> None:
     assert "other_variant_significantly_worse" in holm.recommendation.risk_flags
     p = holm.comparisons[1].p_value
     assert p is not None
-    assert holm.recommendation.decision_confidence == pytest.approx(1.0 - p)
+    assert holm.recommendation.evidence.kind == "p_value"
+    assert holm.recommendation.evidence.value == pytest.approx(p)
 
 
 def test_bh_ships_where_holm_cannot() -> None:

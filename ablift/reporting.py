@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .models import AnalysisResult, ComparisonResult, GuardrailResult
+from .models import AnalysisResult, ComparisonResult, DecisionEvidence, GuardrailResult
 
 
 def _fmt_pct(value: float | None) -> str:
@@ -27,6 +27,13 @@ def _fmt_float(value: float | None, digits: int = 6) -> str:
     if value is None:
         return "n/a"
     return f"{value:.{digits}f}"
+
+
+def _fmt_evidence(evidence: DecisionEvidence) -> str:
+    """Name the kind of number, so a p-value is never read as a probability of being right."""
+    if evidence.value is None:
+        return f"`{evidence.kind}` (decided by a guardrail or unit check, not a statistic)"
+    return f"`{evidence.kind}` = {_fmt_float(evidence.value, 4)}"
 
 
 def _fmt_tau(value: float | None) -> str:
@@ -1036,7 +1043,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines += [
             f"- Recommendation: `{result.recommendation.action}`",
             f"- Rationale: {result.recommendation.rationale}",
-            f"- Decision confidence: {_fmt_float(result.recommendation.decision_confidence, 4)}",
+            f"- Decision evidence: {_fmt_evidence(result.recommendation.evidence)}",
             f"- Next best action: {result.recommendation.next_best_action}",
         ]
     lines += [
