@@ -869,6 +869,47 @@ def _populate_covariate_fields(
             variant_obj["outcome_covariate_sums"] = [float(v) for v in (x_mat.T @ y_arr)]
 
 
+def _winsorize_covariates(
+    cov_mats: dict[str, np.ndarray], cov_cols: Sequence[str], quantile: float
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Cap each covariate at its own pooled ``quantile`` (``--winsorize-covariates``).
+
+    A covariate holding only 0 and 1 is left as it is: it has no tail to cap. A cap that
+    would make a covariate constant is an error rather than a silent loss: CUPED gives a
+    constant covariate no weight, so its variance reduction would drop to 0. Returns the
+    capped matrices and each capped covariate's winsorization diagnostics.
+    """
+    mats = {name: mat.copy() for name, mat in cov_mats.items()}
+    diags: dict[str, Any] = {}
+    for j, c in enumerate(cov_cols):
+        raw = {name: mat[:, j] for name, mat in cov_mats.items()}
+        pooled = np.concatenate(list(raw.values()))
+        if np.isin(pooled, (0.0, 1.0)).all():
+            continue
+        capped, diag = winsorize_pooled(raw, quantile)
+        cap = diag["cap_value"]
+        if cap <= pooled.min() < pooled.max():
+            raise ValueError(
+                f"--winsorize-covariates would cap covariate '{c}' at {cap:g}, its smallest "
+                f"value, which {np.mean(pooled == pooled.min()):.1%} of rows hold: the capped "
+                "covariate is constant, so CUPED would remove no variance with it. Run without "
+                "--winsorize-covariates to use it uncapped, or cap the other covariates upstream."
+            )
+        diag.pop("quantile", None)
+        diags[c] = diag
+        for name, mat in mats.items():
+            mat[:, j] = capped[name]
+    return mats, diags
+
+
+def _winsorize_covariates_option(defaults: dict[str, Any]) -> bool:
+    """Whether ``--winsorize-covariates`` is set, rejecting non-boolean config values."""
+    value = defaults.get("winsorize_covariates")
+    if value is not None and not isinstance(value, bool):
+        raise UsageOptionError(f"--winsorize-covariates must be true or false, got {value!r}.")
+    return bool(value)
+
+
 def _attach_row_cuped(
     extra_interpretation: dict[str, Any],
     arms_data: list[tuple[str, bool, np.ndarray, np.ndarray]],
@@ -914,6 +955,14 @@ def _build_payload_from_row_level(
     table = Table.from_rows(rows)
     stratum_column = defaults.get("stratum_column")
     covariate_column = defaults.get("covariate_column")
+    winsorize_covariates = _winsorize_covariates_option(defaults)
+    if winsorize_covariates:
+        if defaults.get("winsorize") is None:
+            raise UsageOptionError("--winsorize-covariates requires --winsorize.")
+        if covariate_column is None:
+            raise UsageOptionError(
+                "--winsorize-covariates requires --covariate-column (or covariate= in --columns)."
+            )
     cuped_folds = defaults.get("cuped_folds")
     if cuped_folds is not None:
         if isinstance(cuped_folds, bool) or not isinstance(cuped_folds, int) or cuped_folds < 2:
@@ -1080,6 +1129,10 @@ def _build_payload_from_row_level(
 
         if winsorize is not None:
             arrays, winsor_diag = winsorize_pooled(raw_arrays, winsorize)
+            if winsorize_covariates:
+                cov_mats, winsor_diag["covariates"] = _winsorize_covariates(
+                    cov_mats, cov_cols, winsorize
+                )
             extra_interpretation["winsorization"] = winsor_diag
         else:
             arrays = raw_arrays
@@ -1266,6 +1319,10 @@ def _build_payload_from_aggregated(
     if defaults.get("winsorize") is not None:
         raise UsageOptionError(
             "--winsorize requires row-level ARPU data (aggregated inputs have no individual rows to cap)."
+        )
+    if _winsorize_covariates_option(defaults):
+        raise UsageOptionError(
+            "--winsorize-covariates requires row-level ARPU data with --covariate-column."
         )
     if defaults.get("bootstrap_samples") is not None:
         raise UsageOptionError(

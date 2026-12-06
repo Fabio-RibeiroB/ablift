@@ -369,6 +369,12 @@ def _reject_row_only_options_for_json(merged_defaults: dict[str, Any]) -> None:
         raise UsageOptionError(
             "--winsorize requires row-level ARPU CSV/XLSX input; aggregated JSON inputs have no rows to cap."
         )
+    if merged_defaults.get("winsorize_covariates") is not None and (
+        merged_defaults.get("winsorize_covariates") is not False
+    ):
+        raise UsageOptionError(
+            "--winsorize-covariates requires row-level ARPU CSV/XLSX input with --covariate-column."
+        )
     if merged_defaults.get("bootstrap_samples") is not None:
         raise UsageOptionError(
             "--bootstrap-samples requires row-level ARPU CSV/XLSX input; aggregated JSON inputs have no rows to resample."
