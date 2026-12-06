@@ -119,6 +119,29 @@ def _write_outputs(writes: list[tuple[str, str]]) -> None:
         click.echo(content, nl=False)
 
 
+def _reject_path_clashes(paths: list[tuple[str, str | None]], *, reads_config: bool) -> None:
+    """Exit 2 when two of the named input/output paths are the same file.
+
+    ``paths`` pairs a flag name with its value; ``None`` and ``'-'`` (stdin/stdout) never clash.
+    With ``reads_config``, ``./pyproject.toml`` joins the list so an output cannot replace it.
+    Existing non-regular files such as ``/dev/null`` may be shared.
+    """
+    named = [(flag, path) for flag, path in paths if path and path != "-"]
+    if reads_config and Path("pyproject.toml").is_file():
+        named.append(("./pyproject.toml", "pyproject.toml"))
+    for i, (flag, path) in enumerate(named):
+        if os.path.exists(path) and not os.path.isfile(path):
+            continue
+        for other_flag, other in named[:i]:
+            same = os.path.realpath(path) == os.path.realpath(other) or (
+                os.path.exists(path) and os.path.exists(other) and os.path.samefile(path, other)
+            )
+            if same:
+                raise click.UsageError(
+                    f"{other_flag} and {flag} must be different files (both are {path})."
+                )
+
+
 def _stage(path: str, target: Path, content: str) -> Path | None:
     """Write ``content`` to a new temp file beside ``target`` and return it.
 
@@ -771,11 +794,16 @@ def analyze(
     _reject_report_on_json_stdout(output_path, report_path)
     if force and state_path is None:
         raise click.UsageError("--force overrides --state checks, so it requires --state PATH.")
-    if state_path is not None:
-        for flag, other in (("--output", output_path), ("--report", report_path)):
-            if other and other != "-" and os.path.realpath(other) == os.path.realpath(state_path):
-                raise click.UsageError(f"--state and {flag} must be different files.")
     input_path = _resolve_analyze_input(input_arg, input_opt)
+    _reject_path_clashes(
+        [
+            ("INPUT", input_path),
+            ("--state", state_path),
+            ("--output", output_path),
+            ("--report", report_path),
+        ],
+        reads_config=not no_config,
+    )
     _validate_sheet_option(input_path, input_format, sheet)
 
     if winsorize is not None and (not math.isfinite(winsorize) or not (0.5 < winsorize < 1.0)):
@@ -1077,6 +1105,7 @@ def srm(
 
     if (visitors is None) == (input_path is None):
         raise click.UsageError("Give exactly one of --visitors or --input.")
+    _reject_path_clashes([("--input", input_path), ("--output", output_path)], reads_config=False)
     try:
         split = _parse_expected_split_option(expected_split) if expected_split is not None else None
         if visitors is not None:
@@ -1188,6 +1217,10 @@ def did(
         raise click.UsageError("--validate-only cannot be combined with --report.")
     _reject_report_on_json_stdout(output_path, report_path)
     input_path = _resolve_analyze_input(input_arg, input_opt)
+    _reject_path_clashes(
+        [("INPUT", input_path), ("--output", output_path), ("--report", report_path)],
+        reads_config=False,
+    )
     _validate_sheet_option(input_path, None, sheet)
     if not 0.0 < alpha < 1.0:
         raise click.UsageError(f"--alpha must be between 0 and 1, got {alpha}.")
