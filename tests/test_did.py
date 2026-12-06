@@ -361,6 +361,31 @@ def test_one_unit_moves_a_common_timing_estimate_by_at_most_one_standard_error(s
     assert not (effect["significant"] and result["leave_one_out"]["sign_changes"])
 
 
+def test_each_refit_is_rescaled_without_the_dropped_unit():
+    # A huge constant unit sets the full panel's scale; the rest are tiny. Refitting on the full
+    # panel's scale would underflow the tiny refit's squared scores to a zero standard error.
+    change = np.array([10.0, 11.0, 12.0, 0.0, 1.0, -1.0]) * 1e-30
+    outcome = np.vstack([np.column_stack([np.zeros(6), change]), [1e150, 1e150]])
+    treated = np.zeros((7, 2), dtype=bool)
+    treated[:3, 1] = True
+    panel = _panel(outcome, treated)
+    refit = analyze_panel(panel)["leave_one_out"]["refits"][-1]
+    alone = analyze_panel(_without(panel, "u6"))["effect"]
+    assert refit["unit"] == "u6" and refit["significant"] and alone["significant"]
+    for name in ("estimate", "standard_error", "p_value", "ci_low", "ci_high"):
+        assert refit[name] == pytest.approx(alone[name], rel=1e-9)
+
+
+def test_a_move_to_or_from_zero_is_not_a_sign_change():
+    change = np.array([1.0, -1.0, 0.0, 0.0, 0.0, 0.0])
+    treated = np.zeros((6, 2), dtype=bool)
+    treated[:3, 1] = True
+    noise = np.array([0.0, 0.0, 0.0, 0.1, -0.1, 0.0])
+    result = analyze_panel(_panel(np.column_stack([np.zeros(6), change + noise]), treated))
+    assert result["effect"]["estimate"] == pytest.approx(0.0, abs=1e-12)
+    assert not result["leave_one_out"]["sign_changes"]
+
+
 def test_units_that_cannot_be_dropped_are_skipped():
     panel = _geo(np.random.default_rng(4), n_treated=2, n_control=4)
     loo = analyze_panel(panel)["leave_one_out"]

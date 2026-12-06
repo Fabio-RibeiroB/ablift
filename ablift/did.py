@@ -517,12 +517,11 @@ def _inference(fit: _Fit, alpha: float) -> dict[str, Any]:
     return result
 
 
-def _leave_one_out(
-    panel: Panel, effect: Mapping[str, Any], alpha: float, scale: float
-) -> dict[str, Any]:
+def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dict[str, Any]:
     """Refit without each unit in turn: does the result rest on one unit?
 
-    ``effect`` is the full-panel effect in the outcome's unit. A unit is skipped when the panel
+    ``panel`` is in the outcome's unit, not rescaled: each reduced panel gets its own scale, since
+    the dropped unit may be the one that set it. ``effect`` is the full-panel effect. A unit is skipped when the panel
     without it no longer identifies the effect with a cluster-robust standard error (for one
     treatment window, fewer than 2 treated or 2 never-treated units left) or has an unsupported
     design.
@@ -538,6 +537,7 @@ def _leave_one_out(
             panel.treated[keep],
         )
         try:
+            reduced, scale = _normalise(reduced, alpha)
             _design(reduced)
             inference = _inference(_fit(reduced), alpha)
         except ValueError:
@@ -565,7 +565,7 @@ def _leave_one_out(
         # itself moved inside the full panel's margin, or flipped sign.
         margin = effect["ci_high"] - estimate
         for refit in refits:
-            flipped = np.sign(refit["estimate"]) != np.sign(estimate)
+            flipped = refit["estimate"] * estimate < 0.0
             moved = not refit["significant"] and abs(refit["estimate"]) < margin
             if flipped or moved:
                 overturning.append(refit["unit"])
@@ -578,7 +578,7 @@ def _leave_one_out(
         "estimate_without_most_influential": (
             None if influential is None else influential["estimate"]
         ),
-        "sign_changes": any(np.sign(e) != np.sign(estimate) for e in estimates),
+        "sign_changes": any(e * estimate < 0.0 for e in estimates),
         "significance_changes": any(refit["significant"] != significant for refit in refits),
         "overturning_units": overturning,
         "refits": refits,
@@ -587,6 +587,7 @@ def _leave_one_out(
 
 def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     """The ``ablift did`` result for a validated panel (``ablift schema did-output``)."""
+    raw = panel
     panel, scale = _normalise(panel, alpha)
     design = _design(panel)
     fit = _fit(panel)
@@ -615,7 +616,7 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError(f"The panel is too extreme to analyse: {name} is not finite.")
 
-    leave_one_out = _leave_one_out(panel, effect, alpha, scale)
+    leave_one_out = _leave_one_out(raw, effect, alpha)
     if leave_one_out["overturning_units"]:
         flags.append("influential_unit")
 
