@@ -196,6 +196,21 @@ def _data_quality_cause(flags: list[str]) -> str | None:
     return " and ".join(parts) if parts else None
 
 
+def _data_quality_next_step(flags: list[str]) -> str | None:
+    """Audit advice for non-SRM gating flags when no decision policy is enabled."""
+    actions: list[str] = []
+    if _unit_flag_cause(flags) is not None:
+        actions.append("deduplicate exposures and drop or audit units seen in both arms")
+    if "stratum_srm_detected" in flags:
+        actions.append("audit randomization within each stratum")
+    if "covariate_imbalance" in flags:
+        actions.append("audit randomization and confirm the covariate predates assignment")
+    if not actions:
+        return None
+    joined = "; ".join(actions)
+    return f"{joined[0].upper()}{joined[1:]} before acting on these numbers."
+
+
 def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
     if result.aa_check is not None:
         status = "Passed" if result.aa_check["passed"] else "Failed"
@@ -278,10 +293,10 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
             "- **Status**: Data quality warning — sample ratio mismatch detected; "
             "treat results with caution (no decision policy enabled)."
         )
-    unit_cause = _unit_flag_cause(result.risk_flags)
-    if unit_cause is not None:
+    cause = _data_quality_cause(result.risk_flags)
+    if cause is not None:
         return (
-            f"- **Status**: Data quality warning — {unit_cause}; treat results with caution "
+            f"- **Status**: Data quality warning — {cause}; treat results with caution "
             "(no decision policy enabled)."
         )
     if not result.guardrails_passed:
@@ -537,7 +552,10 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
 
     rec = result.recommendation
     if rec is not None:
-        if rec.action == "continue_collecting_data":
+        if (
+            rec.action == "continue_collecting_data"
+            and "ablift duration" not in rec.next_best_action
+        ):
             return (
                 f"- **Next step**: {rec.next_best_action} "
                 "Use `ablift duration` to estimate remaining sample size."
@@ -549,11 +567,9 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
             "- **Next step**: Audit traffic splitting, randomization, and event tracking "
             "before acting on these numbers."
         )
-    if _unit_flag_cause(result.risk_flags) is not None:
-        return (
-            "- **Next step**: Deduplicate exposures and drop or audit units seen in both arms "
-            "before acting on these numbers."
-        )
+    dq_next = _data_quality_next_step(result.risk_flags)
+    if dq_next is not None:
+        return f"- **Next step**: {dq_next}"
     if not result.guardrails_passed:
         return (
             "- **Next step**: Investigate the failing guardrail metric(s) before making a "

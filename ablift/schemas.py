@@ -1452,6 +1452,13 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "description": "Strata whose within-stratum SRM check failed.",
                     },
                     "covariate_balanced": {"type": ["boolean", "null"]},
+                    "unit_checks_passed": {
+                        "type": ["boolean", "null"],
+                        "description": (
+                            "Whether --columns unit= checks passed (no duplicate_units or "
+                            "cross_arm_units); null when no unit column was provided."
+                        ),
+                    },
                     "flagged_variants": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -1464,6 +1471,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "srm_passed",
                     "srm_failed_strata",
                     "covariate_balanced",
+                    "unit_checks_passed",
                     "flagged_variants",
                     "null_preserved",
                     "passed",

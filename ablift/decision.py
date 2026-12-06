@@ -75,6 +75,9 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
         flagged_variants = [
             c.treatment for c in result.comparisons if _is_bayesian_aa_flagged(c, inp.alpha)
         ]
+    unit_checks = inp.input_interpretation.get("unit_checks")
+    unit_flags = _unit_risk_flags(inp.input_interpretation)
+    unit_checks_passed: bool | None = (not unit_flags) if isinstance(unit_checks, dict) else None
     null_preserved = len(flagged_variants) == 0
     srm_failed_strata = _srm_failed_strata(result.stratified)
     passed = (
@@ -82,6 +85,7 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
         and not srm_failed_strata
         and null_preserved
         and (covariate_balanced is not False)
+        and (unit_checks_passed is not False)
     )
     if passed:
         if covariate_balanced is True:
@@ -102,6 +106,16 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
             failures.append(f"SRM detected within {_describe_failed_strata(result.stratified)}")
         if covariate_balanced is False:
             failures.append("CUPED pre-experiment covariate imbalance detected")
+        if unit_checks_passed is False:
+            unit_issues = [
+                label
+                for flag, label in (
+                    ("duplicate_units", "duplicate units within an arm"),
+                    ("cross_arm_units", "cross-arm units"),
+                )
+                if flag in unit_flags
+            ]
+            failures.append(f"{' and '.join(unit_issues)} detected")
         if not null_preserved:
             failures.append(
                 f"false-positive difference detected for variant(s): {', '.join(flagged_variants)}"
@@ -111,6 +125,7 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
         "srm_passed": srm_passed,
         "srm_failed_strata": srm_failed_strata,
         "covariate_balanced": covariate_balanced,
+        "unit_checks_passed": unit_checks_passed,
         "flagged_variants": flagged_variants,
         "null_preserved": null_preserved,
         "passed": passed,
