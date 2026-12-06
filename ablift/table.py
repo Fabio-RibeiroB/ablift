@@ -85,6 +85,8 @@ def to_finite_float(value: Any, field_name: str) -> float:
         raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.")
     try:
         number = float(value)
+    except OverflowError:  # a JSON integer past the largest double (reef R8)
+        raise ValueError(f"Column '{field_name}' is too large to be a number.") from None
     except (TypeError, ValueError):
         raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.") from None
     if not math.isfinite(number):

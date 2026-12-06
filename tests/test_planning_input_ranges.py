@@ -225,3 +225,27 @@ def test_bayesian_conversion_plan_never_picks_a_day_with_one_per_arm():
     result = _run([*base, "--max-days", "60"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["n_per_variant"] >= 2
+
+
+@pytest.mark.parametrize("field", ["max_days", "prob_threshold", "assurance_target"])
+@pytest.mark.parametrize("metric", ["conversion", "arpu"])
+def test_duration_rejects_a_json_integer_past_the_largest_double(field, metric):
+    # A JSON 10**400 used to leak "OverflowError: int too large to convert to float" (reef R8).
+    payload = {"method": "bayesian", "relative_mde": 0.05, "daily_traffic": 50000}
+    if metric == "conversion":
+        payload["baseline_rate"] = 0.04
+    else:
+        payload.update(metric="arpu", baseline_mean=10, baseline_sd=5)
+    payload[field] = 10**400
+    result = _run(["duration", "--input", "-"], stdin=json.dumps(payload))
+    _assert_clean_failure(result, f"'{field}' is too large to be a number")
+    assert result.exit_code == 1
+
+
+@pytest.mark.parametrize("coerce", ["_to_int", "_to_float_or_none", "to_finite_float"])
+def test_numeric_coercion_turns_overflow_into_an_input_error(coerce):
+    from ablift import connectors, table
+
+    func = getattr(connectors, coerce, None) or getattr(table, coerce)
+    with pytest.raises(ValueError, match="'n' is too large to be a number"):
+        func(10**400, "n")

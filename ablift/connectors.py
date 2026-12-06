@@ -312,6 +312,8 @@ def _to_int(value: Any, field_name: str) -> int:
         )
     try:
         number = float(value)
+    except OverflowError:  # a JSON integer past the largest double (reef R8)
+        raise ValueError(f"Column '{field_name}' is too large to be a number.") from None
     except (TypeError, ValueError):
         raise ValueError(
             f"Column '{field_name}' must be numeric, got {value!r}." + _POSITIONAL_HINT
@@ -326,6 +328,8 @@ def _to_float_or_none(value: Any, field_name: str = "value") -> float | None:
         return None
     try:
         return float(value)
+    except OverflowError:
+        raise ValueError(f"Column '{field_name}' is too large to be a number.") from None
     except (TypeError, ValueError):
         raise ValueError(
             f"Column '{field_name}' must be numeric, got {value!r}." + _POSITIONAL_HINT
@@ -2176,7 +2180,10 @@ def _parse_duration_expected_split(value: Any) -> list[float] | None:
                 raise UsageOptionError(
                     f"Field 'expected_split[{idx}]' must be a positive number, got {item!r}."
                 )
-            weight = float(item)
+            try:
+                weight = float(item)
+            except OverflowError:  # past the largest double: reported as not finite below
+                weight = math.inf
             if not math.isfinite(weight) or weight <= 0:
                 raise UsageOptionError(
                     f"Field 'expected_split[{idx}]' must be a finite positive number, got {item!r}."
@@ -2231,6 +2238,8 @@ def _parse_duration_mapping(
                 raise ValueError(f"Field '{key}' must be numeric, got {value!r}.")
             try:
                 number = float(value)
+            except OverflowError:
+                raise ValueError(f"Field '{key}' is too large to be a number.") from None
             except (TypeError, ValueError):
                 raise ValueError(f"Field '{key}' must be numeric, got {value!r}.") from None
             if not math.isfinite(number):
