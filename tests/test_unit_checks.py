@@ -214,3 +214,31 @@ def test_aa_check_passes_on_clean_or_blank_only_units() -> None:
     assert blank["aa_check"]["unit_checks_passed"] is True
     assert blank["aa_check"]["passed"] is True
     assert blank["risk_flags"] == ["blank_unit_ids"]
+
+
+@pytest.mark.parametrize(
+    ("extra_rows", "expected_flag"),
+    [
+        ("2 ,control,0\n", "cross_arm_units"),  # 2 is in treatment
+        (" 1,control,0\n", "duplicate_units"),  # 1 is in control
+    ],
+)
+def test_padded_unit_ids_match_their_unpadded_twin(extra_rows: str, expected_flag: str) -> None:
+    """#239: fixed-width CHAR exports pad ids; `2 ` is the same unit as `2`."""
+    out = _run(CLEAN + extra_rows, MAP + ",unit=user_id", "--aa")
+    checks = out["analysis_settings"]["input_interpretation"]["unit_checks"]
+    assert checks["units"] == 40
+    assert expected_flag in out["risk_flags"]
+    assert out["aa_check"]["unit_checks_passed"] is False
+
+
+@pytest.mark.parametrize("null", ["NULL", "null", "None", "nan", "NaN", " NULL "])
+def test_null_like_unit_ids_count_as_blank_not_duplicates(null: str) -> None:
+    """#239: repeated NULL-like ids are missing ids exported as text, not one shared unit."""
+    rows = f"{null},control,0\n{null},control,1\n{null},treatment,0\n"
+    out = _run(CLEAN + rows, MAP + ",unit=user_id", "--aa")
+    checks = out["analysis_settings"]["input_interpretation"]["unit_checks"]
+    assert (checks["units"], checks["duplicate_rows"], checks["cross_arm_units"]) == (40, 0, 0)
+    assert checks["blank_units"] == 3
+    assert out["risk_flags"] == ["blank_unit_ids"]
+    assert out["aa_check"]["unit_checks_passed"] is True
