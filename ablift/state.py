@@ -104,6 +104,8 @@ def _locked(path: str) -> Iterator[None]:
     try:
         fh = open(lock_path, "a+b")  # noqa: SIM115 -- closed below, after the lock is released
     except OSError:
+        fh = None
+    if fh is None:
         yield
         return
     with fh:
@@ -196,8 +198,8 @@ class LookHistory:
 
     Use: ``load`` the file, ``check`` this look against it, pass the history to
     ``engine.analyze`` (which asks for ``sequential_taus``, ``decision_e_values`` and
-    ``settings``), then ``record`` the result and write the returned JSON to ``path``, calling
-    ``check_unchanged`` just before the write lands.
+    ``settings``), then ``record`` the result and write the returned JSON to ``path`` inside
+    ``unchanged()``.
     """
 
     # The file's text as ``load`` read it; None when it did not exist (the first look).
