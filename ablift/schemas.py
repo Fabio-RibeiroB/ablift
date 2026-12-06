@@ -2044,6 +2044,14 @@ def build_analyze_output_schema() -> dict[str, Any]:
                             "used, given or default, in the metric's unit; null for other methods."
                         ),
                     },
+                    "null_reason": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Why the contrast is not tested: a stratum's effect variance is zero "
+                            "or not estimable, so se, p-values, interval, and significant are "
+                            "null, as for omnibus_q. Null when the contrast is tested."
+                        ),
+                    },
                 },
                 "required": [
                     "stratum_a",
@@ -2063,6 +2071,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "ci_low",
                     "ci_high",
                     "sequential_tau",
+                    "null_reason",
                 ],
                 "additionalProperties": False,
             },

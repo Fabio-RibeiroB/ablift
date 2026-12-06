@@ -1573,6 +1573,15 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
                     f"| `{c.significant}` |"
                 )
 
+    untested = [
+        f"- `{inter.treatment}`, `{c.stratum_a}` vs `{c.stratum_b}`: {c.null_reason}."
+        for inter in strat.interactions
+        for c in inter.contrasts
+        if c.null_reason is not None
+    ]
+    if untested:
+        lines.extend(["", "Untested contrasts:", *untested])
+
     if method == "fixed":
         note = (
             "> Note: Comparing subgroup p-values directly is invalid; rely on the formal "

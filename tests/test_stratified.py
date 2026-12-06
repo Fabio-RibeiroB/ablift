@@ -1285,6 +1285,7 @@ class ZeroVarianceStratumContrastTests(unittest.TestCase):
                 self.assertIsNotNone(tested.ci_low)
                 if method != "bayesian":
                     # One tested pair: Bonferroni over one contrast leaves its p-value alone.
+                    assert tested.p_value is not None and tested.raw_p_value is not None
                     self.assertAlmostEqual(tested.p_value, tested.raw_p_value)
 
     def test_cli_issue_repro_reports_untested_contrast(self) -> None:

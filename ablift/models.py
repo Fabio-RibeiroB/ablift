@@ -356,6 +356,7 @@ class InteractionContrast:
     ci_low: float | None = None
     ci_high: float | None = None
     sequential_tau: float | None = None
+    null_reason: str | None = None
 
 
 @dataclass
