@@ -324,7 +324,7 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
     "--input",
     "input_path",
     required=False,
-    type=click.Path(exists=True, allow_dash=True),
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True),
     help="CSV/XLSX/JSON file or '-' for stdin (metric, baseline_rate / baseline_mean + "
     "baseline_sd|cv, relative_mde, daily_traffic, ...). CLI flags override input values.",
 )
