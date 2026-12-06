@@ -220,6 +220,36 @@ def test_a_p95_regression_fails_the_guardrail_only_when_measured_precisely(
     assert ("guardrail_failure" in result.risk_flags) is not passed
 
 
+def test_relative_margin_tests_the_contrast_of_the_quantiles() -> None:
+    """A relative margin is tested on ``q_t - 1.05 q_c`` (issue #172), whose variance is the
+    quantiles' own, ``SE_t^2 + 1.05^2 SE_c^2``, never a conversion rate's."""
+    payload = _payload()
+    guardrail = payload["guardrails"][0]
+    (c_values, t_values) = (v["values"] for v in guardrail["variants"])
+    q_c, var_c = quantile_and_variance(c_values, 0.95, label="c")
+    q_t, var_t = quantile_and_variance(t_values, 0.95, label="t")
+    estimate, se = q_t - 1.05 * q_c, math.sqrt(var_t + 1.05**2 * var_c)
+    z = NormalDist().inv_cdf(0.95)
+    (result,) = analyze(parse_payload(payload)).guardrails
+    assert f"lower bound {estimate - z * se:.6g} " in result.reason
+    assert "treatment - 1.05 x control" in result.reason
+
+
+@pytest.mark.parametrize(("n", "outcome"), [(200, "inconclusive"), (50_000, "non_inferior")])
+def test_non_inferiority_quantile_guardrail_needs_a_precise_p95(n: int, outcome: str) -> None:
+    control = _lognormal(1, n)
+    payload = _payload()
+    guardrail = payload["guardrails"][0]
+    guardrail["test"] = "non_inferiority"
+    guardrail["variants"] = [
+        {"name": "control", "values": control},
+        {"name": "v1", "values": _lognormal(2, n)},
+    ]
+    (result,) = analyze(parse_payload(payload)).guardrails
+    assert result.outcome == outcome
+    assert result.passed is (outcome == "non_inferior")
+
+
 def test_quantile_secondary_metric_and_markdown_report() -> None:
     payload = _payload(
         secondary_metrics=[
