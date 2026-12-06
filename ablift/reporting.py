@@ -3,7 +3,13 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .models import AnalysisResult, ComparisonResult, DecisionEvidence, GuardrailResult
+from .models import (
+    GUARDRAIL_HOLD_NOTE,
+    AnalysisResult,
+    ComparisonResult,
+    DecisionEvidence,
+    GuardrailResult,
+)
 
 
 def _fmt_pct(value: float | None) -> str:
@@ -134,6 +140,11 @@ def _metric_plain_name(metric: str) -> str:
     }.get(metric, metric)
 
 
+def _blocks(g: GuardrailResult) -> bool:
+    """A failed guardrail blocks its variant; an inconclusive one only holds it (issue #172)."""
+    return not g.passed and g.outcome != "inconclusive"
+
+
 def _select_focal_comparison(result: AnalysisResult) -> tuple[ComparisonResult | None, bool]:
     if not result.comparisons:
         return None, False
@@ -145,7 +156,7 @@ def _select_focal_comparison(result: AnalysisResult) -> tuple[ComparisonResult |
     if len(result.comparisons) == 1:
         return result.comparisons[0], False
 
-    blocked = {g.variant for g in result.guardrails if g.variant is not None and not g.passed}
+    blocked = {g.variant for g in result.guardrails if g.variant is not None and _blocks(g)}
     pool = [c for c in result.comparisons if c.treatment not in blocked] or result.comparisons
 
     if result.method == "bayesian":
@@ -252,12 +263,16 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
                 f"- **Decision**: Stop and roll back — {subject} performed significantly "
                 f"worse than `{result.control_variant}`."
             )
+        if GUARDRAIL_HOLD_NOTE in rec.rationale:
+            held = "Keep running" if action == "continue_collecting_data" else "Do not ship yet"
+            return (
+                f"- **Decision**: {held} — the leading treatment's non-inferiority "
+                "guardrail is inconclusive."
+            )
         if action == "continue_collecting_data":
             return "- **Decision**: Keep running — not enough evidence yet to call a winner."
         if action == "do_not_ship":
-            blocked = {
-                g.variant for g in result.guardrails if g.variant is not None and not g.passed
-            }
+            blocked = {g.variant for g in result.guardrails if g.variant is not None and _blocks(g)}
             global_guardrail_failed = any(
                 g.variant is None and not g.passed for g in result.guardrails
             )
@@ -307,6 +322,11 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
             "(no decision policy enabled)."
         )
     if not result.guardrails_passed:
+        if all(g.passed or g.outcome == "inconclusive" for g in result.guardrails):
+            return (
+                "- **Status**: Caution — one or more non-inferiority guardrails are "
+                "inconclusive (no decision policy enabled)."
+            )
         return "- **Status**: Caution — one or more guardrails failed (no decision policy enabled)."
     if focal is None:
         return "- **Status**: Analysis complete (no decision policy enabled)."
@@ -650,12 +670,22 @@ def _exec_data_quality_bullet(result: AnalysisResult) -> str:
         failed = [
             f"`{g.name}` (`{g.variant}`)" if g.variant is not None else f"`{g.name}`"
             for g in result.guardrails
-            if not g.passed
+            if not g.passed and g.outcome != "inconclusive"
+        ]
+        inconclusive = [
+            f"`{g.name}` (`{g.variant}`)"
+            for g in result.guardrails
+            if not g.passed and g.outcome == "inconclusive"
         ]
         noun = "guardrail" if total_guardrails == 1 else "guardrails"
         if failed:
             parts.append(f"{len(failed)} of {total_guardrails} {noun} failed ({', '.join(failed)})")
-        else:
+        if inconclusive:
+            parts.append(
+                f"{len(inconclusive)} of {total_guardrails} {noun} inconclusive "
+                f"({', '.join(inconclusive)})"
+            )
+        if not failed and not inconclusive:
             parts.append("guardrail check failed")
 
     if result.risk_flags:
@@ -809,6 +839,8 @@ def _guardrail_lines(guardrails: list[GuardrailResult], method: str) -> list[str
         entry = [header]
         if g.mode != "threshold":
             entry.append(f"  - mode: `{g.mode}`")
+        if g.test is not None:
+            entry.append(f"  - test: `{g.test}`, outcome: `{g.outcome}`")
         entry.extend(
             [
                 f"  - direction: `{g.direction}`",

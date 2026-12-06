@@ -105,7 +105,7 @@ Top-level fields:
 - `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the average of the two arms' rates or means). It applies to the primary metric only; secondary metrics and statistical guardrails set their own
 - `variants` (list): exactly one row must include `"is_control": true`
 - `expected_split` (optional): expected traffic allocation weights for the SRM check, either as a list of positive numbers matching `variants` order (e.g. `[0.9, 0.1]` or `[90, 10]`) or an object mapping each variant name to a positive number (e.g. `{"control": 0.8, "v1": 0.2}`). Weights are normalized to sum to `1.0`. Defaults to an equal `1/k` split when omitted. Cannot be combined with per-variant `expected_share`.
-- `guardrails` (optional list): supports both **statistical per-variant guardrails** (`metric` + `variants`) and backwards-compatible **threshold guardrails** (`control` + `treatment` floats)
+- `guardrails` (optional list): supports both **statistical per-variant guardrails** (`metric` + `variants`) and backwards-compatible **threshold guardrails** (`control` + `treatment` floats); a statistical guardrail takes an optional `test`, `"harm"` (default) or `"non_inferiority"`
 - `secondary_metrics` (optional list): additional `conversion_rate`, `arpu`, or `ratio` metrics evaluated with the same inference method for full-experiment readouts (informational only; never block recommendations)
 - `secondary_correction` (optional: `"per_metric"` (default) or `"bh"`; sequential and fixed only): `"bh"` controls the false discovery rate across every (secondary metric, treatment) pair, with Benjamini-Hochberg (fixed) or e-BH (sequential); see [Multiple comparisons](methods.md#multiple-comparisons)
 - `decision_policy` (optional, opt-in across all methods):
@@ -165,6 +165,8 @@ Guardrails (`ablift example-input` prints a full multi-metric example). Statisti
   ]
 }
 ```
+
+  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation instead of passing. Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority conversion guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
 
 - **Simple threshold guardrail** (backwards-compatible deterministic check comparing two point floats):
 
