@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 from scipy import optimize
 from scipy import stats as sps
+from statsmodels.stats.proportion import confint_proportions_2indep, test_proportions_2indep
 
 from ablift.engine import analyze, parse_payload
 from ablift.frequentist import _frequentist_comparisons, student_t_ppf
@@ -53,6 +54,32 @@ def _fieller_by_root_finding(
         optimize.brentq(excess, lo, r0, xtol=1e-14, rtol=1e-14),
         optimize.brentq(excess, r0, hi, xtol=1e-14, rtol=1e-14),
     )
+
+
+def _score_ratio_interval_by_root_finding(
+    x_c: int, n_c: int, x_t: int, n_t: int, alpha: float = 0.05
+) -> tuple[float, float]:
+    """Ratios ``p_t / p_c`` that statsmodels' uncorrected score test does not reject."""
+
+    def excess(log_k: float) -> float:
+        test = test_proportions_2indep(
+            x_t,
+            n_t,
+            x_c,
+            n_c,
+            value=math.exp(log_k),
+            method="score",
+            compare="ratio",
+            correction=False,
+        )
+        return float(test.pvalue) - alpha
+
+    centre = math.log(max(x_t / n_t, 1e-12) / (x_c / n_c))
+    low = 0.0
+    if x_t > 0:
+        low = math.exp(optimize.brentq(excess, centre - 40.0, centre, xtol=1e-13))
+    high = math.exp(optimize.brentq(excess, centre, centre + 40.0, xtol=1e-13))
+    return low, high
 
 
 def _welch_df(
@@ -359,14 +386,58 @@ class TestFixed:
         assert comp.ci_low is not None and comp.ci_high is not None
         assert (comp.relative_ci_low > 0) == (comp.ci_low > 0)
 
-    def test_conversion_uses_agresti_caffo_variances(self) -> None:
+    def test_conversion_is_the_koopman_score_interval_for_the_ratio(self) -> None:
         comp = analyze(
             parse_payload(_conversion_payload("fixed", [(10_000, 500), (10_000, 560)]))
         ).comparisons[0]
-        p_c, p_t = 501 / 10_002, 561 / 10_002
-        v_c, v_t = p_c * (1 - p_c) / 10_002, p_t * (1 - p_t) / 10_002
-        expected = _fieller_by_root_finding(0.006, 0.05, v_c + v_t, -v_c, v_c, sps.norm.ppf(0.975))
-        assert (comp.relative_ci_low, comp.relative_ci_high) == pytest.approx(expected, rel=1e-9)
+        low, high = confint_proportions_2indep(
+            560, 10_000, 500, 10_000, method="score", compare="ratio", correction=False
+        )
+        assert comp.relative_ci_low == pytest.approx(float(low) - 1.0, abs=1e-9)
+        assert comp.relative_ci_high == pytest.approx(float(high) - 1.0, abs=1e-9)
+
+    @pytest.mark.parametrize(
+        ("control", "treatment"),
+        [((1, 1), (1, 0)), ((300, 5), (300, 0)), ((300, 15), (300, 0)), ((40, 3), (40, 9))],
+    )
+    def test_conversion_matches_the_inverted_score_test_on_small_tables(
+        self, control: tuple[int, int], treatment: tuple[int, int]
+    ) -> None:
+        # statsmodels' closed-form confint misbehaves at 0% and 100%, so the reference
+        # inverts its score test of the ratio directly.
+        comp = analyze(
+            parse_payload(_conversion_payload("fixed", [control, treatment]))
+        ).comparisons[0]
+        (n_c, x_c), (n_t, x_t) = control, treatment
+        expected = _score_ratio_interval_by_root_finding(x_c, n_c, x_t, n_t)
+        assert comp.relative_ci_low == pytest.approx(expected[0] - 1.0, abs=1e-7)
+        assert comp.relative_ci_high == pytest.approx(expected[1] - 1.0, abs=1e-7)
+
+    @pytest.mark.parametrize("method", ["fixed", "sequential"])
+    def test_conversion_relative_interval_never_falls_below_minus_one(self, method: str) -> None:
+        for control, treatment in [
+            ((1, 1), (1, 0)),
+            ((300, 15), (300, 0)),
+            ((3000, 300), (3000, 0)),
+        ]:
+            comp = analyze(
+                parse_payload(_conversion_payload(method, [control, treatment]))
+            ).comparisons[0]
+            assert comp.relative_ci_low is None or comp.relative_ci_low >= -1.0, (
+                control,
+                treatment,
+            )
+
+    def test_conversion_relative_interval_agrees_with_the_z_test(self) -> None:
+        # At a ratio of 1 the score test is the pooled two-proportion z-test the fixed method
+        # reports, so the relative interval excludes 0 exactly when that test rejects.
+        for x_t in range(20, 80):
+            comp = analyze(
+                parse_payload(_conversion_payload("fixed", [(1000, 50), (1000, x_t)]))
+            ).comparisons[0]
+            assert comp.relative_ci_low is not None and comp.relative_ci_high is not None
+            excludes = comp.relative_ci_low > 0 or comp.relative_ci_high < 0
+            assert excludes == comp.significant, x_t
 
     def test_cuped_matches_a_reference_from_the_rows(self) -> None:
         # Different slopes per arm, so the pooled covariate mean's chance shift moves D, and
