@@ -132,7 +132,7 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
             failures.append("CUPED pre-experiment covariate imbalance detected")
         if covariate_leakage:
             failures.append(
-                "CUPED covariate explains nearly all of the outcome's variance "
+                "CUPED covariate copies or nearly determines the outcome "
                 "(covariate_leakage_suspected)"
             )
         if unit_checks_passed is False:
@@ -794,17 +794,25 @@ def _assignment_imbalance(
 def _covariate_leakage(
     cuped: dict[str, Any] | None, gate: Recommendation | None
 ) -> Recommendation | None:
-    """``gate`` with the CUPED leakage gate added (or alone) when the covariates explain nearly
-    all of the outcome's variance, as the outcome itself or a value measured after assignment
+    """``gate`` with the CUPED leakage gate added (or alone) when a covariate copies the outcome
+    or the covariates explain nearly all of its variance, as a value measured after assignment
     would. Returns ``gate`` unchanged otherwise."""
     if cuped is None or not cuped.get("covariate_leakage_suspected"):
         return gate
+    copies = cuped.get("covariates_equal_to_outcome")
     r_squared = cuped.get("r_squared")
-    share = f" (R^2={r_squared:.4g})" if isinstance(r_squared, (int, float)) else ""
+    if copies:
+        names = ", ".join(f"'{c}'" for c in copies)
+        cause = f"CUPED covariate {names} holds the outcome's own value on every row"
+    else:
+        share = f" (R^2={r_squared:.4g})" if isinstance(r_squared, (int, float)) else ""
+        cause = (
+            f"The CUPED covariates explain nearly all of the outcome's variance{share}, as the "
+            "outcome itself or a value measured after assignment would"
+        )
     rationale = (
-        f"The CUPED covariates explain nearly all of the outcome's variance{share}, as the "
-        "outcome itself or a value measured after assignment would, so the adjustment can "
-        "remove the treatment effect and the interval is far too narrow."
+        f"{cause}, so the adjustment can remove the treatment effect and the interval is far "
+        "too narrow."
     )
     audit = "confirm every CUPED covariate was measured before assignment (or drop it)"
     if gate is None:
@@ -892,7 +900,7 @@ def recommend(
     are not each comparison's own (the running maxima of a ``--state`` history).
     ``stratified`` and ``cuped`` gate the decision on within-stratum SRM and CUPED covariate
     imbalance, which mean the arms differ in who they hold, and on a CUPED covariate that
-    explains nearly all of the outcome's variance."""
+    copies or nearly determines the outcome."""
     rec = _recommend(
         inp,
         comparisons,

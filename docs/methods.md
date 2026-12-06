@@ -414,13 +414,19 @@ printf 'variant,outcome,pre_spend,pre_sessions\ncontrol,12.0,10.0,3\ncontrol,20.
 
 CUPED only leaves the treatment effect alone when every covariate was fixed before assignment. A covariate measured afterwards (the outcome column itself, the same metric over a window that overlaps the experiment, anything the treatment can move) carries the effect, so adjusting for it removes the effect along with the noise: the lift moves toward 0 inside an interval that is far too narrow.
 
-`ablift` cannot see when a column was measured, but a copy of the outcome shows in how much it explains. Pre-experiment covariates typically remove up to about half of the outcome's variance (Deng et al., 2013). When the covariates leave at most 1% of the pooled within-arm outcome variance,
+`ablift` cannot see when a column was measured, so it runs two checks on what the column holds. Either one sets `cuped.covariate_leakage_suspected: true` and adds `covariate_leakage_suspected` to `risk_flags`. Like `covariate_imbalance`, the flag makes an opted-in recommendation `investigate_data_quality` and fails `--aa`. The estimates are still reported, and the Markdown report carries a warning.
+
+- **A copy of the outcome (row-level input):** a covariate that holds the outcome's own value on every row where it is not blank is listed in `cuped.covariates_equal_to_outcome`. This is read from the raw cells, so `--winsorize` capping the outcome or `--cuped-missing indicator` filling blanks does not hide the copy. A constant outcome matches nothing.
+- **Nearly all of the variance explained (every input):** pre-experiment covariates typically remove up to about half of the outcome's variance (Deng et al., 2013). The flag fires when each arm's in-sample fit leaves at most 1% of the pooled within-arm outcome variance,
 
 $$\sum_k \mathrm{RSS}_k \, \frac{n_k - 1}{n_k - 1 - r_k} \le 0.01 \sum_k S_{YY,k}$$
 
-(with each arm's degrees-of-freedom correction, so slopes fitted on a few rows do not count as explained variance; out-of-fold residuals with `--cuped-folds`), `ablift` sets `cuped.covariate_leakage_suspected: true` and adds `covariate_leakage_suspected` to `risk_flags`. Like `covariate_imbalance`, the flag makes an opted-in recommendation `investigate_data_quality` and fails `--aa`. The estimates are still reported, and the Markdown report carries a warning.
+with each arm's degrees-of-freedom correction, so slopes fitted on a few rows do not count as explained variance. With `--cuped-folds` the residuals are the out-of-fold ones, centred within each validation fold: every fold adjusts about its own training means, and that shift is not outcome the covariates missed.
+
+Limits of the variance check:
 
 - **What the threshold means:** an $R^2$ of 0.99 is a residual standard deviation one tenth of the outcome's, or a within-arm correlation of about 0.995 for one covariate.
-- **What it misses:** it measures explained variance, not timing. A post-assignment covariate that explains less than 99% passes this check (the balance check above still catches one that differs between arms), so the flag's absence does not show the covariate is safe.
-- **When a genuine covariate trips it:** the pre-period value of a slow-moving stock metric (account balance, lifetime spend) can explain more than 99% of its later value. Analyse the change from the pre-period value as the outcome, without the covariate, which is nearly as precise at that correlation.
+- **What it misses:** it measures explained variance, not timing, and it pools the arms. A post-assignment covariate that explains less than 99% passes: a noisy copy under `--winsorize` or with blank cells, a copy with noise above a tenth of the outcome's spread, or a leak in one arm only. The balance check above still catches one that differs between arms, but the flag's absence does not show the covariate is safe.
+- **When a genuine covariate trips it:** the pre-period value of a slow-moving stock metric (account balance, lifetime spend) or a sticky state (still subscribed) can explain more than 99% of its later value. Analyse the change from the pre-period value as the outcome, without the covariate, which is nearly as precise at that correlation.
+- **Very few conversions:** with one or two conversions per arm and a pre-period conversion covariate, the converters can match the covariate exactly by chance, which is a copy as far as the data shows. In simulation with a strong pre-period covariate the flag fired in about 11% of runs at two expected conversions per arm, under 2% at five and in none at twenty, whatever the arm size.
 

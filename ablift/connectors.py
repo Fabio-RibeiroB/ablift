@@ -987,6 +987,28 @@ def _fill_blank_covariates(
     return {name: np.column_stack(cols) for name, cols in columns.items()}, names, diag
 
 
+def _covariates_equal_to_outcome(
+    outcomes: dict[str, np.ndarray], cov_mats: dict[str, np.ndarray], cov_cols: list[str]
+) -> list[str]:
+    """Covariates that hold the outcome's own value on every row where they are not blank.
+
+    Read from the raw cells, before capping or filling blanks can hide a copied outcome
+    column from the engine's explained-variance check (issue #156). A constant outcome
+    matches nothing: two equal constants are not a copy.
+    """
+    if not cov_mats:
+        return []
+    y = np.concatenate([outcomes[name] for name in cov_mats])
+    x_all = np.vstack(list(cov_mats.values()))
+    copies: list[str] = []
+    for j, c in enumerate(cov_cols):
+        seen = ~np.isnan(x_all[:, j])
+        y_seen = y[seen]
+        if y_seen.size and y_seen.min() != y_seen.max() and np.array_equal(x_all[seen, j], y_seen):
+            copies.append(c)
+    return copies
+
+
 def _cuped_missing_indicator(defaults: dict[str, Any]) -> bool:
     """Whether ``--cuped-missing indicator`` is set, rejecting values other than error/indicator."""
     cuped_missing = defaults.get("cuped_missing")
@@ -1168,6 +1190,13 @@ def _build_payload_from_row_level(
                 )
             for name, positions in zip(names, positions_by_variant, strict=True):
                 cov_mats[name] = np.column_stack([arr[positions] for arr in cov_converted])
+            copies = _covariates_equal_to_outcome(
+                {n: outcomes[r] for n, r in zip(names, rows_by_variant, strict=True)},
+                cov_mats,
+                cov_cols,
+            )
+            if copies:
+                extra_interpretation["covariates_equal_to_outcome"] = copies
             if missing_indicator:
                 cov_mats, cov_names, extra_interpretation["cuped_missing"] = _fill_blank_covariates(
                     cov_mats, cov_cols
@@ -1240,6 +1269,9 @@ def _build_payload_from_row_level(
             if cov_arrays:
                 cov_mats[name] = np.column_stack([arr_c[positions] for arr_c in cov_arrays])
 
+        copies = _covariates_equal_to_outcome(raw_arrays, cov_mats, cov_cols)
+        if copies:
+            extra_interpretation["covariates_equal_to_outcome"] = copies
         if cov_mats and missing_indicator:
             cov_mats, cov_names, extra_interpretation["cuped_missing"] = _fill_blank_covariates(
                 cov_mats, cov_cols
