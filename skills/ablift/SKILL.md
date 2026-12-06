@@ -16,6 +16,11 @@ Verify randomization health before trusting any lift estimate.
 - Pre-period A/A test: run `ablift analyze <pre-period file> --aa` only on data from before the change launched (or a true A/A split), never on the experiment's results, where a real effect fails it, to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
 - Full analysis: inspect `srm.passed` and top-level `risk_flags` in `ablift analyze` JSON first.
 - **Gate:** if `srm.passed` is `false`, or `srm_detected`, `covariate_imbalance`, `duplicate_units` or `cross_arm_units` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first.
+- **On a failed SRM check, size and localise it before reporting:**
+  - Size: per arm, `srm.observed - srm.expected` (and its share of `expected`) says which arm lost or gained users; lead the report with it ("treatment is 4% short").
+  - Localise: rerun the full analysis with `--stratum-column` on platform, browser, country, app version or exposure day and read `stratified.strata[].srm`; a mismatch confined to one stratum points at the cause (`--validate-only` only raises `stratum_srm_detected`, without naming the stratum). Every stratum uses the same expected split, so after a mid-test ramp check each day with `ablift srm` against the split live that day.
+  - Name the likely stage (Fabijan et al. 2019) and what to check there: **assignment** (bucketing bug, ramp that changed the split, users re-entering under a new id; `duplicate_units` / `cross_arm_units` point here), **execution** (one arm redirects, crashes or loads slower, so fewer of its users are logged), **log processing** (bot filtering, deduplication or late data hitting one arm), **analysis** (a filter or join on something the treatment affects, a wrong `--expected-split`), **interference** (overlapping experiments or variants).
+  - Recommend fixing the cause and re-running the SRM check; reweighting the counts keeps the bias. Detail: [`docs/methods.md#diagnosing-a-failed-srm-check`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#diagnosing-a-failed-srm-check).
 
 ### 2. Choose the statistical method
 
