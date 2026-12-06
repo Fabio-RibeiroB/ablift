@@ -906,12 +906,14 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
             )
         if (
             item.test == "non_inferiority"
+            and item.metric == "conversion_rate"
             and direction == "increase"
             and item.max_relative_change >= 1
         ):
             raise ValueError(
-                f"{label}: a non-inferiority guardrail with direction 'increase' needs "
-                "max_relative_change below 1; a fall of 100% or more leaves nothing to rule out."
+                f"{label}: a non-inferiority conversion guardrail with direction 'increase' "
+                "needs max_relative_change below 1; a fall of 100% or more leaves nothing to "
+                "rule out."
             )
         _resolve_submetric_variants(inp.variants, item.variants, item.metric, label)
     else:

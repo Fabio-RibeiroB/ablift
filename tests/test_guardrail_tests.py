@@ -624,6 +624,9 @@ def _exact_ni_rate(
         (50, 50, 1 / 1.05, 1.0, 0.05, "decrease"),
         (500, 50, 2 / 3, 1.0, 0.5, "decrease"),
         (100, 500, 1.0, 0.95, 0.05, "increase"),
+        # The third review: sparse at the boundary (0.6 expected treatment events) though not
+        # at equal rates, 0.101 under the equal-rate sparsity rule.
+        (500, 30, 0.2, 0.02, 0.9, "increase"),
     ],
 )
 def test_sparse_conversion_non_inferiority_keeps_its_level_exactly(
@@ -722,3 +725,66 @@ def test_bayesian_reason_shows_the_probability_non_inferiority_used() -> None:
     ]
     (g,) = run(payload).guardrails
     assert "P(regressed >= 5.00%)=1.000 > 0.050" in g.reason, g.reason
+
+
+@pytest.mark.parametrize(("control", "treatment"), [((27, 30), (76, 100)), ((12, 20), (40, 100))])
+def test_fixed_non_inferiority_does_not_jump_as_the_margin_leaves_zero(
+    control: tuple[int, int], treatment: tuple[int, int]
+) -> None:
+    """Newcombe at a margin of 0 and the score test above it disagreed on these tables."""
+
+    def outcome(margin: float) -> str | None:
+        payload = two_arm_payload(
+            "fixed", control, treatment, max_relative_change=margin, test="non_inferiority"
+        )
+        for arm in payload["variants"]:
+            arm["conversions"] = 1
+        (g,) = run(payload).guardrails
+        return g.outcome
+
+    assert outcome(0.0) == outcome(1e-12)
+
+
+@pytest.mark.parametrize(
+    ("control", "treatment", "limit"), [((25, 50), (0, 50), 0.999), ((0, 500), (0, 5), 0.0)]
+)
+def test_bayesian_non_inferiority_needs_a_success_in_the_treatment(
+    control: tuple[int, int], treatment: tuple[int, int], limit: float
+) -> None:
+    """A Beta posterior rules out a fall to 0 by its prior alone (P(unsafe) 0.025 and 0.012)."""
+    payload = two_arm_payload(
+        "bayesian",
+        control,
+        treatment,
+        direction="increase",
+        max_relative_change=limit,
+        test="non_inferiority",
+    )
+    for arm in payload["variants"]:
+        arm["conversions"] = 0
+    (g,) = run(payload).guardrails
+    assert g.outcome == "inconclusive", g.reason
+    assert "the treatment has no successes" in g.reason
+
+
+def test_signed_metrics_may_allow_a_fall_of_100_percent() -> None:
+    """Control -10, margin 100%: -20 is the boundary, so -2 is non-inferior."""
+    payload = issue_172_payload(
+        test="non_inferiority", metric="arpu", direction="increase", max_relative_change=1.0
+    )
+    payload["guardrails"][0]["variants"] = [
+        {
+            "name": "control",
+            "visitors": 400,
+            "revenue_sum": -4000.0,
+            "revenue_sum_squares": 41600.0,
+        },
+        {
+            "name": "treatment",
+            "visitors": 400,
+            "revenue_sum": -800.0,
+            "revenue_sum_squares": 3200.0,
+        },
+    ]
+    (g,) = run(payload).guardrails
+    assert g.outcome == "non_inferior", g.reason

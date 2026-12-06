@@ -301,25 +301,50 @@ def _arm_mean_and_variance(v: VariantInput, metric: str) -> tuple[float, float] 
     return _agresti_caffo(v)
 
 
-def _risk_ratio_score_se(control: VariantInput, treatment: VariantInput, k: float) -> float:
-    """Standard error of ``p_t - k * p_c`` at the boundary ``p_t = k * p_c``: the
-    Miettinen-Nurminen (1985) score test of the risk ratio against ``k``, as statsmodels'
-    ``test_proportions_2indep(compare="ratio", method="score")``."""
+def _risk_ratio_null(
+    control: VariantInput, treatment: VariantInput, k: float
+) -> tuple[float, float]:
+    """The control and treatment rates on the boundary ``p_t = k * p_c`` that fit the data
+    best: the constrained maximum likelihood estimate of Miettinen & Nurminen (1985)."""
     x_c, n_c, x_t, n_t = (
         control.conversions,
         control.visitors,
         treatment.conversions,
         treatment.visitors,
     )
-    n = n_c + n_t
-    # The constrained maximum likelihood estimate of p_c, a root of a * p^2 + b * p + c.
-    a = n * k
+    # p_c is a root of a * p^2 + b * p + c.
+    a = (n_c + n_t) * k
     b = -(n_t * k + x_t + n_c + x_c * k)
     c = x_t + x_c
     p_c = (-b - math.sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a)
-    p_t = min(p_c * k, 1.0)
+    return p_c, min(p_c * k, 1.0)
+
+
+def _risk_ratio_score_se(control: VariantInput, treatment: VariantInput, k: float) -> float:
+    """Standard error of ``p_t - k * p_c`` at the boundary ``p_t = k * p_c``: the
+    Miettinen-Nurminen (1985) score test of the risk ratio against ``k``, as statsmodels'
+    ``test_proportions_2indep(compare="ratio", method="score")``."""
+    p_c, p_t = _risk_ratio_null(control, treatment, k)
+    n_c, n_t = control.visitors, treatment.visitors
+    n = n_c + n_t
     var = (p_t * (1.0 - p_t) / n_t + k * k * p_c * (1.0 - p_c) / n_c) * n / (n - 1)
     return math.sqrt(max(var, 0.0))
+
+
+def _sparse_at_ratio(control: VariantInput, treatment: VariantInput, k: float) -> bool:
+    """True when an expected cell of the 2x2 table is below 5 on the boundary
+    ``p_t = k * p_c``, where a non-inferiority test of the ratio is decided. Equal rates
+    (``_is_sparse_table``) can miss it: 0.02 against 0.2 with 30 users leaves 0.6 events."""
+    if k <= 0.0:
+        return True
+    p_c, p_t = _risk_ratio_null(control, treatment, k)
+    cells = (
+        control.visitors * p_c,
+        control.visitors * (1.0 - p_c),
+        treatment.visitors * p_t,
+        treatment.visitors * (1.0 - p_t),
+    )
+    return min(cells) < 5.0
 
 
 def _control_sign_is_established(control: VariantInput, metric: str, level: float) -> bool:
@@ -454,7 +479,7 @@ def _evaluate_statistical_guardrail(
         margin = 0.0 if control_is_zero else item.max_relative_change * np.abs(draws[0])
         note = _zero_control_note(effective_control, item.max_relative_change)
         note = f"; {note}" if note else ""
-        for comp, t_draws in zip(comparisons, draws[1:], strict=True):
+        for comp, treatment, t_draws in zip(comparisons, treatments, draws[1:], strict=True):
             diff = t_draws - draws[0]
             beyond = diff > margin if direction == "decrease" else diff < -margin
             prob = float(np.mean(beyond))
@@ -464,12 +489,26 @@ def _evaluate_statistical_guardrail(
             at_or_beyond = diff >= margin if direction == "decrease" else diff <= -margin
             prob_at_or_beyond = float(np.mean(at_or_beyond))
             safe = not regressed and prob_at_or_beyond <= level
+            # A treatment with no successes (no failures, for "decrease") is all evidence for
+            # the unsafe side; a Beta posterior can still put it on the safe side, through the
+            # prior alone, when the boundary is at the edge of [0, 1].
+            unsupported = item.metric == "conversion_rate" and (
+                treatment.conversions == 0
+                if direction == "increase"
+                else treatment.conversions == treatment.visitors
+            )
             shown = f"P(regressed > {limit})={prob:.3f}"
             harm_detail = f"{shown} {'>=' if regressed else '<'} {1.0 - level:.3f}{note}"
             safe_detail = (
                 f"P(regressed >= {limit})={prob_at_or_beyond:.3f} "
                 f"{'<=' if safe else '>'} {level:.3f}{note}"
             )
+            if safe and unsupported:
+                safe = False
+                missing = "successes" if direction == "increase" else "failures"
+                safe_detail += (
+                    f", but the treatment has no {missing}, so only the prior rules it out"
+                )
             if test == "harm":
                 # The wording of the reasons from before the non-inferiority test.
                 reason = (
@@ -503,12 +542,18 @@ def _evaluate_statistical_guardrail(
             if margin == 0.0:
                 # (bound, name, op): the bound rules a regression out when it lies beyond 0 in
                 # the direction of op.
-                safe_side = (
-                    (comp.ci_high, "upper", "<")
-                    if direction == "decrease"
-                    else (comp.ci_low, "lower", ">")
-                )
-                safe, safe_detail = _interval_beyond(*safe_side, 0.0)
+                ks = [1.0]
+                low, high, of = comp.ci_low, comp.ci_high, None
+                if inp.method == "fixed" and item.metric == "conversion_rate":
+                    # The score test, as for any other margin, so the verdict does not jump as
+                    # the margin leaves 0.
+                    interval = _relative_contrast_interval(
+                        inp, item.metric, control, treatment, 1.0, level, None
+                    )
+                    low, high = interval if interval is not None else (None, None)
+                    of = "treatment - control"
+                safe_side = (high, "upper", "<") if direction == "decrease" else (low, "lower", ">")
+                safe, safe_detail = _interval_beyond(*safe_side, 0.0, of)
                 lift = comp.absolute_lift
                 harmful = lift > 0 if direction == "decrease" else lift < 0
                 if sparse:
@@ -552,9 +597,13 @@ def _evaluate_statistical_guardrail(
                     # test at 0 keeps the verdict from appearing as the margin grows from 0.
                     regressed = False
                     harm_detail += f", but {fisher} at a margin of 0"
-            if sparse and safe:
-                # The score test can pass non-inferiority well above alpha this sparse
-                # (an expected count below 5).
+            if (
+                safe
+                and item.metric == "conversion_rate"
+                and any(_sparse_at_ratio(control, treatment, kk) for kk in ks)
+            ):
+                # The score test and the sequential contrast can pass non-inferiority well
+                # above alpha this sparse (an expected count below 5 at the boundary).
                 safe = False
                 safe_detail += ", but the table is too sparse to rule a regression out"
             safe = safe and not regressed
