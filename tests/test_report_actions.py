@@ -46,5 +46,6 @@ def test_report_states_each_recommendation_action(
     assert f"- Recommendation: `{action}`" in report
     assert f"- Rationale: {result.recommendation.rationale}" in report
     assert f"- Next best action: {result.recommendation.next_best_action}" in report
-    confidence = result.recommendation.decision_confidence
-    assert f"- Decision confidence: {confidence:.4f}" in report
+    evidence = result.recommendation.evidence
+    assert f"- Decision evidence: `{evidence.kind}` = {evidence.value:.4f}" in report
+    assert "Decision confidence" not in report

@@ -114,27 +114,34 @@ By default each secondary metric is corrected only across its own treatments, so
 `recommendation` is `null` by default across all methods (`bayesian`, `sequential`, and `fixed`). When opted in via `--recommend` or `decision_policy.enabled = true`, it contains:
 - `action` (`ship_<variant>`, `continue_collecting_data`, `do_not_ship`, `investigate_data_quality`, `stop_and_rollback`)
 - `rationale`
-- `decision_confidence` (0 to 1)
+- `evidence`: the statistic the recommendation was decided on, as `{"kind": ..., "value": ...}`. `kind` names what `value` is, so you never need `method` to read it:
+  - `probability_beats_control`: a Bayesian posterior probability (0 to 1) that the treatment beats control. This is the only kind you may read as "chance the treatment is better".
+  - `p_value`: the adjusted fixed-horizon p-value from `comparisons`.
+  - `always_valid_p_value`: the adjusted always-valid (mSPRT) p-value from `comparisons`; it follows the running max e-value under `--state`.
+  - `srm_p_value`: the SRM chi-square p-value (`srm.p_value`).
+  - `rule`: a failed guardrail, unit check or balance check (stratum SRM, covariate imbalance) decided the action, not one statistic; `value` is `null`, and the details are in `rationale`, `guardrails` and `risk_flags`.
+
+  A p-value is the probability of data at least this extreme if there were no effect, not the probability that the effect is real, so never show it (or `1 - p`) as "confidence".
 - `next_best_action`
 - `risk_flags` (mirrors top-level `risk_flags`)
 
 How the Bayesian recommendation is chosen (when opted in):
-- `ship_<variant>`: evaluates every eligible treatment (excluding single-visitor ARPU arms, which remain guarded by `insufficient_arpu_variance` even when a custom NIG prior is supplied) against `probability_beats_control > 0.5`, `probability_beats_control >= bayes_prob_beats_control`, and `expected_loss <=` the expected-loss cutoff (`max_expected_loss`, or `max_relative_expected_loss * |control value|`; see [Expected-loss thresholds](methods.md#expected-loss-thresholds)); among qualifying winners, picks the Bayes-optimal arm minimizing `multi_arm_expected_loss` (tie-breaking on higher `probability_beats_control`, then higher `absolute_lift`), so a noisy arm with a slightly higher point estimate cannot overshadow a qualifying winner.
-- `do_not_ship`: only if every eligible treatment (excluding single-visitor ARPU arms) has `probability_beats_control < 0.5`, `probability_beats_control <= 1 - bayes_prob_beats_control`, and `expected_loss > 0`.
-- `continue_collecting_data`: otherwise, with `decision_confidence` set to the leading eligible treatment's `probability_beats_control`. When a relative threshold meets a control value of 0, the cutoff is undefined and `relative_expected_loss_undefined` is added to `risk_flags`.
+- `ship_<variant>`: evaluates every eligible treatment (excluding single-visitor ARPU arms, which remain guarded by `insufficient_arpu_variance` even when a custom NIG prior is supplied) against `probability_beats_control > 0.5`, `probability_beats_control >= bayes_prob_beats_control`, and `expected_loss <=` the expected-loss cutoff (`max_expected_loss`, or `max_relative_expected_loss * |control value|`; see [Expected-loss thresholds](methods.md#expected-loss-thresholds)); among qualifying winners, picks the Bayes-optimal arm minimizing `multi_arm_expected_loss` (tie-breaking on higher `probability_beats_control`, then higher `absolute_lift`), so a noisy arm with a slightly higher point estimate cannot overshadow a qualifying winner. `evidence.value` is the winner's `probability_beats_control`.
+- `do_not_ship`: only if every eligible treatment (excluding single-visitor ARPU arms) has `probability_beats_control < 0.5`, `probability_beats_control <= 1 - bayes_prob_beats_control`, and `expected_loss > 0`. `evidence.value` is the largest of their `probability_beats_control`.
+- `continue_collecting_data`: otherwise, with `evidence.value` set to the leading eligible treatment's `probability_beats_control`. When a relative threshold meets a control value of 0, the cutoff is undefined and `relative_expected_loss_undefined` is added to `risk_flags`.
 
 How the sequential recommendation is chosen (when opted in):
-- `ship_<variant>`: the best significantly positive eligible variant, even if others are not significant. `decision_confidence = 1 - p_value` of the winner. If another eligible variant is significantly worse, `other_variant_significantly_worse` is added to `risk_flags`.
-- `stop_and_rollback`: only if every eligible treatment is significantly worse. `decision_confidence = 1 - p_value` of the losers (the largest of them).
-- `continue_collecting_data`: otherwise. `decision_confidence = 1 - p_value` of the leading eligible comparison (the smallest adjusted p-value), so higher means closer to significance; it stays below `1 - alpha` until a decision is reached. `some_variants_significantly_worse` is added if at least one eligible variant is significantly worse.
+- `ship_<variant>`: the best significantly positive eligible variant, even if others are not significant. `evidence` is the winner's `always_valid_p_value`. If another eligible variant is significantly worse, `other_variant_significantly_worse` is added to `risk_flags`.
+- `stop_and_rollback`: only if every eligible treatment is significantly worse. `evidence` is the largest `always_valid_p_value` among the losers.
+- `continue_collecting_data`: otherwise. `evidence` is the leading eligible comparison's `always_valid_p_value` (the smallest adjusted p-value), so lower means closer to significance; it stays above `alpha` until a decision is reached. `some_variants_significantly_worse` is added if at least one eligible variant is significantly worse.
 
 How the fixed-horizon recommendation is chosen (when opted in):
-- `ship_<variant>`: the best significantly positive eligible variant (`p_value <= alpha`). `decision_confidence = 1 - p_value` of the winner. Adds `other_variant_significantly_worse` if another eligible treatment is significantly worse.
-- `do_not_ship`: if every eligible treatment is significantly worse (`decision_confidence = 1 - max(p_value)`), or if no eligible treatment reached significance at the planned look (`decision_confidence = 1 - min(p_value)`, reminding callers not to peek repeatedly with `--method fixed`).
+- `ship_<variant>`: the best significantly positive eligible variant (`p_value <= alpha`). `evidence` is the winner's `p_value`. Adds `other_variant_significantly_worse` if another eligible treatment is significantly worse.
+- `do_not_ship`: if every eligible treatment is significantly worse (`evidence` is the largest `p_value`), or if no eligible treatment reached significance at the planned look (`evidence` is the smallest `p_value`, reminding callers not to peek repeatedly with `--method fixed`).
 
 Applies to all methods when recommendations are opted in, checked first:
-- SRM failure gives `investigate_data_quality`, flag `srm_detected`, `decision_confidence = 1 - SRM p-value`.
-- Otherwise, `duplicate_units` or `cross_arm_units` gives `investigate_data_quality` with `decision_confidence = 1.0` (see [unit checks](inputs.md)).
-- Otherwise, a within-stratum SRM failure (`stratum_srm_detected`) or CUPED covariate imbalance (`covariate_imbalance`) gives `investigate_data_quality`, with the failing strata or the balance p-value in `rationale` and `decision_confidence = 1 -` the smallest of those p-values. The arms then hold different populations, so neither the pooled lift nor the CUPED-adjusted lift is the treatment effect.
-- Legacy global threshold guardrail failure, or per-variant statistical guardrail failures on **all** treatments, gives `do_not_ship`, flag `guardrail_failure`, `decision_confidence = 1.0`.
+- SRM failure gives `investigate_data_quality`, flag `srm_detected`, `evidence` is the `srm_p_value`.
+- Otherwise, `duplicate_units` or `cross_arm_units` gives `investigate_data_quality`, `evidence = {"kind": "rule", "value": null}` (see [unit checks](inputs.md)).
+- Otherwise, a within-stratum SRM failure (`stratum_srm_detected`) or CUPED covariate imbalance (`covariate_imbalance`) gives `investigate_data_quality`, with the failing strata or the balance p-value in `rationale` and `evidence = {"kind": "rule", "value": null}`. The arms then hold different populations, so neither the pooled lift nor the CUPED-adjusted lift is the treatment effect.
+- Legacy global threshold guardrail failure, or per-variant statistical guardrail failures on **all** treatments, gives `do_not_ship`, flag `guardrail_failure`, `evidence = {"kind": "rule", "value": null}`.
 - Per-variant statistical guardrail failure on a **subset** of treatments excludes only those failing treatment(s) from shipping; another winning treatment can still receive `ship_<variant>` with `other_variant_guardrail_failure` in `risk_flags` (or `some_variants_guardrail_failure` if remaining treatments are inconclusive).

@@ -203,12 +203,13 @@ class RecommendationSectionTests(unittest.TestCase):
         self.assertIn("- Recommendation: `", report)
         self.assertIn("- Rationale:", report)
         self.assertNotIn("No decision policy was provided", report)
-        self.assertNotIn("- Decision confidence: n/a", report)
+        self.assertIn("- Decision evidence: `probability_beats_control` = 0.", report)
 
     def test_sequential_opt_in_policy_has_recommendation(self):
         report = _report(method="sequential", decision_policy={"enabled": True})
         self.assertNotIn("not_evaluated", report)
-        self.assertIn("- Decision confidence: 0.", report)
+        self.assertIn("- Decision evidence: `always_valid_p_value` = 0.", report)
+        self.assertNotIn("Decision confidence", report)
 
     def test_risk_flags_listed(self):
         guardrails = [
@@ -225,7 +226,10 @@ class RecommendationSectionTests(unittest.TestCase):
         )
         self.assertIn("- Recommendation: `do_not_ship`", report)
         self.assertIn("- Risk flags: `guardrail_failure`", report)
-        self.assertIn("- Decision confidence: 1.0000", report)
+        self.assertIn(
+            "- Decision evidence: `rule` (decided by a guardrail or unit check, not a statistic)",
+            report,
+        )
 
     def test_srm_flags_in_report(self):
         report = _report(

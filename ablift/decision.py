@@ -14,6 +14,7 @@ from .models import (
     AnalysisResult,
     BayesianArmSummary,
     ComparisonResult,
+    DecisionEvidence,
     GuardrailInput,
     GuardrailResult,
     Recommendation,
@@ -431,7 +432,7 @@ def _assignment_imbalance(
             f"{'; '.join(reasons)}, so the arms differ in who they hold and the lift can "
             "reflect that difference rather than the treatment."
         ),
-        decision_confidence=float(1.0 - min(p_values, default=0.0)),
+        evidence=DecisionEvidence("rule", None),
         next_best_action=f"Before shipping, {'; '.join(audits)}.",
         risk_flags=flags,
     )
@@ -461,7 +462,7 @@ def recommend(
         return Recommendation(
             action="investigate_data_quality",
             rationale="SRM check failed; assignment or tracking may be biased.",
-            decision_confidence=float(1.0 - srm.p_value),
+            evidence=DecisionEvidence("srm_p_value", float(srm.p_value)),
             next_best_action="Audit randomization, traffic filters, and event logging before shipping.",
             risk_flags=["srm_detected"] + ([] if guardrails_passed else ["guardrail_failure"]),
         )
@@ -473,7 +474,7 @@ def recommend(
                 "Units repeat within an arm or appear in more than one arm, so rows are not "
                 "independent units assigned to one arm."
             ),
-            decision_confidence=1.0,
+            evidence=DecisionEvidence("rule", None),
             next_best_action=(
                 "Deduplicate exposures and drop or audit units seen in both arms before shipping."
             ),
@@ -499,7 +500,7 @@ def recommend(
             action="do_not_ship",
             rationale="One or more guardrails failed. Keep test running or roll back.",
             # Legacy threshold guardrails are deterministic rules, not statistical tests.
-            decision_confidence=1.0,
+            evidence=DecisionEvidence("rule", None),
             next_best_action="Fix guardrail regressions or reduce impact before re-testing.",
             risk_flags=["guardrail_failure"],
         )
@@ -514,7 +515,7 @@ def recommend(
                 f"All treatments failed guardrails ({', '.join(excluded)}). "
                 "Keep test running or roll back."
             ),
-            decision_confidence=1.0,
+            evidence=DecisionEvidence("rule", None),
             next_best_action="Fix guardrail regressions or reduce impact before re-testing.",
             risk_flags=["guardrail_failure"],
         )
@@ -548,7 +549,7 @@ def recommend(
                     "Control arm has fewer than 2 visitors, so ARPU variance cannot be "
                     f"estimated for a ship decision.{excluded_note}"
                 ),
-                decision_confidence=float(leading_prob),
+                evidence=DecisionEvidence("probability_beats_control", float(leading_prob)),
                 next_best_action="Collect at least 2 visitors per arm before making a decision.",
                 risk_flags=[*risk_flags, "insufficient_arpu_variance"],
             )
@@ -590,7 +591,9 @@ def recommend(
                     f"(P(win)={winner.probability_beats_control:.3f}, "
                     f"expected_loss={winner.expected_loss:.6f}{multi_arm_detail}).{excluded_note}"
                 ),
-                decision_confidence=float(winner.probability_beats_control or 0.0),
+                evidence=DecisionEvidence(
+                    "probability_beats_control", float(winner.probability_beats_control or 0.0)
+                ),
                 next_best_action="Roll out gradually and monitor guardrails.",
                 risk_flags=["other_variant_guardrail_failure"] if excluded else [],
             )
@@ -633,7 +636,7 @@ def recommend(
             return Recommendation(
                 action="do_not_ship",
                 rationale=rationale,
-                decision_confidence=float(1.0 - max_p_win),
+                evidence=DecisionEvidence("probability_beats_control", float(max_p_win)),
                 next_best_action="Keep the control, or redefine the metric and test design before rerunning.",
                 risk_flags=["guardrail_failure"] if excluded else [],
             )
@@ -656,7 +659,7 @@ def recommend(
                     "max_relative_expected_loss is undefined because the control value is 0, "
                     f"so no treatment can meet the expected-loss threshold.{excluded_note}"
                 ),
-                decision_confidence=float(leading_prob),
+                evidence=DecisionEvidence("probability_beats_control", float(leading_prob)),
                 next_best_action=(
                     "Collect data until the control value is non-zero, or set an absolute "
                     "max_expected_loss in metric units."
@@ -668,7 +671,7 @@ def recommend(
             rationale=(
                 f"Bayesian confidence or expected loss thresholds were not met.{excluded_note}"
             ),
-            decision_confidence=float(leading_prob),
+            evidence=DecisionEvidence("probability_beats_control", float(leading_prob)),
             # Stopping at the first look that meets the thresholds ships null changes far more
             # often than deciding once (#176), so the advice names a single planned look.
             next_best_action=(
@@ -681,6 +684,7 @@ def recommend(
     # Fixed-horizon and sequential share the decision logic; only the evidence and the advice
     # differ, because a fixed-horizon test is valid for one planned look only.
     fixed = inp.method == "fixed"
+    p_kind = "p_value" if fixed else "always_valid_p_value"
 
     def e_evidence(c: ComparisonResult) -> str:
         decided = decision_e_values.get(c.treatment) if decision_e_values else None
@@ -706,7 +710,7 @@ def recommend(
         return Recommendation(
             action=f"ship_{winner.treatment}",
             rationale=evidence + excluded_note,
-            decision_confidence=float(1.0 - (winner.p_value or 0.0)),
+            evidence=DecisionEvidence(p_kind, float(winner.p_value or 0.0)),
             next_best_action=(
                 "Roll out gradually and continue guardrail monitoring. "
                 "Do not reuse fixed-horizon testing for repeated peeking."
@@ -731,7 +735,7 @@ def recommend(
         return Recommendation(
             action="do_not_ship" if fixed else "stop_and_rollback",
             rationale=evidence + excluded_note,
-            decision_confidence=float(1.0 - max(c.p_value or 0.0 for c in losers)),
+            evidence=DecisionEvidence(p_kind, float(max(c.p_value or 0.0 for c in losers))),
             next_best_action=(
                 "Keep the control and investigate adverse drivers before re-testing."
                 if fixed
@@ -751,9 +755,8 @@ def recommend(
             else "mSPRT significance threshold not reached yet; it is safe to keep looking."
         )
         + excluded_note,
-        # Strength of evidence for the leading comparison (1 - p-value), on the same scale as
-        # the ship/rollback confidences. For sequential it stays below 1 - alpha here.
-        decision_confidence=float(1.0 - best_p),
+        # The leading comparison's p-value; it stays above alpha here.
+        evidence=DecisionEvidence(p_kind, float(best_p)),
         next_best_action=(
             "Keep the control rather than peeking repeatedly; use --method sequential "
             "for continuous monitoring or plan a new fixed-horizon run."

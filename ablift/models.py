@@ -269,10 +269,25 @@ class SecondaryMetricResult:
 
 
 @dataclass
+class DecisionEvidence:
+    """The statistic a recommendation was decided on, labelled with what kind of number it is.
+
+    ``kind`` is ``probability_beats_control`` (a Bayesian posterior probability),
+    ``p_value`` (fixed-horizon, adjusted), ``always_valid_p_value`` (sequential, adjusted),
+    ``srm_p_value`` (the SRM chi-square test), or ``rule`` (a failed guardrail, unit check or
+    balance check decided the action, not one statistic; ``value`` is ``None``). A p-value is
+    never the probability that the effect is real.
+    """
+
+    kind: str
+    value: float | None
+
+
+@dataclass
 class Recommendation:
     action: str
     rationale: str
-    decision_confidence: float
+    evidence: DecisionEvidence
     next_best_action: str
     risk_flags: list[str] = field(default_factory=list)
 

@@ -699,7 +699,8 @@ class SequentialRecommendations(unittest.TestCase):
         res = run(self.arms(4000, 3500, 3400), method="sequential")
         self.assertTrue(all(c.significant for c in res.comparisons))
         self.assertEqual(res.recommendation.action, "stop_and_rollback")
-        self.assertGreater(res.recommendation.decision_confidence, 0.99)
+        self.assertEqual(res.recommendation.evidence.kind, "always_valid_p_value")
+        self.assertLess(res.recommendation.evidence.value, 0.01)
 
     def test_single_significant_loser_in_two_arm_test_rolls_back(self):
         res = run(self.arms(4000, 3500), method="sequential")
@@ -765,16 +766,20 @@ class BayesianBehaviour(unittest.TestCase):
         res = run(two_arm(4000, 3500), **self.policy)
         self.assertEqual(res.recommendation.action, "do_not_ship")
         self.assertLess(res.comparisons[0].probability_beats_control, 0.01)
-        self.assertGreater(res.recommendation.decision_confidence, 0.99)
+        self.assertEqual(res.recommendation.evidence.kind, "probability_beats_control")
+        self.assertEqual(
+            res.recommendation.evidence.value, res.comparisons[0].probability_beats_control
+        )
 
     def test_continue_for_inconclusive(self):
         res = run(two_arm(400, 410, 10_000), **self.policy)
         self.assertEqual(res.recommendation.action, "continue_collecting_data")
-        # "continue" reports the leading arm's P(win) as its confidence.
+        # "continue" reports the leading arm's P(win) as its evidence.
+        self.assertEqual(res.recommendation.evidence.kind, "probability_beats_control")
         self.assertEqual(
-            res.recommendation.decision_confidence, res.comparisons[0].probability_beats_control
+            res.recommendation.evidence.value, res.comparisons[0].probability_beats_control
         )
-        self.assertTrue(0.3 < res.recommendation.decision_confidence < 0.9)
+        self.assertTrue(0.3 < res.recommendation.evidence.value < 0.9)
 
     def test_ship_requires_low_expected_loss(self):
         # High P(win) but a loose-enough loss cap is required: tighten it to zero.
@@ -909,7 +914,8 @@ class GuardrailTests(unittest.TestCase):
         self.assertFalse(res.guardrails_passed)
         self.assertEqual(res.recommendation.action, "do_not_ship")
         self.assertIn("guardrail_failure", res.recommendation.risk_flags)
-        self.assertEqual(res.recommendation.decision_confidence, 1.0)
+        self.assertEqual(res.recommendation.evidence.kind, "rule")
+        self.assertIsNone(res.recommendation.evidence.value)
 
     def test_guardrail_failure_without_policy_is_a_risk_flag_not_a_recommendation(self):
         for method in ("bayesian", "sequential", "fixed"):

@@ -53,6 +53,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
 - **Decide from the JSON fields:** inspect `srm.passed`, `guardrails_passed`, top-level `risk_flags`, and `comparisons` (plus `bayesian_arms` in Bayesian mode, `aa_check` under `--aa`, or `stratified` when `--stratum-column` / JSON `strata` is supplied — use `stratified.interactions` for subgroup differences rather than comparing per-stratum p-values directly).
 - Tag scheduled looks with `--look-id <id>` (echoed in `analysis_settings.look_id` alongside deterministic `analysis_settings.input_hash` and CLI `analysis_settings.run_at`).
 - Pass `--recommend` only when an automated verdict (`recommendation.action`) is wanted; otherwise `recommendation` is `null` by design so you evaluate against the user's own criteria.
+- Quote `recommendation.evidence` by its `kind`: `probability_beats_control` is a posterior probability; `p_value`, `always_valid_p_value` and `srm_p_value` are p-values, never "confidence" or a chance the effect is real; `rule` has no value.
 - Pass `--no-config` whenever you want a self-contained, reproducible run unaffected by any `./pyproject.toml` `[tool.ablift]` defaults, and check `analysis_settings.config_source`.
 
 ## Sharp edges

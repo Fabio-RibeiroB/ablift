@@ -30,22 +30,19 @@ def sequential(c_conv, t_conv, n=10_000):
     )
 
 
-class SequentialContinueConfidence(unittest.TestCase):
-    def test_confidence_rises_with_evidence_and_matches_one_minus_p(self):
+class SequentialContinueEvidence(unittest.TestCase):
+    def test_evidence_falls_with_more_data_and_matches_the_p_value(self):
         weak = sequential(500, 502)
         stronger = sequential(500, 560)
         for res in (weak, stronger):
             self.assertEqual(res.recommendation.action, "continue_collecting_data")
-            self.assertAlmostEqual(
-                res.recommendation.decision_confidence, 1.0 - res.comparisons[0].p_value
-            )
-        self.assertGreater(
-            stronger.recommendation.decision_confidence, weak.recommendation.decision_confidence
-        )
+            self.assertEqual(res.recommendation.evidence.kind, "always_valid_p_value")
+            self.assertAlmostEqual(res.recommendation.evidence.value, res.comparisons[0].p_value)
+        self.assertLess(stronger.recommendation.evidence.value, weak.recommendation.evidence.value)
 
-    def test_continue_confidence_stays_below_ship_threshold(self):
+    def test_continue_evidence_stays_above_alpha(self):
         res = sequential(500, 560)
-        self.assertLess(res.recommendation.decision_confidence, 0.95)
+        self.assertGreater(res.recommendation.evidence.value, 0.05)
 
 
 class DurationIgnoredFlags(unittest.TestCase):

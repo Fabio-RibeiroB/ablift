@@ -1414,6 +1414,45 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "additionalProperties": False,
             },
             "SrmResult": _srm_result_schema(),
+            "DecisionEvidence": {
+                "type": "object",
+                "description": (
+                    "The statistic the recommendation was decided on, labelled with what kind "
+                    "of number it is. 'probability_beats_control' is a Bayesian posterior "
+                    "probability that the treatment beats control. 'p_value' (fixed-horizon) "
+                    "and 'always_valid_p_value' (sequential) are adjusted p-values from "
+                    "'comparisons'; 'srm_p_value' is the SRM test's. A p-value is not the "
+                    "probability that the effect is real. 'rule' means a failed guardrail, unit "
+                    "check or balance check decided the action, not one statistic; its value is "
+                    "null and the details are in 'rationale', 'guardrails' and 'risk_flags'."
+                ),
+                "oneOf": [
+                    {
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "probability_beats_control",
+                                    "p_value",
+                                    "always_valid_p_value",
+                                    "srm_p_value",
+                                ],
+                            },
+                            "value": {"type": "number", "minimum": 0, "maximum": 1},
+                        },
+                        "required": ["kind", "value"],
+                        "additionalProperties": False,
+                    },
+                    {
+                        "properties": {
+                            "kind": {"type": "string", "const": "rule"},
+                            "value": {"type": "null"},
+                        },
+                        "required": ["kind", "value"],
+                        "additionalProperties": False,
+                    },
+                ],
+            },
             "Recommendation": {
                 "type": "object",
                 "properties": {
@@ -1425,14 +1464,14 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         ),
                     },
                     "rationale": {"type": "string"},
-                    "decision_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                    "evidence": {"$ref": "#/$defs/DecisionEvidence"},
                     "next_best_action": {"type": "string"},
                     "risk_flags": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": [
                     "action",
                     "rationale",
-                    "decision_confidence",
+                    "evidence",
                     "next_best_action",
                     "risk_flags",
                 ],
