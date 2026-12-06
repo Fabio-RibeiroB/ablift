@@ -317,7 +317,7 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
     "--max-days",
     type=int,
     default=None,
-    help="Bayesian search horizon in days. [default: 60]",
+    help="Bayesian search horizon in days, from 1 to 36500. [default: 60]",
 )
 @_option(
     IO,

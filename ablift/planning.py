@@ -352,6 +352,11 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
         raise ValueError("power must be in (0, 1).")
 
 
+# 100 years. The day search builds a list of candidate days, so an unbounded horizon such as
+# 1e30 used to leak OverflowError (reef R8); no real experiment runs longer than this.
+MAX_PLAN_DAYS = 36_500
+
+
 def _validate_bayesian_targets(prob_threshold: float, assurance_target: float, max_days: int):
     """Reject Bayesian plan knobs no plan can honour, with ``analyze``'s message and exit code."""
     for name, value in (("prob_threshold", prob_threshold), ("assurance_target", assurance_target)):
@@ -359,6 +364,8 @@ def _validate_bayesian_targets(prob_threshold: float, assurance_target: float, m
             raise ValueError(f"{name} must be in (0, 1).")
     if isinstance(max_days, bool) or max_days < 1:
         raise ValueError("max_days must be at least 1.")
+    if max_days > MAX_PLAN_DAYS:
+        raise ValueError(f"max_days must be at most {MAX_PLAN_DAYS:,} (100 years), got {max_days}.")
 
 
 def _validate_cuped_r_squared(cuped_r_squared: float) -> float:
@@ -817,7 +824,10 @@ def bayesian_duration_conversion(
             c_draws = rng.beta(1 + c, 1 + (n_c - c), size=(sims, posterior_draws))
             t_draws = rng.beta(1 + t, 1 + (n_t - t), size=(sims, posterior_draws))
             t_beats_c = (t > c)[:, 0] if n_c == n_t else ((t / n_t) > (c / n_c))[:, 0]
-            return _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
+            rate = _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
+            # Like the other planners, a day with under 2 per arm cannot be the plan. The draws
+            # above still run so the random stream, and every plan of 2 or more, is unchanged.
+            return 0.0 if n_c < 2 or n_t < 2 else rate
     else:
         var_c = p_control * (1.0 - p_control) * vf
         var_t = p_treatment * (1.0 - p_treatment) * vf

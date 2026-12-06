@@ -183,3 +183,45 @@ def test_duration_with_near_perfect_cuped_never_plans_below_power_minimum(method
         ]
     )
     assert power.exit_code == 0, power.output
+
+
+@pytest.mark.parametrize("max_days", ["36501", "1000000000000000000000000000000"])
+@pytest.mark.parametrize("metric", ["conversion", "arpu"])
+def test_bayesian_duration_rejects_a_huge_max_days_cleanly(max_days, metric):
+    # 1e30 used to leak OverflowError while listing candidate days (reef R8).
+    args = (
+        BAYES
+        if metric == "conversion"
+        else [
+            *DURATION,
+            *("--method", "bayesian", "--metric", "arpu"),
+            *("--baseline-mean", "10", "--baseline-sd", "5"),
+        ]
+    )
+    result = _run([*args, "--max-days", max_days])
+    _assert_clean_failure(result, "max_days must be at most 36,500")
+    assert result.exit_code == 1
+
+
+def test_bayesian_duration_accepts_the_max_days_ceiling():
+    result = _run([*BAYES, "--relative-mde", "0.5", "--max-days", "36500"])
+    assert result.exit_code == 0, result.output
+
+
+def test_bayesian_conversion_plan_never_picks_a_day_with_one_per_arm():
+    # Review repro: 1 visitor a day for 1 day used to plan n=1 with assurance 0.83, since only
+    # control=0 / treatment=1 can ship. A plan of 1 per arm is below what power accepts.
+    base = [
+        *("duration", "--method", "bayesian", "--baseline-rate", ".1"),
+        *("--relative-mde", "8", "--daily-traffic", "1", "--prob-threshold", ".8"),
+        *("--assurance-target", ".82", "--max-expected-loss", "1"),
+    ]
+    result = _run([*base, "--max-days", "1"])
+    assert result.exit_code == 0, result.output
+    plan = json.loads(result.stdout)
+    assert plan["n_per_variant"] is None and plan["estimated_days"] is None
+
+    # With room to reach 2 per arm (day 3 rounds 1.5 to 2), the plan starts there.
+    result = _run([*base, "--max-days", "60"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["n_per_variant"] >= 2
