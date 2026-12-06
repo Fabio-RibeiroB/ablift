@@ -44,6 +44,9 @@ class GuardrailInput:
 
 
 GUARDRAIL_TESTS = ("harm", "non_inferiority")
+# Starts the part of a recommendation's rationale that says an inconclusive non-inferiority
+# guardrail held the ship decision (issue #172); the report looks for it.
+GUARDRAIL_HOLD_NOTE = "Not shipped: the non-inferiority guardrail(s)"
 
 
 @dataclass

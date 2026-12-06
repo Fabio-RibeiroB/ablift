@@ -13,6 +13,7 @@ import pytest
 from click.testing import CliRunner
 from scipy import integrate, stats
 from statsmodels.stats.proportion import confint_proportions_2indep
+from statsmodels.stats.proportion import test_proportions_2indep as proportions_2indep_test
 
 from ablift.cli import cli
 from ablift.decision import guardrail_test_level
@@ -198,12 +199,14 @@ def test_non_inferiority_fails_on_a_proven_regression(method: str) -> None:
 
 
 @pytest.mark.parametrize("direction", ["decrease", "increase"])
-@pytest.mark.parametrize("treatment", [3900, 3960, 4000, 4040, 4100, 4300])
-def test_fixed_non_inferiority_matches_the_statsmodels_newcombe_bound(
-    direction: str, treatment: int
+@pytest.mark.parametrize("limit", [0.05, 0.5])
+@pytest.mark.parametrize("treatment", [2000, 3000, 3900, 4000, 4100, 5000, 7000])
+def test_fixed_relative_margin_matches_the_statsmodels_risk_ratio_score_test(
+    direction: str, limit: float, treatment: int
 ) -> None:
-    """Non-inferiority at one-sided alpha is the 1 - 2 alpha two-sided interval (Schuirmann)."""
-    n, alpha, limit = 100_000, 0.05, 0.05
+    """A relative margin is a hypothesis on the risk ratio: treatment / control against 1 + r
+    (``decrease``) or 1 - r (``increase``), one-sided at alpha (issue #172)."""
+    n, alpha = 100_000, 0.05
     payload = two_arm_payload(
         "fixed",
         (4000, n),
@@ -214,20 +217,90 @@ def test_fixed_non_inferiority_matches_the_statsmodels_newcombe_bound(
         test="non_inferiority",
     )
     (g,) = run(payload).guardrails
+    # The comparison is still the Newcombe interval for the difference, at 1 - 2 alpha.
     low, high = confint_proportions_2indep(
         treatment, n, 4000, n, method="newcomb", compare="diff", alpha=2 * alpha
     )
     assert g.comparison is not None
     assert (g.comparison.ci_low, g.comparison.ci_high) == pytest.approx((low, high), rel=1e-9)
-    margin = limit * 4000 / n
-    safe = high < margin if direction == "decrease" else low > -margin
-    regressed = low > margin if direction == "decrease" else high < -margin
-    assert g.passed == safe
-    assert g.outcome == ("regressed" if regressed else "non_inferior" if safe else "inconclusive")
+
+    def score_p(value: float, alternative: str) -> float:
+        return proportions_2indep_test(
+            treatment,
+            n,
+            4000,
+            n,
+            value=value,
+            compare="ratio",
+            method="score",
+            alternative=alternative,
+        ).pvalue
+
+    bound = 1 + limit if direction == "decrease" else 1 - limit
+    harm, safe = ("larger", "smaller") if direction == "decrease" else ("smaller", "larger")
+    regressed, ruled_out = score_p(bound, harm) < alpha, score_p(bound, safe) < alpha
+    assert g.passed == ruled_out, g.reason
+    assert g.outcome == (
+        "regressed" if regressed else "non_inferior" if ruled_out else "inconclusive"
+    ), g.reason
+
+    # The bound the reason quotes: the Agresti-Caffo Wald interval for treatment - k * control.
+    k = 1 + limit if direction == "decrease" else 1 - limit
+    p_c, p_t = 4001 / (n + 2), (treatment + 1) / (n + 2)
+    se = math.sqrt(p_t * (1 - p_t) / (n + 2) + k * k * p_c * (1 - p_c) / (n + 2))
+    z = stats.norm.ppf(1 - alpha)
+    quoted = (p_t - k * p_c) + (z if g.reason.find("upper bound") >= 0 else -z) * se
+    shown = re.search(r"bound (-?[0-9.e-]+) ", g.reason)
+    assert shown is not None and float(shown.group(1)) == pytest.approx(quoted, rel=1e-5)
 
 
-def test_fixed_arpu_non_inferiority_matches_the_one_sided_welch_bound() -> None:
-    n, mean, sd = 4000, 10.0, 8.0
+def test_fixed_relative_margin_is_calibrated_at_the_boundary() -> None:
+    """At the relative boundary the non-inferiority test passes about alpha of the time, even
+    with a 100% margin. Comparing the interval for treatment - control with r times the
+    observed control passed 0.12 of the time (independent review of issue #172)."""
+    from ablift.decision import _relative_contrast_interval
+    from ablift.models import AnalysisInput, VariantInput
+
+    rng = np.random.default_rng(11)
+    n, p_c, limit, alpha, reps = 200_000, 0.02, 1.0, 0.05, 20_000
+    c_x = rng.binomial(n, p_c, reps)
+    t_x = rng.binomial(n, p_c * (1 + limit), reps)
+    inp = AnalysisInput(experiment_name="sim", method="fixed", variants=[])
+    passes = 0
+    for c, t in zip(c_x, t_x, strict=True):
+        interval = _relative_contrast_interval(
+            inp,
+            "conversion_rate",
+            VariantInput("control", n, int(c), is_control=True),
+            VariantInput("treatment", n, int(t)),
+            1 + limit,
+            alpha,
+            None,
+        )
+        assert interval is not None
+        passes += interval[1] < 0
+    rate = passes / reps
+    assert abs(rate - alpha) < 4 * math.sqrt(alpha * (1 - alpha) / reps), rate
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_relative_margin_counts_the_controls_noise(method: str) -> None:
+    """The review's counterexample: 4100 -> 8000 of 200,000 against a 100% margin. The risk
+    ratio score test gives p = 0.096, so non-inferiority is not shown; it used to ship."""
+    payload = two_arm_payload(
+        method, (4100, 200_000), (8000, 200_000), max_relative_change=1.0, test="non_inferiority"
+    )
+    payload["variants"][1]["conversions"] = 300
+    payload["decision_policy"] = {"enabled": True, "bayes_prob_beats_control": 0.95}
+    result = run(payload)
+    (g,) = result.guardrails
+    assert g.outcome == "inconclusive", g.reason
+    assert result.recommendation is not None
+    assert not result.recommendation.action.startswith("ship_")
+
+
+def test_fixed_arpu_relative_margin_matches_scipy_welch_on_the_scaled_control() -> None:
+    n, mean, sd, limit = 4000, 10.0, 8.0, 0.05
     rng = np.random.default_rng(7)
     control, treatment = rng.normal(mean, sd, n), rng.normal(mean + 0.1, sd, n)
 
@@ -245,43 +318,80 @@ def test_fixed_arpu_non_inferiority_matches_the_one_sided_welch_bound() -> None:
                 "name": "latency",
                 "metric": "arpu",
                 "direction": "decrease",
-                "max_relative_change": 0.05,
+                "max_relative_change": limit,
                 "test": "non_inferiority",
                 "variants": [arm("control", control), arm("treatment", treatment)],
             }
         ],
     }
     (g,) = run(payload).guardrails
-    welch = stats.ttest_ind(treatment, control, equal_var=False)
-    upper = welch.confidence_interval(confidence_level=0.95).high
-    one_sided = stats.ttest_ind(treatment, control, equal_var=False, alternative="less")
-    upper_one_sided = one_sided.confidence_interval(confidence_level=0.95).high
-    assert g.comparison is not None
-    assert g.comparison.ci_high == pytest.approx(upper_one_sided, rel=1e-9)
-    assert g.comparison.ci_high < upper  # tighter than the two-sided 95% bound
-    margin = 0.05 * control.mean()
-    assert g.passed == (upper_one_sided < margin)
+    # Welch's test of treatment against the control scaled by 1 + r is the contrast test.
+    scaled = stats.ttest_ind(treatment, (1 + limit) * control, equal_var=False, alternative="less")
+    upper = scaled.confidence_interval(confidence_level=0.95).high
+    shown = re.search(r"upper bound (-?[0-9.e-]+) ", g.reason)
+    assert shown is not None and float(shown.group(1)) == pytest.approx(upper, rel=1e-5)
+    assert g.passed == (upper < 0) == (scaled.pvalue < 0.05)
 
 
-def _beta_prob_diff_above(a: tuple[int, int], b: tuple[int, int], margin: float) -> float:
-    """P(p_t - p_c > margin) under Beta(1 + x, 1 + n - x) posteriors, by quadrature."""
+def _beta_prob_ratio_above(a: tuple[int, int], b: tuple[int, int], k: float) -> float:
+    """P(p_t > k * p_c) under Beta(1 + x, 1 + n - x) posteriors, by quadrature."""
     post_c = stats.beta(1 + a[0], 1 + a[1] - a[0])
     post_t = stats.beta(1 + b[0], 1 + b[1] - b[0])
     lo, hi = post_c.ppf(1e-12), post_c.ppf(1 - 1e-12)
-    value, _ = integrate.quad(lambda p: post_c.pdf(p) * post_t.sf(p + margin), lo, hi, limit=200)
+    value, _ = integrate.quad(lambda p: post_c.pdf(p) * post_t.sf(k * p), lo, hi, limit=200)
     return value
 
 
-def test_bayesian_non_inferiority_reads_the_posterior_probability() -> None:
+@pytest.mark.parametrize("limit", [0.05, 1.0])
+def test_bayesian_relative_margin_reads_the_posterior_of_the_ratio(limit: float) -> None:
     control, treatment = (100, 5000), (120, 5000)
-    (g,) = run(issue_172_payload("bayesian", test="non_inferiority")).guardrails
-    shown = re.search(r"P\(regressed > 5\.00%\)=([0-9.]+)", g.reason)
+    payload = issue_172_payload("bayesian", test="non_inferiority", max_relative_change=limit)
+    (g,) = run(payload).guardrails
+    shown = re.search(r"P\(regressed > [0-9.]+%\)=([0-9.]+)", g.reason)
     assert shown is not None
-    margin = 0.05 * (control[0] / control[1])
-    # The margin uses the posterior mean of the control, close to the observed rate.
-    assert float(shown.group(1)) == pytest.approx(
-        _beta_prob_diff_above(control, treatment, margin), abs=0.02
+    expected = _beta_prob_ratio_above(control, treatment, 1 + limit)
+    assert float(shown.group(1)) == pytest.approx(expected, abs=0.01)
+
+
+def test_fisher_margin_zero_harm_test_is_one_sided() -> None:
+    """Half a two-sided Fisher p is not one-sided for an unbalanced table: 1/10 vs 0/100 has
+    two-sided p = 0.091 and one-sided p = 0.091, so no regression at alpha 0.05."""
+    payload = two_arm_payload(
+        "fixed", (1, 10), (0, 100), direction="increase", max_relative_change=0.0
     )
+    for arm in payload["variants"]:
+        arm["conversions"] = 1
+    (g,) = run(payload).guardrails
+    expected = stats.fisher_exact([[0, 100], [1, 9]], alternative="less").pvalue
+    assert expected == pytest.approx(1 / 11)
+    assert g.passed and g.outcome == "inconclusive", g.reason
+    assert f"one-sided Fisher p={expected:.6g}" in g.reason
+
+
+@pytest.mark.parametrize("x", [(0, 10, 3, 10), (2, 50, 9, 40), (1, 200, 0, 30)])
+def test_fisher_one_sided_p_matches_scipy(x: tuple[int, int, int, int]) -> None:
+    from ablift.decision import _fisher_one_sided_p
+    from ablift.models import VariantInput
+
+    c, t = VariantInput("c", x[1], x[0]), VariantInput("t", x[3], x[2])
+    table = [[x[2], x[3] - x[2]], [x[0], x[1] - x[0]]]
+    for higher, alternative in ((True, "greater"), (False, "less")):
+        expected = stats.fisher_exact(table, alternative=alternative).pvalue
+        assert _fisher_one_sided_p(c, t, higher) == pytest.approx(expected, rel=1e-9)
+
+
+def test_bayesian_non_inferiority_excludes_the_boundary_atom() -> None:
+    """Identical all-zero ARPU arms put every posterior draw of the difference at 0, the
+    boundary: P(diff > 0) = 0 does not show diff < 0. Fixed and sequential say inconclusive."""
+    zero = {"revenue_sum": 0.0, "revenue_sum_squares": 0.0}
+    for method in METHODS:
+        payload = issue_172_payload(method, test="non_inferiority", metric="arpu")
+        payload["guardrails"][0]["variants"] = [
+            {"name": "control", **zero},
+            {"name": "treatment", **zero},
+        ]
+        (g,) = run(payload).guardrails
+        assert g.outcome == "inconclusive", (method, g.reason)
 
 
 @pytest.mark.parametrize("method", ["fixed", "sequential"])
@@ -440,33 +550,6 @@ def test_bayesian_harm_test_uses_alpha_not_the_policy_threshold() -> None:
     assert g.passed and "< 0.950" in g.reason
 
 
-def test_fisher_margin_zero_harm_test_is_one_sided() -> None:
-    """Half a two-sided Fisher p is not one-sided for an unbalanced table: 1/10 vs 0/100 has
-    two-sided p = 0.091 and one-sided p = 0.091, so no regression at alpha 0.05."""
-    payload = two_arm_payload(
-        "fixed", (1, 10), (0, 100), direction="increase", max_relative_change=0.0
-    )
-    for arm in payload["variants"]:
-        arm["conversions"] = 1
-    (g,) = run(payload).guardrails
-    expected = stats.fisher_exact([[0, 100], [1, 9]], alternative="less").pvalue
-    assert expected == pytest.approx(1 / 11)
-    assert g.passed, g.reason
-    assert f"one-sided Fisher p={expected:.6g}" in g.reason
-
-
-@pytest.mark.parametrize("x", [(0, 10, 3, 10), (2, 50, 9, 40), (1, 200, 0, 30)])
-def test_fisher_one_sided_p_matches_scipy(x: tuple[int, int, int, int]) -> None:
-    from ablift.decision import _fisher_one_sided_p
-    from ablift.models import VariantInput
-
-    c, t = VariantInput("c", x[1], x[0]), VariantInput("t", x[3], x[2])
-    table = [[x[2], x[3] - x[2]], [x[0], x[1] - x[0]]]
-    for higher, alternative in ((True, "greater"), (False, "less")):
-        expected = stats.fisher_exact(table, alternative=alternative).pvalue
-        assert _fisher_one_sided_p(c, t, higher) == pytest.approx(expected, rel=1e-9)
-
-
 @pytest.mark.parametrize("alpha", [0.01, 0.05, 0.2, 0.5, 0.6, 0.99])
 def test_guardrail_level_is_alpha_capped_at_one_half(alpha: float) -> None:
     assert guardrail_test_level(alpha) == min(alpha, 0.5)
@@ -476,3 +559,24 @@ def test_guardrail_level_is_alpha_capped_at_one_half(alpha: float) -> None:
         (g,) = run(payload).guardrails
         # Harm and non-inferiority can never both be shown.
         assert g.outcome in {"regressed", "non_inferior", "inconclusive"}
+
+
+def test_report_without_a_policy_calls_an_inconclusive_guardrail_inconclusive() -> None:
+    payload = issue_172_payload(test="non_inferiority")
+    payload["decision_policy"] = {"enabled": False}
+    report = build_markdown_report(run(payload))
+    assert "non-inferiority guardrails are inconclusive" in report
+    assert "guardrails failed" not in report
+
+
+def test_report_names_the_real_reason_when_a_held_flag_is_only_informational() -> None:
+    """A losing treatment is not shipped because it lost, whatever its guardrail says."""
+    payload = issue_172_payload(test="non_inferiority")
+    payload["variants"][1]["conversions"] = 400
+    result = run(payload)
+    rec = result.recommendation
+    assert rec is not None and rec.action == "do_not_ship"
+    assert "guardrail_inconclusive" in rec.risk_flags
+    report = build_markdown_report(result)
+    assert "guardrail is inconclusive" not in report
+    assert "underperformed" in report

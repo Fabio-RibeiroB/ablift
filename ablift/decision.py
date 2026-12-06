@@ -3,20 +3,30 @@
 from __future__ import annotations
 
 import math
+from statistics import NormalDist
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from .bayesian import _draw_bayesian_samples, _summarize_bayesian_draws
-from .comparison import _control_mean_is_zero, _relative, _unadjusted_control_mean
+from .comparison import (
+    _control_mean_is_zero,
+    _ratio_mean_and_var,
+    _relative,
+    _unadjusted_control_mean,
+)
 from .frequentist import (
     DefaultTau,
     _apply_correction,
     _frequentist_comparisons,
     _is_sparse_table,
     _log_comb,
+    always_valid_ci_margin,
+    mean_and_var_from_aggregates,
+    student_t_ppf,
 )
 from .models import (
+    GUARDRAIL_HOLD_NOTE,
     AnalysisInput,
     AnalysisResult,
     BayesianArmSummary,
@@ -246,11 +256,85 @@ def guardrail_test_level(alpha: float) -> float:
     """One-sided level of every statistical guardrail's tests (issue #173).
 
     Each arm's guardrail is tested on its own at ``alpha`` in each direction, with no
-    correction across arms, whatever the method. It is capped at 0.5, where the one-sided
-    bound reaches the point estimate, so a larger ``alpha`` cannot both show a regression
-    and rule it out.
+    correction across arms, whatever the method. It is capped at 0.5, where a fixed-horizon
+    one-sided bound reaches the point estimate, so a larger ``alpha`` cannot both show a
+    regression and rule it out.
     """
     return min(alpha, 0.5)
+
+
+def _guardrail_reason(
+    test: str, limit: str, regressed: bool, safe: bool, harm_detail: str, safe_detail: str
+) -> str:
+    if regressed:
+        return f"Statistically significant regression beyond {limit} ({harm_detail})"
+    if test == "harm":
+        return f"No statistically significant regression beyond {limit} ({harm_detail})"
+    if safe:
+        return f"Non-inferior within {limit} ({safe_detail})"
+    return (
+        f"Inconclusive: no statistically significant regression beyond {limit}, but "
+        f"non-inferiority is not shown ({safe_detail})"
+    )
+
+
+def _arm_mean_and_variance(v: VariantInput, metric: str) -> tuple[float, float] | None:
+    """An arm's mean and the variance of that mean, for a relative-margin contrast; ``None``
+    when the variance cannot be estimated.
+
+    Conversion rates add one success and one failure to each arm (Agresti & Caffo 2000; Price
+    & Bonett 2004 for linear contrasts), so a zero or full arm keeps a positive variance.
+    """
+    if metric == "ratio":
+        return _ratio_mean_and_var(v)
+    if metric == "arpu":
+        if v.visitors < 2:
+            return None
+        mean, var = mean_and_var_from_aggregates(
+            v.visitors, float(v.revenue_sum or 0.0), float(v.revenue_sum_squares or 0.0)
+        )
+        return mean, var / v.visitors
+    rate = (v.conversions + 1) / (v.visitors + 2)
+    return rate, rate * (1.0 - rate) / (v.visitors + 2)
+
+
+def _relative_contrast_interval(
+    inp: AnalysisInput,
+    metric: str,
+    control: VariantInput,
+    treatment: VariantInput,
+    k: float,
+    level: float,
+    tau: float | None,
+) -> tuple[float, float] | None:
+    """Interval for ``treatment - k * control`` whose bounds are one-sided at ``level``.
+
+    A relative margin ``r * |control|`` is a margin on this contrast at 0, with ``k = 1 + r``
+    or ``1 - r``. Testing the contrast counts the control's noise ``k`` times over; comparing
+    the interval for ``treatment - control`` with ``r`` times the observed control would count
+    it once, and passes non-inferiority too often as ``r`` grows (issue #172).
+    """
+    c, t = _arm_mean_and_variance(control, metric), _arm_mean_and_variance(treatment, metric)
+    if c is None or t is None:
+        return None
+    (c_mean, c_var), (t_mean, t_var) = c, t
+    estimate = t_mean - k * c_mean
+    scaled_c_var = k * k * c_var
+    se = math.sqrt(t_var + scaled_c_var)
+    if inp.method == "sequential":
+        assert tau is not None
+        half = always_valid_ci_margin(se, tau, 2.0 * level)
+        if not math.isfinite(half):
+            return None
+    elif metric == "arpu" and se > 0.0:
+        # Welch-Satterthwaite degrees of freedom for the scaled contrast.
+        df = (t_var + scaled_c_var) ** 2 / (
+            t_var**2 / (treatment.visitors - 1) + scaled_c_var**2 / (control.visitors - 1)
+        )
+        half = student_t_ppf(1.0 - level, df) * se
+    else:
+        half = NormalDist().inv_cdf(1.0 - level) * se
+    return estimate - half, estimate + half
 
 
 def _fisher_one_sided_p(control: VariantInput, treatment: VariantInput, higher: bool) -> float:
@@ -271,21 +355,6 @@ def _fisher_one_sided_p(control: VariantInput, treatment: VariantInput, higher: 
     log_total = _log_comb(n1 + n2, successes)
     p = sum(math.exp(_log_comb(n2, k) + _log_comb(n1, successes - k) - log_total) for k in tail)
     return min(1.0, p)
-
-
-def _guardrail_reason(
-    test: str, limit: str, regressed: bool, safe: bool, harm_detail: str, safe_detail: str
-) -> str:
-    if regressed:
-        return f"Statistically significant regression beyond {limit} ({harm_detail})"
-    if test == "harm":
-        return f"No statistically significant regression beyond {limit} ({harm_detail})"
-    if safe:
-        return f"Non-inferior within {limit} ({safe_detail})"
-    return (
-        f"Inconclusive: no statistically significant regression beyond {limit}, but "
-        f"non-inferiority is not shown ({safe_detail})"
-    )
 
 
 def _evaluate_statistical_guardrail(
@@ -320,14 +389,20 @@ def _evaluate_statistical_guardrail(
             ordered, control, treatments, item.metric, rates, draws, alpha=inp.alpha
         )
         effective_control = 0.0 if control_is_zero else rates[0]
-        margin = _regression_margin(item.max_relative_change, effective_control)
+        # The margin moves with each control draw, so the posterior carries the control's own
+        # uncertainty about the margin (issue #172).
+        margin = 0.0 if control_is_zero else item.max_relative_change * np.abs(draws[0])
         note = _zero_control_note(effective_control, item.max_relative_change)
         note = f"; {note}" if note else ""
         for comp, t_draws in zip(comparisons, draws[1:], strict=True):
             diff = t_draws - draws[0]
-            prob = float(np.mean(diff > margin if direction == "decrease" else diff < -margin))
+            beyond = diff > margin if direction == "decrease" else diff < -margin
+            prob = float(np.mean(beyond))
             regressed = prob >= 1.0 - level
-            safe = not regressed and prob <= level
+            # Ruling a regression out needs the boundary itself excluded, which matters when the
+            # posterior has an atom there (identical all-zero arms).
+            at_or_beyond = diff >= margin if direction == "decrease" else diff <= -margin
+            safe = not regressed and float(np.mean(at_or_beyond)) <= level
             shown = f"P(regressed > {limit})={prob:.3f}"
             harm_detail = f"{shown} {'>=' if regressed else '<'} {1.0 - level:.3f}{note}"
             safe_detail = f"{shown} {'<=' if safe else '>'} {level:.3f}{note}"
@@ -348,19 +423,20 @@ def _evaluate_statistical_guardrail(
         for comp, treatment in zip(comparisons, treatments, strict=True):
             effective_control = 0.0 if control_is_zero else comp.control_rate
             margin = _regression_margin(item.max_relative_change, effective_control)
-            # (bound, name, op, cut): the bound shows harm, or rules it out, when it lies
-            # beyond the cut in the direction of op.
-            if direction == "decrease":
-                harm_side = (comp.ci_low, "lower", ">", margin)
-                safe_side = (comp.ci_high, "upper", "<", margin)
-            else:
-                harm_side = (comp.ci_high, "upper", "<", -margin)
-                safe_side = (comp.ci_low, "lower", ">", -margin)
-            safe, safe_detail = _interval_beyond(*safe_side)
             # Branch on the effective margin, not the configured limit: a control of 0 makes
             # every relative limit a margin of 0, and the significance test and the interval
             # bound can disagree at 0 (Fisher's exact p vs the Newcombe interval).
             if margin == 0.0:
+                # (bound, name, op): the bound rules a regression out when it lies beyond 0 in
+                # the direction of op.
+                safe_side = (
+                    (comp.ci_high, "upper", "<")
+                    if direction == "decrease"
+                    else (comp.ci_low, "lower", ">")
+                )
+                safe, safe_detail = _interval_beyond(*safe_side, 0.0)
+                lift = comp.absolute_lift
+                harmful = lift > 0 if direction == "decrease" else lift < 0
                 if (
                     inp.method == "fixed"
                     and item.metric == "conversion_rate"
@@ -372,16 +448,25 @@ def _evaluate_statistical_guardrail(
                 else:
                     # The z, t and mSPRT tests are symmetric, so the two-sided test at
                     # 2 * level in the harm direction is the one-sided test at level.
-                    lift = comp.absolute_lift
-                    regressed = bool(comp.significant) and (
-                        lift > 0 if direction == "decrease" else lift < 0
-                    )
+                    regressed = bool(comp.significant) and harmful
                     p_display = f"{comp.p_value:.6g}" if comp.p_value is not None else "n/a"
                     harm_detail = f"p={p_display}, two-sided at {2.0 * level:g}"
             else:
-                # The p-value tests a zero difference, not the margin, so show the interval
-                # bound that decided instead.
-                regressed, harm_detail = _interval_beyond(*harm_side)
+                # A relative margin is a margin of 0 on treatment - k * control. The p-value
+                # tests a zero difference, not the margin, so show the bound that decided.
+                sign = 1.0 if direction == "decrease" else -1.0
+                k = 1.0 + sign * item.max_relative_change * math.copysign(1.0, effective_control)
+                interval = _relative_contrast_interval(
+                    inp, item.metric, control, treatment, k, level, comp.sequential_tau
+                )
+                low, high = interval if interval is not None else (None, None)
+                if direction == "decrease":
+                    harm_side, safe_side = (low, "lower", ">"), (high, "upper", "<")
+                else:
+                    harm_side, safe_side = (high, "upper", "<"), (low, "lower", ">")
+                contrast = f"treatment - {k:.6g} x control"
+                regressed, harm_detail = _interval_beyond(*harm_side, 0.0, contrast)
+                safe, safe_detail = _interval_beyond(*safe_side, 0.0, contrast)
             safe = safe and not regressed
             if note := _zero_control_note(effective_control, item.max_relative_change):
                 harm_detail += f"; {note}"
@@ -409,14 +494,17 @@ def _evaluate_statistical_guardrail(
     ]
 
 
-def _interval_beyond(bound: float | None, name: str, op: str, cut: float) -> tuple[bool, str]:
+def _interval_beyond(
+    bound: float | None, name: str, op: str, cut: float, of: str | None = None
+) -> tuple[bool, str]:
     """Whether an interval bound lies strictly beyond ``cut`` in the direction of ``op``,
-    and the detail a guardrail reason quotes for it."""
+    and the detail a guardrail reason quotes for it (``of`` names the interval's quantity)."""
     if bound is None:
         return False, "no interval"
     beyond = bound > cut if op == ">" else bound < cut
     shown = op if beyond else {">": "<=", "<": ">="}[op]
-    return beyond, f"interval {name} bound {bound:.6g} {shown} {cut:.6g}"
+    detail = f"interval {name} bound {bound:.6g} {shown} {cut:.6g}"
+    return beyond, f"{detail} for {of}" if of is not None else detail
 
 
 def evaluate_guardrails(inp: AnalysisInput) -> list[GuardrailResult]:
@@ -570,10 +658,7 @@ def _hold_inconclusive_winner(
     names = ", ".join(pending)
     return Recommendation(
         action="do_not_ship" if fixed else "continue_collecting_data",
-        rationale=(
-            f"{rec.rationale} Not shipped: the non-inferiority guardrail(s) {names} on "
-            f"{winner} are inconclusive."
-        ),
+        rationale=f"{rec.rationale} {GUARDRAIL_HOLD_NOTE} {names} on {winner} are inconclusive.",
         evidence=rec.evidence,
         next_best_action=(
             "Keep the control, and plan a new fixed-horizon run powered for the guardrail "
