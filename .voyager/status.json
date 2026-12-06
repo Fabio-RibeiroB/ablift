@@ -1,115 +1,115 @@
 {
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
-  "northStar": "A feature-rich, fast, statistically rigorous A/B testing CLI \u2014 backed by a sleek, zero-bloat codebase \u2014 that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-06T16:15:06Z",
-  "headingDeg": 33,
-  "wind": "calm",
+  "northStar": "A feature-rich, fast, statistically rigorous A/B testing CLI — backed by a sleek, zero-bloat codebase — that humans, pipelines and AI agents can trust.",
+  "updatedAt": "2026-12-06T17:11:20Z",
+  "headingDeg": 1,
+  "wind": "tailwind",
   "plan": {
-    "done": 8,
-    "total": 10,
-    "driftPrs": 2
+    "done": 10,
+    "total": 12,
+    "driftPrs": 0
   },
   "receipts": [
     {
-      "number": 215,
-      "title": "fix(reporting,decision): align data-quality gating across reports, --aa, and docs",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/215",
+      "number": 218,
+      "title": "docs(voyager): update waypoints for completed statistical wave and v1.0.0 bar",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/218",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Fix: align report/AA data-quality gates and docs drift (R11)",
-      "additions": 181,
-      "deletions": 14
+      "reason": "Docs: refresh Voyager waypoints for completed wave and v1.0.0 bar",
+      "additions": 5,
+      "deletions": 3
     },
     {
-      "number": 200,
-      "title": "feat(analyze): opt-in false discovery rate control across secondary metrics (#174)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/200",
-      "bucket": "deviation",
-      "waypoint": null,
-      "reason": "New: opt-in BH FDR for secondary metrics; not on W9/W10",
-      "additions": 364,
+      "number": 206,
+      "title": "feat(analyze): add quantile metrics such as p95 latency (#186)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/206",
+      "bucket": "on_plan",
+      "waypoint": "W10",
+      "reason": "W10: add quantile metrics (e.g. p95 latency) with Fieller CIs",
+      "additions": 4172,
+      "deletions": 74
+    },
+    {
+      "number": 205,
+      "title": "feat(planning): analyse and plan cluster-randomized tests (#182)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/205",
+      "bucket": "on_plan",
+      "waypoint": "W10",
+      "reason": "W10: cluster-randomized analysis and sample-size planning",
+      "additions": 895,
+      "deletions": 34
+    },
+    {
+      "number": 208,
+      "title": "feat: relative-lift intervals for fixed and sequential (#177)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/208",
+      "bucket": "on_plan",
+      "waypoint": "W9",
+      "reason": "W9: Fieller relative-lift intervals for fixed and sequential",
+      "additions": 1064,
+      "deletions": 33
+    },
+    {
+      "number": 209,
+      "title": "feat(analyze): add group-sequential tests with Lan-DeMets alpha spending",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/209",
+      "bucket": "on_plan",
+      "waypoint": "W10",
+      "reason": "W10: group-sequential tests with Lan-DeMets alpha spending",
+      "additions": 2357,
+      "deletions": 77
+    },
+    {
+      "number": 217,
+      "title": "feat(cuped): cap CUPED covariates with --winsorize-covariates",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/217",
+      "bucket": "on_plan",
+      "waypoint": "W9",
+      "reason": "W9: cap outlier CUPED covariates with --winsorize-covariates",
+      "additions": 380,
       "deletions": 7
     },
     {
-      "number": 195,
-      "title": "feat(ratio): report numerator and denominator movement for ratio metrics",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/195",
-      "bucket": "deviation",
-      "waypoint": null,
-      "reason": "New: ratio numerator/denominator breakdown; not on W9/W10",
-      "additions": 342,
-      "deletions": 2
+      "number": 216,
+      "title": "feat(guardrails): add an opt-in non-inferiority test for statistical guardrails (#172)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/216",
+      "bucket": "on_plan",
+      "waypoint": "W9",
+      "reason": "W9: opt-in non-inferiority testing for statistical guardrails",
+      "additions": 1159,
+      "deletions": 114
     },
     {
-      "number": 191,
-      "title": "feat(analyze): flag repeated looks under --method bayesian",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/191",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Fix: warn on repeated Bayesian looks and unsafe next step (R8)",
-      "additions": 67,
-      "deletions": 9
+      "number": 214,
+      "title": "feat(planning): report duration plans in whole weeks (#180)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/214",
+      "bucket": "on_plan",
+      "waypoint": "W10",
+      "reason": "W10: report planning durations in whole weeks",
+      "additions": 129,
+      "deletions": 3
     },
     {
-      "number": 192,
-      "title": "fix(decision): gate recommendations and A/A checks on stratum SRM and covariate imbalance",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/192",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Fix: gate verdicts and --aa on stratum SRM and imbalance (R8)",
-      "additions": 307,
-      "deletions": 13
+      "number": 210,
+      "title": "fix(guardrails): test harm at one level under every method (#173)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/210",
+      "bucket": "on_plan",
+      "waypoint": "W9",
+      "reason": "W9: unified one-sided harm level for guardrails across methods",
+      "additions": 310,
+      "deletions": 33
     },
     {
-      "number": 211,
-      "title": "docs(agents): record product direction and outside-contributor review rules",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/211",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Docs: record pre-1.0 hardening direction and review rules",
-      "additions": 10,
-      "deletions": 0
-    },
-    {
-      "number": 197,
-      "title": "fix(reporting): name the unit flag that fired and count blank unit ids",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/197",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Fix: name unit exposure flag and count blank unit IDs",
-      "additions": 177,
-      "deletions": 12
-    },
-    {
-      "number": 193,
-      "title": "fix(reporting): state the prior and decision policy in words (#189)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/193",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Fix: state Bayesian prior and decision policy clearly in reports",
-      "additions": 278,
-      "deletions": 17
-    },
-    {
-      "number": 194,
-      "title": "fix(bootstrap): match the interval level to alpha_per_comparison and reject CUPED",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/194",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Fix: align bootstrap CI level to alpha and reject CUPED (R8)",
-      "additions": 161,
-      "deletions": 5
-    },
-    {
-      "number": 196,
-      "title": "docs(srm): add a diagnosis checklist for a failed SRM check",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/196",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Docs: add SRM failure diagnosis checklist",
-      "additions": 32,
-      "deletions": 1
+      "number": 203,
+      "title": "feat(analyze): repeated A/A resampling with --aa-resamples (#184)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/203",
+      "bucket": "on_plan",
+      "waypoint": "W10",
+      "reason": "W10: repeated A/A resampling calibration check (--aa-resamples)",
+      "additions": 1005,
+      "deletions": 22
     }
   ]
 }
