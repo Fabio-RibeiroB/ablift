@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from scipy import optimize
 from scipy import stats as sps
-from statsmodels.stats.proportion import confint_proportions_2indep, test_proportions_2indep
+from statsmodels.stats import proportion as sm_proportion
 
 from ablift.engine import analyze, parse_payload
 from ablift.frequentist import _frequentist_comparisons, student_t_ppf
@@ -62,16 +62,17 @@ def _score_ratio_interval_by_root_finding(
     """Ratios ``p_t / p_c`` that statsmodels' uncorrected score test does not reject."""
 
     def excess(log_k: float) -> float:
-        test = test_proportions_2indep(
-            x_t,
-            n_t,
-            x_c,
-            n_c,
-            value=math.exp(log_k),
-            method="score",
-            compare="ratio",
-            correction=False,
-        )
+        with np.errstate(divide="ignore"):
+            test = sm_proportion.test_proportions_2indep(
+                x_t,
+                n_t,
+                x_c,
+                n_c,
+                value=math.exp(log_k),
+                method="score",
+                compare="ratio",
+                correction=False,
+            )
         return float(test.pvalue) - alpha
 
     centre = math.log(max(x_t / n_t, 1e-12) / (x_c / n_c))
@@ -390,7 +391,7 @@ class TestFixed:
         comp = analyze(
             parse_payload(_conversion_payload("fixed", [(10_000, 500), (10_000, 560)]))
         ).comparisons[0]
-        low, high = confint_proportions_2indep(
+        low, high = sm_proportion.confint_proportions_2indep(
             560, 10_000, 500, 10_000, method="score", compare="ratio", correction=False
         )
         assert comp.relative_ci_low == pytest.approx(float(low) - 1.0, abs=1e-9)
@@ -566,12 +567,21 @@ class TestFixed:
             assert comp.relative_ci_low is None and comp.relative_ci_high is None
 
     def test_null_when_control_is_not_clearly_away_from_zero(self) -> None:
-        # 2 conversions in 1,000: the control's own interval contains 0.
+        # The control's own interval contains 0, so the Fieller set is unbounded.
+        y_c = np.array([-3.0, 1.0, 4.0, -2.0, 0.5])
+        y_t = np.array([2.0, 3.0, 1.0, 4.0, 2.5])
+        comp = analyze(parse_payload(_arpu_payload("fixed", y_c, y_t))).comparisons[0]
+        assert comp.relative_lift is not None
+        assert comp.relative_ci_low is None and comp.relative_ci_high is None
+
+    def test_conversion_with_few_control_conversions_is_still_bounded(self) -> None:
+        # 2 conversions in 1,000: Fieller would be unbounded, the score interval is not.
         comp = analyze(
             parse_payload(_conversion_payload("fixed", [(1000, 2), (1000, 9)]))
         ).comparisons[0]
-        assert comp.relative_lift is not None
-        assert comp.relative_ci_low is None and comp.relative_ci_high is None
+        low, high = _score_ratio_interval_by_root_finding(2, 1000, 9, 1000)
+        assert comp.relative_ci_low == pytest.approx(low - 1.0, abs=1e-7)
+        assert comp.relative_ci_high == pytest.approx(high - 1.0, abs=1e-7)
 
     def test_bonferroni_uses_the_per_comparison_alpha(self) -> None:
         arms = [(20_000, 1000), (20_000, 1100), (20_000, 1050), (20_000, 990)]
@@ -579,12 +589,17 @@ class TestFixed:
         (low_n, high_n), *_ = _rel_ci(_conversion_payload("fixed", arms, correction="none"))
         assert low_b is not None and high_b is not None and low_n is not None and high_n is not None
         assert low_b < low_n and high_b > high_n
-        p_c, p_t = 1001 / 20_002, 1101 / 20_002
-        v_c, v_t = p_c * (1 - p_c) / 20_002, p_t * (1 - p_t) / 20_002
-        q = sps.norm.ppf(1 - 0.05 / 3 / 2)
-        assert (low_b, high_b) == pytest.approx(
-            _fieller_by_root_finding(0.005, 0.05, v_c + v_t, -v_c, v_c, q), rel=1e-9
+        low, high = sm_proportion.confint_proportions_2indep(
+            1100,
+            20_000,
+            1000,
+            20_000,
+            method="score",
+            compare="ratio",
+            correction=False,
+            alpha=0.05 / 3,
         )
+        assert (low_b, high_b) == pytest.approx((float(low) - 1.0, float(high) - 1.0), abs=1e-9)
 
     def test_report_shows_the_relative_range(self) -> None:
         payload = _conversion_payload("fixed", [(10_000, 500), (10_000, 560)])

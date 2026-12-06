@@ -21,6 +21,7 @@ from .frequentist import (
     _frequentist_comparisons,
     _is_sparse_table,
     _log_comb,
+    _risk_ratio_null,
     always_valid_ci_margin,
     mean_and_var_from_aggregates,
     student_t_ppf,
@@ -320,25 +321,6 @@ def _arm_mean_and_variance(
         )
         return mean, var / v.visitors
     return _agresti_caffo(v)
-
-
-def _risk_ratio_null(
-    control: VariantInput, treatment: VariantInput, k: float
-) -> tuple[float, float]:
-    """The control and treatment rates on the boundary ``p_t = k * p_c`` that fit the data
-    best: the constrained maximum likelihood estimate of Miettinen & Nurminen (1985)."""
-    x_c, n_c, x_t, n_t = (
-        control.conversions,
-        control.visitors,
-        treatment.conversions,
-        treatment.visitors,
-    )
-    # p_c is a root of a * p^2 + b * p + c.
-    a = (n_c + n_t) * k
-    b = -(n_t * k + x_t + n_c + x_c * k)
-    c = x_t + x_c
-    p_c = (-b - math.sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a)
-    return p_c, min(p_c * k, 1.0)
 
 
 def _risk_ratio_score_se(control: VariantInput, treatment: VariantInput, k: float) -> float:
