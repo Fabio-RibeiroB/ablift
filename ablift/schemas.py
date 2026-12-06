@@ -1515,6 +1515,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "null_preserved": {"type": "boolean"},
                     "passed": {"type": "boolean"},
                     "reason": {"type": "string"},
+                    "resampling": {"$ref": "#/$defs/AaResampling"},
                 },
                 "required": [
                     "srm_passed",
@@ -1525,6 +1526,159 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "null_preserved",
                     "passed",
                     "reason",
+                ],
+                "additionalProperties": False,
+            },
+            "AaResampling": {
+                "type": "object",
+                "description": (
+                    "Repeated A/A resampling ('analyze --aa --aa-resamples N', row-level input "
+                    "only): the rows reassigned to arms at random N times and the configured "
+                    "analysis rerun on each. 'passed' is false, and risk_flags gains "
+                    "'aa_resampling_failed', when a comparison's calibration is 'inflated'. "
+                    "Each resample is one look, so this cannot validate a sequential stopping "
+                    "rule."
+                ),
+                "properties": {
+                    "resamples": {"type": "integer", "minimum": 100},
+                    "random_seed": {"type": "integer", "minimum": 0},
+                    "assignment": {
+                        "const": "complete_randomization",
+                        "description": (
+                            "Each resample shuffles all rows into arms of fixed sizes from the "
+                            "expected split (equal by default)."
+                        ),
+                    },
+                    "arm_sizes": {
+                        "type": "object",
+                        "additionalProperties": {"type": "integer", "minimum": 2},
+                        "description": "Rows assigned to each variant in every resample.",
+                    },
+                    "alpha": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                    "p_value_type": {
+                        "enum": ["p_value", "always_valid_p_value", "posterior_two_sided_tail"],
+                        "description": (
+                            "What each resample's p-value is: the unadjusted p-value (fixed), "
+                            "the unadjusted always-valid p-value (sequential), or "
+                            "2 * min(P, 1 - P) for P the probability of beating control "
+                            "(bayesian): a posterior tail measure, not a frequentist p-value, "
+                            "which single-run --aa flags at alpha."
+                        ),
+                    },
+                    "interval_method": {"const": "wilson"},
+                    "interval_level": {"const": 0.95},
+                    "flagged_resamples": {"type": "integer", "minimum": 0},
+                    "flagged_resample_rate": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": (
+                            "Share of resamples in which single-run --aa would flag any variant "
+                            "(the configured correction applied)."
+                        ),
+                    },
+                    "comparisons": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"$ref": "#/$defs/AaResamplingComparison"},
+                    },
+                    "passed": {"type": "boolean"},
+                    "reason": {"type": "string"},
+                },
+                "required": [
+                    "resamples",
+                    "random_seed",
+                    "assignment",
+                    "arm_sizes",
+                    "alpha",
+                    "p_value_type",
+                    "interval_method",
+                    "interval_level",
+                    "flagged_resamples",
+                    "flagged_resample_rate",
+                    "comparisons",
+                    "passed",
+                    "reason",
+                ],
+                "additionalProperties": False,
+            },
+            "AaResamplingComparison": {
+                "type": "object",
+                "description": (
+                    "One treatment's false-positive rate across the resamples (share with "
+                    "p-value <= alpha) and the distribution of its p-values."
+                ),
+                "properties": {
+                    "treatment": {"type": "string"},
+                    "control": {"type": "string"},
+                    "false_positives": {"type": "integer", "minimum": 0},
+                    "false_positive_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                    "ci_low": {"type": "number", "minimum": 0, "maximum": 1},
+                    "ci_high": {"type": "number", "minimum": 0, "maximum": 1},
+                    "inflation_p_value": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": (
+                            "Exact binomial P(X >= false_positives) for X ~ Binomial(resamples, "
+                            "alpha): small when the rate is above alpha."
+                        ),
+                    },
+                    "calibration": {
+                        "enum": ["consistent", "inflated", "conservative"],
+                        "description": (
+                            "'inflated' when the exact binomial test rejects a rate of at most "
+                            "alpha (one-sided 0.025, Holm across treatments); 'conservative' "
+                            "when the exact lower-tail test at 0.025 rejects a rate of at least "
+                            "alpha; else 'consistent' (no detected departure from alpha)."
+                        ),
+                    },
+                    "p_value_quantiles": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "quantile": {"type": "number"},
+                                "p_value": {"type": "number", "minimum": 0, "maximum": 1},
+                            },
+                            "required": ["quantile", "p_value"],
+                            "additionalProperties": False,
+                        },
+                        "description": (
+                            "Empirical p-value quantiles; a calibrated test has each near its "
+                            "quantile (uniform p-values)."
+                        ),
+                    },
+                    "ks_statistic": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "One-sided Kolmogorov-Smirnov D+ = max(F_n(u) - u).",
+                    },
+                    "ks_p_value": {"type": "number", "minimum": 0, "maximum": 1},
+                    "p_values_too_small": {
+                        "type": "boolean",
+                        "description": (
+                            "True when the one-sided Kolmogorov-Smirnov test finds the p-values "
+                            "smaller than uniform at the 0.01 level (approximate p-value). "
+                            "One-sided, so valid discrete or conservative p-values (exact "
+                            "counts, always-valid) are flagged at most 1% of the time."
+                        ),
+                    },
+                },
+                "required": [
+                    "treatment",
+                    "control",
+                    "false_positives",
+                    "false_positive_rate",
+                    "ci_low",
+                    "ci_high",
+                    "inflation_p_value",
+                    "calibration",
+                    "p_value_quantiles",
+                    "ks_statistic",
+                    "ks_p_value",
+                    "p_values_too_small",
                 ],
                 "additionalProperties": False,
             },

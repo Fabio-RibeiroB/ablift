@@ -7,12 +7,18 @@ from __future__ import annotations
 
 import math
 import tomllib
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import click
 
 from .jsonio import loads_json
+
+# A tabular input's rows, and how to build the analysis payload from them (or from the same
+# rows reassigned to arms, for --aa-resamples).
+Rows = Sequence[dict[str, Any]]
+TableSource = tuple[Rows, Callable[[Rows], dict[str, Any]]]
 
 # `--help` sections for commands with many options. Order here is the order in --help.
 IO = "Input/Output"
@@ -540,7 +546,8 @@ def _load_analysis_payload(
     sheet: str | None,
     defaults: dict[str, Any],
     config_payload: dict[str, Any],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], TableSource | None]:
+    """The analysis payload, and for CSV/XLSX/stdin tables the rows it was built from."""
     from .connectors import (
         ColumnMapping,
         UsageOptionError,
@@ -656,6 +663,19 @@ def _load_analysis_payload(
             return resolve_column_mapping(config, source="[tool.ablift] columns")
         return resolve_column_mapping(merged_defaults)
 
+    def tabular(
+        rows: Rows, mapping: ColumnMapping | None, default_name: str
+    ) -> tuple[dict[str, Any], TableSource]:
+        def build(table: Rows) -> dict[str, Any]:
+            payload = _scope_tabular_config_settings(
+                build_payload_from_rows(table, defaults=merged_defaults, mapping=mapping)
+            )
+            if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
+                payload["experiment_name"] = default_name
+            return payload
+
+        return build(rows), (rows, build)
+
     def _validate_tabular_cuped_folds(mapping: ColumnMapping | None) -> None:
         folds = merged_defaults.get("cuped_folds")
         if folds is None:
@@ -673,21 +693,16 @@ def _load_analysis_payload(
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
-            return load_json(raw)
+            return load_json(raw), None
         mapping = column_mapping()
         _validate_tabular_cuped_folds(mapping)
         check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
         rows = read_csv_text(raw, mapping, variants=check_variants)
-        payload = _scope_tabular_config_settings(
-            build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
-        )
-        if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
-            payload["experiment_name"] = "stdin"
-        return payload
+        return tabular(rows, mapping, "stdin")
 
     suffix = Path(input_path).suffix.lower()
     if input_format == "json" or (input_format is None and suffix == ".json"):
-        return load_json(Path(input_path).read_text(encoding="utf-8-sig"))
+        return load_json(Path(input_path).read_text(encoding="utf-8-sig")), None
 
     mapping = column_mapping()
     _validate_tabular_cuped_folds(mapping)
@@ -699,13 +714,7 @@ def _load_analysis_payload(
         rows = read_table(input_path, sheet=sheet, mapping=mapping, variants=check_variants)
     else:
         raise click.ClickException("Unsupported analysis input. Use .json, .csv, .xlsx, or .xlsm.")
-
-    payload = _scope_tabular_config_settings(
-        build_payload_from_rows(rows, defaults=merged_defaults, mapping=mapping)
-    )
-    if payload.get("experiment_name") in {None, "", "table_input_experiment"}:
-        payload["experiment_name"] = Path(input_path).stem
-    return payload
+    return tabular(rows, mapping, Path(input_path).stem)
 
 
 def _load_duration_request(
@@ -820,6 +829,7 @@ def _validate_analyze_method_flags(
     prior_beta: str | None = None,
     prior_nig: str | None = None,
     rope: str | None = None,
+    aa_resamples: int | None = None,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
@@ -851,7 +861,8 @@ def _validate_analyze_method_flags(
             bayesian_flags.append("--max-relative-expected-loss")
         if samples is not None:
             bayesian_flags.append("--samples")
-        if random_seed is not None and bootstrap_samples is None and cuped_folds is None:
+        seed_used = any(opt is not None for opt in (bootstrap_samples, cuped_folds, aa_resamples))
+        if random_seed is not None and not seed_used:
             bayesian_flags.append("--random-seed")
         if prior_beta is not None:
             bayesian_flags.append("--prior-beta")
