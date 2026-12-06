@@ -221,10 +221,8 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
     risk_flags: list[str] = []
     any_stratum_srm_failed = False
 
-    if (
-        inp.method == "bayesian"
-        and metric == "arpu"
-        and any(v.visitors < 2 for s_vars in ordered_strata_variants for v in s_vars)
+    if metric == "arpu" and any(
+        v.visitors < 2 for s_vars in ordered_strata_variants for v in s_vars
     ):
         risk_flags.append("insufficient_arpu_variance")
 

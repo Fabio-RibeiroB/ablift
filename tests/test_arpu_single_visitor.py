@@ -156,3 +156,46 @@ def test_recommendation_with_no_decidable_arm_continues_on_no_statistic(method: 
     assert res.recommendation.evidence.kind == "rule"
     assert res.recommendation.evidence.value is None
     assert "insufficient_arpu_variance" in res.recommendation.risk_flags
+
+
+def test_sequential_state_records_a_one_visitor_arm_and_reads_it_back(tmp_path) -> None:
+    state = tmp_path / "state.json"
+    looks = [
+        [_arm("control", 200, 10.0, 2.0, control=True), _arm("solo", 1, 50.0, 0.0)],
+        [_arm("control", 400, 10.0, 2.0, control=True), _arm("solo", 1, 50.0, 0.0)],
+        [_arm("control", 600, 10.0, 2.0, control=True), _arm("solo", 600, 10.0, 2.0)],
+    ]
+    outputs = []
+    for i, variants in enumerate(looks):
+        path = tmp_path / f"look{i}.json"
+        payload = _payload("sequential", variants)
+        del payload["expected_split"]
+        path.write_text(json.dumps(payload))
+        result = CliRunner().invoke(
+            cli, ["analyze", str(path), "--method", "sequential", "--state", str(state)]
+        )
+        assert result.exit_code == 0, result.output
+        outputs.append(json.loads(result.stdout))
+
+    assert [o["comparisons"][0]["p_value"] is None for o in outputs] == [True, True, False]
+    assert "insufficient_arpu_variance" not in outputs[2]["risk_flags"]
+
+
+def test_group_sequential_one_visitor_arm_has_no_p_value_across_looks(tmp_path) -> None:
+    state = tmp_path / "gs.json"
+    looks = [
+        [_arm("control", 200, 10.0, 2.0, control=True), _arm("solo", 1, 50.0, 0.0)],
+        [_arm("control", 400, 10.0, 2.0, control=True), _arm("solo", 1, 50.0, 0.0)],
+    ]
+    for i, variants in enumerate(looks):
+        path = tmp_path / f"look{i}.json"
+        payload = _payload("group-sequential", variants)
+        del payload["expected_split"]
+        path.write_text(json.dumps(payload))
+        args = ["analyze", str(path), "--method", "group-sequential", "--state", str(state)]
+        result = CliRunner().invoke(cli, [*args, "--max-n-total", "2000"] if i == 0 else args)
+        assert result.exit_code == 0, result.output
+        out = json.loads(result.stdout)
+        comp = out["comparisons"][0]
+        assert (comp["p_value"], comp["raw_p_value"], comp["significant"]) == (None, None, None)
+        assert "insufficient_arpu_variance" in out["risk_flags"]
