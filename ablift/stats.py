@@ -442,13 +442,20 @@ class CupedSums(NamedTuple):
 
 
 class CupedArm(NamedTuple):
-    """CUPED-adjusted arm moments: mean, sample variance, centered sum of squares, size."""
+    """CUPED-adjusted arm moments: mean, sample variance, centered sum of squares, size.
+
+    ``pool_loading`` is the arm's loading ``L' theta_k`` on a standard normal shift of the
+    pooled covariate mean, with ``L L' = S_x / N`` (see :func:`_slope_spread_vars`). A
+    treatment's ``var`` and ``ss`` already include its share of the difference from the
+    control's loading, ``|a_j - a_c|^2 n_j``; joint posterior draws need the loadings.
+    """
 
     mean: float
     var: float
     ss: float
     n: int
     theta_x_se: float = 0.0
+    pool_loading: tuple[float, ...] = ()
 
 
 def validate_cuped_aggregates(
@@ -602,28 +609,42 @@ def _residual_ss(arm: _CentredArm, adj_ss: float, rank: int) -> float:
     return adj_ss * (arm.n - 1) / _check_slope_dof(arm, rank)
 
 
-def _slope_spread_vars(
+def _pool_loadings(
     arms: Sequence[_CentredArm], thetas: Sequence[np.ndarray], pooled: _PooledArms
-) -> list[float]:
+) -> list[np.ndarray]:
+    """Each arm's loading ``a_k = L' theta_k`` on the chance shift of the pooled covariate mean.
+
+    ``L L' = S_x / N``, with ``S_x`` the pooled within-arm covariate covariance, so the shift
+    ``X_bar_pool - mu_X`` moves arm ``k``'s adjusted mean by ``a_k . z`` for a standard normal
+    ``z`` shared by all arms.
+    """
+    dof = pooled.n - len(arms)
+    if dof <= 0:
+        return [np.zeros_like(theta) for theta in thetas]
+    cov = pooled.s_xx / dof / pooled.n
+    eigvals, eigvecs = np.linalg.eigh(0.5 * (cov + cov.T))
+    root = eigvecs * np.sqrt(np.clip(eigvals, 0.0, None))
+    return [root.T @ theta for theta in thetas]
+
+
+def _slope_spread_vars(arms: Sequence[_CentredArm], loadings: Sequence[np.ndarray]) -> list[float]:
     """Variance each arm takes on because its slope differs from the control's (Lin 2013).
 
     With a slope ``theta_k`` per arm and every arm centred on the pooled covariate mean,
     treatment ``j`` minus control has variance ``v_j / n_j + v_c / n_c + d' S_x d / N``:
     ``v_k`` is arm ``k``'s residual variance about its own slope, ``d = theta_j - theta_c``,
-    ``S_x`` the pooled within-arm covariate covariance, and the last term the chance shift of
-    the pooled mean. Adding ``d' S_x d n_j / N`` to treatment ``j``'s variance, and nothing to
-    the control's, keeps each comparison's variance the sum of its two arms'.
+    ``S_x`` the pooled within-arm covariate covariance, and the last term, ``|a_j - a_c|^2``
+    in :func:`_pool_loadings`, the chance shift of the pooled mean. Adding
+    ``|a_j - a_c|^2 n_j`` to treatment ``j``'s variance, and nothing to the control's, keeps
+    each comparison's variance the sum of its two arms'.
     """
-    control = next((theta for arm, theta in zip(arms, thetas, strict=True) if arm.is_control), None)
-    dof = pooled.n - len(arms)
-    if control is None or dof <= 0:
+    control = next((load for arm, load in zip(arms, loadings, strict=True) if arm.is_control), None)
+    if control is None:
         return [0.0] * len(arms)
-    s_x = pooled.s_xx / dof
-    spread: list[float] = []
-    for arm, theta in zip(arms, thetas, strict=True):
-        d = theta - control
-        spread.append(0.0 if arm.is_control else max(float(d @ (s_x @ d)), 0.0) * arm.n / pooled.n)
-    return spread
+    return [
+        0.0 if arm.is_control else float(np.sum((load - control) ** 2)) * arm.n
+        for arm, load in zip(arms, loadings, strict=True)
+    ]
 
 
 def _variance_reduction_pct(arms: Sequence[_CentredArm], arm_stats: dict[str, CupedArm]) -> float:
@@ -893,14 +914,17 @@ def _adjust_univariate(
         fitted = s_xx > float(arm.x_tol[0]) and arm.s_yy > arm.y_tol
         thetas.append(np.array([float(arm.s_xy[0]) / s_xx if fitted else 0.0]))
         ranks.append(int(fitted))
-    spread = _slope_spread_vars(arms, thetas, pooled)
+    loadings = _pool_loadings(arms, thetas, pooled)
+    spread = _slope_spread_vars(arms, loadings)
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm, theta_k, rank, extra in zip(arms, thetas, ranks, spread, strict=True):
+    for arm, theta_k, rank, extra, loading in zip(
+        arms, thetas, ranks, spread, loadings, strict=True
+    ):
         n = arm.n
         theta = float(theta_k[0])
         s_yy, s_xx, s_xy = arm.s_yy, float(arm.s_xx[0, 0]), float(arm.s_xy[0])
@@ -911,7 +935,12 @@ def _adjust_univariate(
         x_var = s_xx / (n - 1)
         theta_x_se = abs(theta) * math.sqrt(x_var / n) if theta != 0.0 and x_var > 0.0 else 0.0
         arm_stats[arm.name] = CupedArm(
-            float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
+            float(adj_mean),
+            float(adj_var),
+            float(adj_ss),
+            n,
+            float(theta_x_se),
+            tuple(float(a) for a in loading),
         )
         total_adj_ss += adj_ss_raw
 
@@ -1514,7 +1543,8 @@ def _adjust_multivariate(
     fits = [_solve_scaled_ols(arm.s_xx, arm.s_xy, arm.s_yy, arm.y_tol, arm.x_tol) for arm in arms]
     thetas = [theta for theta, _ in fits]
     effective_rank = max(rank for _, rank in fits)
-    spread = _slope_spread_vars(arms, thetas, pooled)
+    loadings = _pool_loadings(arms, thetas, pooled)
+    spread = _slope_spread_vars(arms, loadings)
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss_raw = 0.0
@@ -1522,7 +1552,7 @@ def _adjust_multivariate(
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm, (theta, rank), extra in zip(arms, fits, spread, strict=True):
+    for arm, (theta, rank), extra, loading in zip(arms, fits, spread, loadings, strict=True):
         n, s_yy, s_xx, s_xy = arm.n, arm.s_yy, arm.s_xx, arm.s_xy
         adj_mean = arm.y_mean - float(theta @ (arm.x_offset - pool_offset))
         adj_ss_raw = max(
@@ -1535,7 +1565,12 @@ def _adjust_multivariate(
         var_theta_x = max(float(theta @ (s_xx @ theta)), 0.0) / (n * (n - 1))
         theta_x_se = math.sqrt(var_theta_x) if var_theta_x > 0.0 else 0.0
         arm_stats[arm.name] = CupedArm(
-            float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
+            float(adj_mean),
+            float(adj_var),
+            float(adj_ss),
+            n,
+            float(theta_x_se),
+            tuple(float(a) for a in loading),
         )
         total_adj_ss_raw += adj_ss_raw
         total_adj_ss += residual_ss
@@ -1709,13 +1744,14 @@ def compute_cross_fitted_cuped(
     pooled = _pool_arms(arms)
     total_n, pool_offset, pooled_s_yy, pooled_s_xx, pooled_s_xy, y_tol, x_tol = pooled
     thetas = list(np.mean(fold_thetas, axis=0))
-    spread = _slope_spread_vars(arms, thetas, pooled)
+    loadings = _pool_loadings(arms, thetas, pooled)
+    spread = _slope_spread_vars(arms, loadings)
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm, extra in zip(arms, spread, strict=True):
+    for arm, extra, loading in zip(arms, spread, loadings, strict=True):
         n_k = arm.n
         y_adj = y_adj_by_arm[arm.name]
         g_hat = g_hat_by_arm[arm.name]
@@ -1727,7 +1763,9 @@ def compute_cross_fitted_cuped(
         _, g_c = _centre_values(g_hat)
         var_g = float(g_c @ g_c) / (n_k * (n_k - 1))
         theta_x_se = math.sqrt(var_g) if var_g > 0.0 else 0.0
-        arm_stats[arm.name] = CupedArm(adj_mean, adj_var, adj_ss, n_k, theta_x_se)
+        arm_stats[arm.name] = CupedArm(
+            adj_mean, adj_var, adj_ss, n_k, theta_x_se, tuple(float(a) for a in loading)
+        )
         total_adj_ss += oof_ss
 
         if arm.is_control:

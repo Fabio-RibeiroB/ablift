@@ -121,7 +121,11 @@ def _load_cross_fit_cuped(
             raise ValueError(
                 f"Cross-fitted CUPED variance/SS must be non-negative for variant {variant.name!r}."
             )
-        arms[variant.name] = CupedArm(mean, var, ss, n_val, theta_x_se)
+        loading = tuple(
+            _require_finite_float(a, f"cuped[{variant.name}].pool_loading")
+            for a in entry.get("pool_loading", ())
+        )
+        arms[variant.name] = CupedArm(mean, var, ss, n_val, theta_x_se, loading)
     return arms, dict(raw_diag)
 
 

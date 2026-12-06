@@ -241,3 +241,45 @@ def test_interval_covers_the_effect_under_an_unequal_split() -> None:
     covered = np.abs(lifts - 3.0) <= 1.96 * np.sqrt(variances)
     assert 0.94 <= covered.mean() <= 0.96, covered.mean()
     assert np.mean(variances) == pytest.approx(np.var(lifts), rel=0.06)
+
+
+def _bayesian(arms: Arms, samples: int, seed: int) -> dict[str, Any]:
+    payload = _payload(arms) | {"method": "bayesian", "samples": samples, "random_seed": seed}
+    return analyze(parse_payload(payload)).to_dict()
+
+
+def test_probability_best_shares_the_pooled_mean_shift() -> None:
+    """Slopes +10 and -10 about a flat control: whichever way the pooled covariate mean moves,
+    one treatment rises above the control, so the control is almost never best."""
+    rng = np.random.default_rng(13)
+    arms: Arms = []
+    for name, size, slope in (("control", 9000, 0.0), ("b", 500, 10.0), ("c", 500, -10.0)):
+        x = rng.normal(0.0, 1.0, size)
+        arms.append((name, 5.0 + slope * x + rng.normal(0.0, 0.01, size), x))
+    # Tie the adjusted means, so only the covariance between the lifts decides.
+    for _ in range(2):
+        rates = [c["treatment_rate"] - c["control_rate"] for c in _run(arms)["comparisons"]]
+        arms = [arms[0]] + [(n, y - r, x) for (n, y, x), r in zip(arms[1:], rates, strict=True)]
+    best = {a["variant"]: a["probability_best"] for a in _bayesian(arms, 20000, 7)["bayesian_arms"]}
+    # The joint normal reference is about 0.001, 0.5, 0.5; independent shifts gave 0.25.
+    assert best["control"] < 0.02
+    assert best["b"] == pytest.approx(0.5, abs=0.03)
+    assert best["c"] == pytest.approx(0.5, abs=0.03)
+
+
+@pytest.mark.slow
+def test_bayesian_relative_interval_covers_with_unequal_slopes() -> None:
+    """The relative lift divides by the unadjusted control mean, which moves with the pooled
+    covariate mean through the control's slope: the draws must share that shift."""
+    rng = np.random.default_rng(31)
+    reps, covered = 600, 0
+    for r in range(reps):
+        xc, xt = rng.normal(0.0, 3.0, 900), rng.normal(0.0, 3.0, 100)
+        yc = 10.0 + 1.0 * xc + rng.normal(0.0, 0.1, xc.size)
+        yt = 20.0 - 1.0 * xt + rng.normal(0.0, 0.1, xt.size)
+        comparison = _bayesian([("control", yc, xc), ("treatment", yt, xt)], 2000, r)[
+            "comparisons"
+        ][0]
+        covered += comparison["relative_ci_low"] <= 1.0 <= comparison["relative_ci_high"]
+    # 84.6% when the denominator's shift was drawn independently of the lift's.
+    assert covered / reps >= 0.925, covered / reps
