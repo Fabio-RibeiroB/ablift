@@ -12,6 +12,17 @@ def _fmt_pct(value: float | None) -> str:
     return f"{value * 100:.3f}%"
 
 
+def _fmt_level(level: float) -> str:
+    """Confidence level as a percentage, never rounded up to 100% (0.99995 -> 99.995%, not 100%)."""
+    pct = level * 100
+    text = f"{pct:.4g}"
+    for digits in range(5, 16):
+        if pct >= 100 or float(text) < 100:
+            break
+        text = f"{pct:.{digits}g}"
+    return f"{text}%"
+
+
 def _fmt_float(value: float | None, digits: int = 6) -> str:
     if value is None:
         return "n/a"
@@ -152,6 +163,39 @@ def _select_focal_comparison(result: AnalysisResult) -> tuple[ComparisonResult |
     return focal, False
 
 
+_UNIT_FLAG_CAUSES = {
+    "duplicate_units": "units repeat within an arm",
+    "cross_arm_units": "units appear in more than one arm",
+}
+
+
+def _unit_flag_cause(flags: list[str]) -> str | None:
+    """The unit-check flags among ``flags``, in words, or None when neither fired."""
+    fired = [flag for flag in _UNIT_FLAG_CAUSES if flag in flags]
+    if not fired:
+        return None
+    return " and ".join(f"{_UNIT_FLAG_CAUSES[flag]} (`{flag}`)" for flag in fired)
+
+
+_ASSIGNMENT_FLAG_CAUSES = {
+    "stratum_srm_detected": "a stratum fails its sample ratio check",
+    "covariate_imbalance": "the pre-experiment covariate differs between arms",
+}
+
+
+def _data_quality_cause(flags: list[str]) -> str | None:
+    """The non-SRM gating flags among ``flags``, in words, or None when none fired."""
+    parts = [
+        f"{_ASSIGNMENT_FLAG_CAUSES[flag]} (`{flag}`)"
+        for flag in _ASSIGNMENT_FLAG_CAUSES
+        if flag in flags
+    ]
+    unit_cause = _unit_flag_cause(flags)
+    if unit_cause is not None:
+        parts.insert(0, unit_cause)
+    return " and ".join(parts) if parts else None
+
+
 def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
     if result.aa_check is not None:
         status = "Passed" if result.aa_check["passed"] else "Failed"
@@ -161,22 +205,13 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
     if rec is not None:
         action = rec.action
         if action == "investigate_data_quality":
-            gating = [
-                f"`{f}`"
-                for f in (
-                    "duplicate_units",
-                    "cross_arm_units",
-                    "stratum_srm_detected",
-                    "covariate_imbalance",
-                )
-                if f in rec.risk_flags
-            ]
-            cause = (
-                "sample ratio mismatch detected"
-                if "srm_detected" in rec.risk_flags or not gating
-                else ", ".join(gating)
+            cause = _data_quality_cause(rec.risk_flags)
+            if cause is not None and "srm_detected" not in rec.risk_flags:
+                return f"- **Decision**: Do not ship — investigate data quality first: {cause}."
+            return (
+                "- **Decision**: Do not ship — investigate data quality first "
+                "(sample ratio mismatch detected)."
             )
-            return f"- **Decision**: Do not ship — investigate data quality first ({cause})."
         if action.startswith("ship_"):
             winner = action.removeprefix("ship_")
             if result.risk_flags:
@@ -243,11 +278,10 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
             "- **Status**: Data quality warning — sample ratio mismatch detected; "
             "treat results with caution (no decision policy enabled)."
         )
-    unit_flags = [f for f in ("duplicate_units", "cross_arm_units") if f in result.risk_flags]
-    if unit_flags:
+    unit_cause = _unit_flag_cause(result.risk_flags)
+    if unit_cause is not None:
         return (
-            "- **Status**: Data quality warning — units repeat or appear in more than one arm "
-            f"({', '.join(f'`{f}`' for f in unit_flags)}); treat results with caution "
+            f"- **Status**: Data quality warning — {unit_cause}; treat results with caution "
             "(no decision policy enabled)."
         )
     if not result.guardrails_passed:
@@ -505,6 +539,11 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
             "- **Next step**: Audit traffic splitting, randomization, and event tracking "
             "before acting on these numbers."
         )
+    if _unit_flag_cause(result.risk_flags) is not None:
+        return (
+            "- **Next step**: Deduplicate exposures and drop or audit units seen in both arms "
+            "before acting on these numbers."
+        )
     if not result.guardrails_passed:
         return (
             "- **Next step**: Investigate the failing guardrail metric(s) before making a "
@@ -530,6 +569,20 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
         "- **Next step**: Review the lift, probability of beating control, and expected loss "
         "below against your team's thresholds (or re-run with `--recommend` to apply a "
         "decision policy)."
+    )
+
+
+def _unit_checks_line(checks: dict[str, Any]) -> str:
+    def count(key: str, noun: str) -> str:
+        n = checks.get(key, 0)
+        text = f"{n:,}" if isinstance(n, int) else str(n)
+        return f"{text} {noun}" if n == 1 else f"{text} {noun}s"
+
+    return (
+        f"- Unit checks (`{checks.get('unit_column')}`): {count('units', 'unit')}, "
+        f"{count('duplicate_rows', 'duplicate row')}, "
+        f"{count('cross_arm_units', 'cross-arm unit')}, "
+        f"{count('blank_units', 'blank unit id')}"
     )
 
 
@@ -831,18 +884,51 @@ def _stale_tau_text(name: str, seq: dict) -> str:
     return f"`{name}` pinned {pinned:.6g}, this look's default {default:.6g} ({ratio:.3g}x)"
 
 
-def _expected_loss_threshold_line(thresholds: dict[str, Any] | None) -> str | None:
-    """Readable expected-loss cutoff, naming the relative threshold when one applied."""
+def _prior_line(priors: dict[str, Any]) -> str:
+    """The prior in words, e.g. ``Beta(1, 1) on each arm's conversion rate (default)``."""
+    family = priors.get("family")
+    if family == "beta_binomial":
+        a, b = priors["alpha_prior"], priors["beta_prior"]
+        default = " (default)" if (a, b) == (1.0, 1.0) else ""
+        return f"- Prior: Beta({a:.6g}, {b:.6g}) on each arm's conversion rate{default}"
+    if family in {"normal_inverse_gamma", "cuped_normal_inverse_gamma"}:
+        params = ", ".join(f"{k}={priors[k]:.6g}" for k in ("mu0", "kappa0", "alpha0", "beta0"))
+        target = "CUPED-adjusted mean" if family.startswith("cuped_") else "mean"
+        pooled = priors.get("beta0_scale") == "pooled_sample_variance"
+        default = ", beta0 scaled to the pooled sample variance (default)" if pooled else ""
+        return f"- Prior: Normal-Inverse-Gamma({params}) on each arm's {target}{default}"
+    if family == "delta_normal_asymptotic":
+        return (
+            "- Prior: none; posterior approximated by a normal on the delta-method ratio estimate"
+        )
+    return f"- Prior: {family}"
+
+
+def _decision_policy_line(policy: dict[str, Any]) -> str:
+    """The ship rule in words, naming the relative expected-loss threshold when one applied."""
+    if not policy.get("enabled"):
+        return (
+            "- Decision policy: off (add `--recommend` or set `decision_policy.enabled` to opt in)"
+        )
+    thresholds = policy.get("thresholds")
     if not isinstance(thresholds, dict):
-        return None
+        return "- Decision policy: on"
     cutoff = thresholds.get("max_expected_loss")
     relative = thresholds.get("max_relative_expected_loss")
     if relative is None:
-        return f"- Expected-loss threshold: {cutoff:.6g} (absolute, metric units)"
-    share = f"{relative * 100:.6g}% of |control value|"
-    if cutoff is None:
-        return f"- Expected-loss threshold: undefined ({share}, and the control value is 0)"
-    return f"- Expected-loss threshold: {cutoff:.6g} ({share})"
+        loss = f"{cutoff:.6g} (absolute, metric units)"
+    else:
+        share = f"{relative * 100:.6g}% of |control value|"
+        loss = (
+            f"{share} (undefined: the control value is 0)"
+            if cutoff is None
+            else f"{cutoff:.6g} ({share})"
+        )
+    source = ", from `decision_thresholds`" if policy.get("source") == "decision_thresholds" else ""
+    return (
+        f"- Decision policy: ship when P(beats control) >= "
+        f"{thresholds['bayes_prob_beats_control']:.6g} and expected loss <= {loss}{source}"
+    )
 
 
 def build_markdown_report(result: AnalysisResult) -> str:
@@ -866,17 +952,14 @@ def build_markdown_report(result: AnalysisResult) -> str:
             [
                 f"- Posterior samples: `{settings.samples}`",
                 f"- Random seed: `{settings.random_seed}`",
-                f"- Priors: `{settings.priors}`",
+                _prior_line(settings.priors),
             ]
         )
         if settings.rope is not None:
             lines.append(
                 f"- ROPE (absolute lift): `[{_fmt_float(settings.rope[0])}, {_fmt_float(settings.rope[1])}]`"
             )
-        lines.append(f"- Decision policy: `{settings.decision_policy}`")
-        loss_line = _expected_loss_threshold_line(settings.decision_policy.get("thresholds"))
-        if loss_line is not None:
-            lines.append(loss_line)
+        lines.append(_decision_policy_line(settings.decision_policy))
     elif result.method == "fixed":
         mc = settings.multiple_comparisons
         lines.extend(
@@ -928,6 +1011,9 @@ def build_markdown_report(result: AnalysisResult) -> str:
     ]
 
     interp = settings.input_interpretation
+    unit_checks = interp.get("unit_checks")
+    if isinstance(unit_checks, dict):
+        lines.append(_unit_checks_line(unit_checks))
     winsor = interp.get("winsorization")
     if isinstance(winsor, dict):
         lines.append(
@@ -1013,8 +1099,16 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.extend(_sequential_comparison_lines(result, comp))
         if isinstance(bootstrap_ci, dict) and isinstance(bootstrap_ci.get(comp.treatment), dict):
             bci = bootstrap_ci[comp.treatment]
+            level = bci.get("confidence_level")
+            level_text = f"{_fmt_level(level)}, " if isinstance(level, (int, float)) else ""
+            single_look = (
+                "; single-look, not valid across repeated looks"
+                if result.method == "sequential"
+                else ""
+            )
             lines.append(
-                f"  - Bootstrap CI (absolute lift, {bci.get('n_bootstrap')} resamples): "
+                f"  - Bootstrap CI (absolute lift, {level_text}{bci.get('n_bootstrap')} "
+                f"resamples{single_look}): "
                 f"[{_fmt_float(bci.get('ci_low'))}, {_fmt_float(bci.get('ci_high'))}]"
             )
 

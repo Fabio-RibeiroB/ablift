@@ -6,6 +6,10 @@
 
 - **Analysis tool first:** `ablift analyze` returns statistical estimates (`comparisons`, `bayesian_arms`), data-quality checks (`srm`, `guardrails`, top-level `risk_flags`), and `secondary_metrics`.
 - **Opt-in recommendations:** Automated ship/wait/rollback `recommendation` output is off by default across all methods (`bayesian`, `sequential`, `fixed`) and only produced when callers opt in via `--recommend` or `decision_policy.enabled = true`.
+- **The caller chooses the method:** the method decides what every number means, so ablift must not choose it silently. `analyze` still falls back to `bayesian` for historical reasons; that fallback is being removed before 1.0. Do not add new defaults that change what a number means. When unsure, point users to `sequential`, which stays valid at any look cadence.
+- **Every number says what it is:** intervals carry their level, and decision evidence says whether it is a posterior probability, a p-value, an e-value or a rule. One `--alpha` sets the level for every method.
+- **Two kinds of flags:** flags meaning assignment or data is broken (`srm_detected`, `stratum_srm_detected`, `covariate_imbalance`, `duplicate_units`, `cross_arm_units`) gate the recommendation and fail `--aa` in every method. Diagnostic flags (heavy tails, blank unit ids, peeking, few clusters) inform but never gate.
+- **Hardening merges first before 1.0:** fixes that harden, label and document the three methods merge ahead of new methods or metric types. New-feature PRs are welcome and stay open until their turn; they are not rejected for being early (reef R1 in `.voyager/NORTH_STAR.md`).
 
 ## Project map
 
@@ -58,6 +62,12 @@ Always use `uv` for Python commands.
 <important if="you change CLI commands, options, output fields, examples, or the package version">
 - Update `README.md`, `docs/`, and `ablift/schemas.py` in the same change.
 - `tests/test_docs.py` (also a pre-commit hook) fails on undocumented options, documented commands that no longer run, broken links, a stale install line, or a stale `docs/demo.svg` (fix with `make docs`).
+</important>
+
+<important if="you are opening or reviewing a PR from an outside contributor">
+- Contributions and ideas are welcome at any stage. One issue per PR. A PR that settles an open design question (an issue labelled `needs-decision`) stays open until the maintainer decides on the issue.
+- Reviews check correctness and fit with the Scope section above and `.voyager/NORTH_STAR.md`, and say when a PR should wait rather than close. Only the maintainer merges.
+- Fork PRs run CI on GitHub; read `gh pr checks <n>` instead of running the full suite locally.
 </important>
 
 <important if="you are preparing a PR that changes ablift/ or user-facing behavior">

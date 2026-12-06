@@ -114,7 +114,10 @@ def test_stratum_srm_report_does_not_ship_or_blame_pooled_srm(tmp_path: Path) ->
     )
     assert res.exit_code == 0, res.output
     assert "Ship `treatment`" not in res.output
-    assert "investigate data quality first (`stratum_srm_detected`)" in res.output
+    assert (
+        "investigate data quality first: a stratum fails its sample ratio check (`stratum_srm_detected`)"
+        in res.output
+    )
 
 
 @pytest.mark.parametrize("method", ["fixed", "bayesian"])

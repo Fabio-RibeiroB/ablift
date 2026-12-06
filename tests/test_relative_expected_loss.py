@@ -450,7 +450,7 @@ def test_markdown_report_names_the_relative_threshold(workdir):
         "-",
     )
     assert result.exit_code == 0, result.output
-    assert "Expected-loss threshold: 1.2 (1% of |control value|)" in result.output
+    assert "expected loss <= 1.2 (1% of |control value|)" in result.output
 
 
 # --- duration planning ---------------------------------------------------------------------
