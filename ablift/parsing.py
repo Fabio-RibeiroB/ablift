@@ -13,6 +13,8 @@ import numbers
 from dataclasses import asdict, replace
 from typing import Any, TypeGuard, cast
 
+import numpy as np
+
 from .models import (
     GUARDRAIL_TESTS,
     AnalysisInput,
@@ -32,11 +34,13 @@ from .stats import (
     CORRECTIONS,
     check_aggregate_magnitude,
     check_count_magnitude,
+    quantile_and_variance,
     sum_of_squares_is_feasible,
     validate_ratio_aggregates,
 )
 
-SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio"}
+SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio", "quantile"}
+_METRICS_TEXT = "'conversion_rate', 'arpu', 'ratio', or 'quantile'"
 _METHODS = {"bayesian", "sequential", "fixed", "group-sequential"}
 
 
@@ -218,7 +222,8 @@ def _parse_submetric_variants(
                 f"Expected: {', '.join(primary_by_name)}."
             )
         if row_copy.get("visitors") is None:
-            row_copy["visitors"] = primary.visitors
+            count = _quantile_count(row_copy) if metric == "quantile" else None
+            row_copy["visitors"] = primary.visitors if count is None else count
         _check_optional_flag(row_copy.get("is_control"), f"{label} variant {name!r}")
         if "is_control" not in row_copy or row_copy["is_control"] is None:
             row_copy["is_control"] = primary.is_control
@@ -262,8 +267,25 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "input_interpretation",
         "look_id",
         "covariate_names",
+        "quantile",
     }
 )
+
+
+def _quantile_count(row: Any) -> int | None:
+    """A quantile arm's count is its number of values (``None`` without a non-empty list)."""
+    values = row.get("values") if isinstance(row, dict) else None
+    return len(values) if isinstance(values, list) and values else None
+
+
+def _with_quantile_visitors(rows: list[Any]) -> list[Any]:
+    """Quantile arms may leave ``visitors`` out: it defaults to the number of values."""
+    return [
+        {**row, "visitors": _quantile_count(row)}
+        if isinstance(row, dict) and row.get("visitors") is None and _quantile_count(row)
+        else row
+        for row in rows
+    ]
 
 
 def _validate_look_id(value: object) -> str | None:
@@ -635,6 +657,8 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     if raw_variants is not None and raw_variants != []:
         if not isinstance(raw_variants, list):
             raise ValueError("'variants' must be a list.")
+        if primary_metric == "quantile":
+            raw_variants = _with_quantile_visitors(raw_variants)
         variants = [VariantInput(**row) for row in raw_variants]
         if primary_metric == "conversion_rate":
             for row in raw_variants:
@@ -683,7 +707,9 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     for row in raw_secondary or []:
         if not isinstance(row, dict):
             raise ValueError("Each secondary_metrics entry must be a JSON object.")
-        unknown_keys = sorted(set(row) - {"name", "metric", "variants", "sequential_tau"})
+        unknown_keys = sorted(
+            set(row) - {"name", "metric", "variants", "sequential_tau", "quantile"}
+        )
         if unknown_keys:
             raise ValueError(
                 f"Secondary metric entry has unknown field(s): {', '.join(unknown_keys)}."
@@ -696,7 +722,9 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             label=f"Secondary metric {s_name!r}",
         )
         secondary_metrics.append(
-            SecondaryMetricInput(s_name, s_metric, s_variants, row.get("sequential_tau"))
+            SecondaryMetricInput(
+                s_name, s_metric, s_variants, row.get("sequential_tau"), row.get("quantile")
+            )
         )
 
     decision_policy_payload = payload.get("decision_policy")
@@ -777,6 +805,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         primary_metric=primary_metric,
         alpha=0.05 if payload.get("alpha") is None else payload["alpha"],
         sequential_tau=payload.get("sequential_tau"),
+        quantile=payload.get("quantile"),
         correction=payload.get("correction"),
         guardrails=guardrails,
         secondary_metrics=secondary_metrics,
@@ -796,12 +825,72 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     )
 
 
-def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: str) -> None:
-    if not isinstance(metric, str) or metric not in SUPPORTED_METRICS:
+def _check_quantile_values(variant: VariantInput, label: str) -> None:
+    """A quantile arm's ``values``: a non-empty list of finite numbers, one per visitor."""
+    values = variant.values
+    what = f"{label}values for {variant.name}"
+    if not isinstance(values, list) or not values:
         raise ValueError(
-            f"{label} metric must be 'conversion_rate', 'arpu', or 'ratio', got {metric!r}."
+            f"{label}quantile metric requires a non-empty 'values' list for {variant.name}."
+        )
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values):
+        raise ValueError(f"{what} must all be numbers.")
+    try:
+        arr = np.asarray(values, dtype=float)
+    except OverflowError:
+        raise ValueError(f"{what} include an integer too large for a float.") from None
+    if not bool(np.isfinite(arr).all()):
+        raise ValueError(f"{what} must all be finite.")
+    check_aggregate_magnitude(float(np.max(np.abs(arr))), f"The largest of the {what}")
+    if variant.visitors != len(values):
+        raise ValueError(
+            f"{label}visitors is {variant.visitors} but there are {len(values)} values for "
+            f"{variant.name}; omit visitors, which defaults to the number of values."
+        )
+
+
+def _validate_quantile_level(
+    metric: str,
+    quantile: object,
+    method: str,
+    variants: list[VariantInput],
+    label: str = "",
+) -> None:
+    """The level a quantile metric needs, the method it supports, and enough values per arm."""
+    prefix = f"{label}: " if label else ""
+    if metric != "quantile":
+        if quantile is not None:
+            raise ValueError(f"{prefix}'quantile' only applies to metric 'quantile'.")
+        return
+    if quantile is None:
+        where = "" if label else " (--quantile on the command line)"
+        raise ValueError(
+            f"{prefix}metric 'quantile' requires 'quantile'{where}, the level in (0, 1) "
+            "(0.95 for a p95, 0.5 for the median)."
+        )
+    if not _is_finite_number(quantile) or not 0 < quantile < 1:
+        raise ValueError(f"{prefix}quantile must be a number in (0, 1), got {quantile!r}.")
+    if method != "fixed":
+        raise ValueError(
+            f"{prefix}quantile metrics support method 'fixed' only, got {method!r}. Pass "
+            "--method fixed (or method: 'fixed'), and analyze the data once, at the planned end."
         )
     for variant in variants:
+        # Too few values, or ties around the quantile, are input errors: report them here,
+        # naming the metric, so --validate-only catches them too.
+        quantile_and_variance(
+            variant.values, float(quantile), label=f"{label or 'Primary metric'} ({variant.name})"
+        )
+
+
+def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: str) -> None:
+    if not isinstance(metric, str) or metric not in SUPPORTED_METRICS:
+        raise ValueError(f"{label} metric must be {_METRICS_TEXT}, got {metric!r}.")
+    for variant in variants:
+        if metric != "quantile" and variant.values is not None:
+            raise ValueError(
+                f"{label}: 'values' only applies to metric 'quantile' ({variant.name})."
+            )
         _check_variant_fields(variant, f"{label}: ", conversions=metric == "conversion_rate")
         if variant.visitors <= 0:
             raise ValueError(f"{label}: visitors must be positive for {variant.name}.")
@@ -820,6 +909,8 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
                     f"{label}: ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
                 )
             _check_revenue_sums(variant, f"{label}: ")
+        elif metric == "quantile":
+            _check_quantile_values(variant, f"{label}: ")
         else:
             values = [getattr(variant, f) for f in _RATIO_FIELDS]
             missing = [f for f, val in zip(_RATIO_FIELDS, values, strict=True) if val is None]
@@ -897,7 +988,7 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
         if item.metric is None:
             raise ValueError(
                 f"{label}: statistical guardrail with 'variants' requires 'metric' "
-                "('conversion_rate', 'arpu', or 'ratio')."
+                f"({_METRICS_TEXT})."
             )
         _validate_sequential_tau(item.sequential_tau, inp.method, label)
         if item.test is not None and item.test not in GUARDRAIL_TESTS:
@@ -915,10 +1006,15 @@ def _validate_guardrail_item(inp: AnalysisInput, item: GuardrailInput) -> None:
                 "needs max_relative_change below 1; a fall of 100% or more leaves nothing to "
                 "rule out."
             )
-        _resolve_submetric_variants(inp.variants, item.variants, item.metric, label)
+        ordered, _, _ = _resolve_submetric_variants(inp.variants, item.variants, item.metric, label)
+        _validate_quantile_level(item.metric, item.quantile, inp.method, ordered, label)
     else:
         if item.metric is not None:
             raise ValueError(f"{label}: 'metric' requires 'variants' for a statistical guardrail.")
+        if item.quantile is not None:
+            raise ValueError(
+                f"{label}: 'quantile' requires 'variants' for a statistical guardrail."
+            )
         if item.sequential_tau is not None:
             raise ValueError(
                 f"{label}: 'sequential_tau' requires 'variants' for a statistical guardrail."
@@ -1195,7 +1291,7 @@ def validate_input(inp: AnalysisInput) -> None:
     if inp.method == "group-sequential":
         _validate_group_sequential_scope(inp)
     if inp.primary_metric not in SUPPORTED_METRICS:
-        raise ValueError("primary_metric must be 'conversion_rate', 'arpu', or 'ratio'.")
+        raise ValueError(f"primary_metric must be {_METRICS_TEXT}.")
     _validate_priors(inp)
     _validate_rope(inp)
 
@@ -1229,6 +1325,18 @@ def validate_input(inp: AnalysisInput) -> None:
             _check_revenue_sums(variant, "")
     elif inp.primary_metric == "ratio":
         _validate_variant_metrics(inp.variants, "ratio", "Primary metric")
+    elif inp.primary_metric == "quantile":
+        _validate_variant_metrics(inp.variants, "quantile", "Primary metric")
+        if inp.strata:
+            raise ValueError("Stratified analysis does not support primary_metric 'quantile'.")
+        if _has_cuped(inp.variants):
+            raise ValueError("CUPED covariate fields do not apply to primary_metric 'quantile'.")
+    for variant in inp.variants:
+        if inp.primary_metric != "quantile" and variant.values is not None:
+            raise ValueError(
+                f"'values' only applies to primary_metric 'quantile' ({variant.name})."
+            )
+    _validate_quantile_level(inp.primary_metric, inp.quantile, inp.method, inp.variants)
 
     _validate_strata(inp)
 
@@ -1254,9 +1362,24 @@ def validate_input(inp: AnalysisInput) -> None:
             raise ValueError("Secondary metric 'name' must be a non-empty string.")
         label = f"Secondary metric {sec.name!r}"
         _validate_sequential_tau(sec.sequential_tau, inp.method, label)
-        _resolve_submetric_variants(inp.variants, sec.variants, sec.metric, label)
+        ordered, _, _ = _resolve_submetric_variants(inp.variants, sec.variants, sec.metric, label)
+        _validate_quantile_level(sec.metric, sec.quantile, inp.method, ordered, label)
 
     _validate_look_id(inp.look_id)
+
+
+def _hashed(item: Any) -> Any:
+    """``asdict(item)`` without unset quantile fields or guardrail ``test``, so hashes of inputs
+    from before they existed are unchanged."""
+    out = asdict(item)
+    for key in ("values", "quantile", "test"):
+        if out.get(key) is None:
+            out.pop(key, None)
+    if isinstance(out.get("variants"), list):
+        for row in out["variants"]:
+            if row.get("values") is None:
+                row.pop("values", None)
+    return out
 
 
 def compute_input_hash(inp: AnalysisInput) -> str:
@@ -1295,13 +1418,9 @@ def compute_input_hash(inp: AnalysisInput) -> str:
         "alpha": inp.alpha,
         "sequential_tau": inp.sequential_tau,
         "correction": inp.correction,
-        "variants": [asdict(v) for v in inp.variants],
-        # An unset guardrail test is left out, so inputs from before it existed keep their hash.
-        "guardrails": [
-            {k: v for k, v in asdict(g).items() if k != "test" or v is not None}
-            for g in inp.guardrails
-        ],
-        "secondary_metrics": [asdict(s) for s in inp.secondary_metrics],
+        "variants": [_hashed(v) for v in inp.variants],
+        "guardrails": [_hashed(g) for g in inp.guardrails],
+        "secondary_metrics": [_hashed(s) for s in inp.secondary_metrics],
         "expected_split": inp.expected_split,
         "decision_policy": asdict(inp.decision_policy),
         "samples": inp.samples,
@@ -1312,8 +1431,10 @@ def compute_input_hash(inp: AnalysisInput) -> str:
     if inp.secondary_correction not in (None, "per_metric"):
         # Only the opt-in enters the hash, so per-metric runs keep the hashes they had.
         canonical_payload["secondary_correction"] = inp.secondary_correction
+    if inp.quantile is not None:
+        canonical_payload["quantile"] = inp.quantile
     if inp.strata:
-        canonical_payload["strata"] = [asdict(s) for s in inp.strata]
+        canonical_payload["strata"] = [_hashed(s) for s in inp.strata]
     if inp.covariate_names is not None:
         canonical_payload["covariate_names"] = list(inp.covariate_names)
     if inp.cross_fit_cuped is not None:

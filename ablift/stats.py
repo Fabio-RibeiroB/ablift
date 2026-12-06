@@ -489,6 +489,86 @@ def aggregated_arpu_tail_diagnostics(
     }
 
 
+# The bracketing order statistics of a sample quantile sit at the ranks of its 95% binomial
+# interval, whatever alpha the comparison uses: they estimate a standard error, not an interval.
+QUANTILE_BRACKET_Z = NormalDist().inv_cdf(0.975)
+# Fewest distinct values a tied bracket may hold (tie-free brackets always pass).
+QUANTILE_MIN_DISTINCT = 7
+
+
+def _quantile_bracket(n: int, p: float) -> tuple[int, int] | None:
+    """1-based ranks ``(L, U)`` of the order statistics bracketing the ``p``-quantile of ``n``
+    values, ``n p -/+ z sqrt(n p (1 - p))`` rounded outwards, or ``None`` when either falls
+    outside the sample."""
+    half = QUANTILE_BRACKET_Z * math.sqrt(n * p * (1.0 - p))
+    lo = math.floor(n * p - half)
+    hi = math.ceil(n * p + half)
+    return (lo, hi) if lo >= 1 and hi <= n else None
+
+
+def min_quantile_sample(p: float) -> int:
+    """Fewest values whose bracketing order statistics for the ``p``-quantile both exist."""
+    # L >= 1 needs n p - b sqrt(n) >= 1 and U <= n needs n (1 - p) - b sqrt(n) >= 0, with
+    # b = z sqrt(p (1 - p)): solve each for sqrt(n), then step past floating-point rounding.
+    b = QUANTILE_BRACKET_Z * math.sqrt(p * (1.0 - p))
+    root_lo = (b + math.sqrt(b * b + 4.0 * p)) / (2.0 * p)
+    root_hi = b / (1.0 - p)
+    n = max(2, math.ceil(max(root_lo, root_hi) ** 2) - 2)
+    while _quantile_bracket(n, p) is None:
+        n += 1
+    return n
+
+
+def quantile_and_variance(values: Any, p: float, *, label: str) -> tuple[float, float]:
+    """Sample ``p``-quantile of ``values`` and the asymptotic variance of that estimate.
+
+    The estimate interpolates linearly between order statistics (Hyndman-Fan type 7, the
+    default of NumPy, pandas, Excel's PERCENTILE.INC and SQL's percentile_cont). Its variance
+    is ``p (1 - p) / (n f(q)^2)``, with the density ``f`` at the quantile estimated from the
+    order statistics at the ranks of the quantile's 95% binomial interval: the standard error
+    is that interval's width over ``2 z`` (Deng, Knoblich & Lu 2018; Liu et al. 2019), a
+    Siddiqui-type sparsity estimate that needs only a sort. Rows are taken as independent
+    observations, one per randomization unit, from a distribution with a positive density at
+    the quantile.
+
+    Rounded values break that assumption when the bracket spans only a few distinct values:
+    the estimate then jumps between neighbouring values while the bracket stays narrow, and
+    at n = 1e6 integer-ms latency gives false positives about half the time. With at least
+    ``QUANTILE_MIN_DISTINCT`` distinct values in each bracket, simulated false-positive rates
+    are back at the nominal 5%, so fewer, when ties cause it, is an input error.
+    """
+    arr = np.asarray(values, dtype=float)
+    n = int(arr.size)
+    bracket = _quantile_bracket(n, p)
+    if bracket is None:
+        raise ValueError(
+            f"{label}: the {p:g} quantile needs at least {min_quantile_sample(p):,} values per "
+            f"arm to estimate its standard error, got {n:,}."
+        )
+    ordered = np.sort(arr)
+    lo, hi = bracket
+    window = ordered[lo - 1 : hi]
+    distinct = int(np.count_nonzero(np.diff(window))) + 1
+    if distinct < min(QUANTILE_MIN_DISTINCT, window.size):
+        shown = ", ".join(repr(float(v)) for v in np.unique(window))
+        raise ValueError(
+            f"{label}: the {p:g} quantile's standard error needs at least "
+            f"{QUANTILE_MIN_DISTINCT} distinct values around it, but the {window.size:,} values "
+            f"there take only {distinct} ({shown}). Values recorded too coarsely for this many "
+            "rows (latency in whole milliseconds over a million users, say) or a quantile in a "
+            "block of identical values cause this; record finer-grained values."
+        )
+    se = (float(window[-1]) - float(window[0])) / (2.0 * QUANTILE_BRACKET_Z)
+    var = se * se
+    if var < sys.float_info.min:
+        raise ValueError(
+            f"{label}: the values near the {p:g} quantile are too small to square without "
+            "losing precision. Rescale them (for example to a smaller unit); results do not "
+            "depend on the unit."
+        )
+    return float(np.quantile(ordered, p)), var
+
+
 # Resampled observations per bootstrap run (resamples x rows): about 10 s of CPU at the limit.
 MAX_BOOTSTRAP_DRAWS = 1_000_000_000
 

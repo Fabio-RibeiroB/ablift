@@ -46,7 +46,12 @@ from .parsing import (
     _split_arms,
     _unit_risk_flags,
 )
-from .stats import CupedArm, default_guardrail_sequential_tau, default_sequential_tau
+from .stats import (
+    CupedArm,
+    default_guardrail_sequential_tau,
+    default_sequential_tau,
+    quantile_and_variance,
+)
 
 if TYPE_CHECKING:
     from .state import TauPins
@@ -198,6 +203,7 @@ def _submetric_analysis_input(
     sequential_tau: float | None,
     correction: str | None = None,
     alpha: float | None = None,
+    quantile: float | None = None,
 ) -> AnalysisInput:
     return AnalysisInput(
         experiment_name=f"{inp.experiment_name}:{name}",
@@ -208,6 +214,7 @@ def _submetric_analysis_input(
         # A sub-metric has its own scale and unit: its own tau or its own default, never the
         # primary metric's. Likewise primary priors and ROPE never leak into sub-metrics.
         sequential_tau=sequential_tau,
+        quantile=quantile,
         correction=correction if correction is not None else inp.correction,
         decision_policy=inp.decision_policy,
         random_seed=inp.random_seed,
@@ -288,11 +295,16 @@ def _agresti_caffo(v: VariantInput) -> tuple[float, float]:
     return rate, rate * (1.0 - rate) / (v.visitors + 2)
 
 
-def _arm_mean_and_variance(v: VariantInput, metric: str) -> tuple[float, float] | None:
-    """An arm's mean and the variance of that mean, for a relative-margin contrast; ``None``
-    when the variance cannot be estimated."""
+def _arm_mean_and_variance(
+    v: VariantInput, metric: str, quantile: float | None = None
+) -> tuple[float, float] | None:
+    """An arm's mean (for a quantile metric, its sample ``quantile``) and the variance of that
+    estimate, for a relative-margin contrast; ``None`` when the variance cannot be estimated."""
     if metric == "ratio":
         return _ratio_mean_and_var(v)
+    if metric == "quantile":
+        assert quantile is not None
+        return quantile_and_variance(v.values, quantile, label=f"Variant {v.name!r}")
     if metric == "arpu":
         if v.visitors < 2:
             return None
@@ -349,12 +361,14 @@ def _sparse_at_ratio(control: VariantInput, treatment: VariantInput, k: float) -
     return min(cells) < 5.0
 
 
-def _control_sign_is_established(control: VariantInput, metric: str, level: float) -> bool:
+def _control_sign_is_established(
+    control: VariantInput, metric: str, level: float, quantile: float | None = None
+) -> bool:
     """Whether the control's mean is shown to be non-zero, one-sided at ``level`` in its own
     direction. A conversion rate cannot be negative, so its sign is always known."""
     if metric == "conversion_rate":
         return True
-    moments = _arm_mean_and_variance(control, metric)
+    moments = _arm_mean_and_variance(control, metric, quantile)
     if moments is None:
         return False
     mean, var = moments
@@ -369,6 +383,7 @@ def _relative_contrast_interval(
     k: float,
     level: float,
     tau: float | None,
+    quantile: float | None = None,
 ) -> tuple[float, float] | None:
     """Interval for ``treatment - k * control`` whose bounds are one-sided at ``level``.
 
@@ -399,7 +414,8 @@ def _relative_contrast_interval(
             se = _risk_ratio_score_se(control, treatment, k)
         df = None
     else:
-        c, t = _arm_mean_and_variance(control, metric), _arm_mean_and_variance(treatment, metric)
+        c = _arm_mean_and_variance(control, metric, quantile)
+        t = _arm_mean_and_variance(treatment, metric, quantile)
         if c is None or t is None:
             return None
         (c_mean, c_var), (t_mean, t_var) = c, t
@@ -465,6 +481,7 @@ def _evaluate_statistical_guardrail(
         sequential_tau=item.sequential_tau,
         correction="none",
         alpha=2.0 * level,
+        quantile=item.quantile,
     )
     limit = f"{item.max_relative_change * 100:.2f}%"
     control_is_zero = _control_mean_is_zero(control, item.metric)
@@ -572,14 +589,21 @@ def _evaluate_statistical_guardrail(
                 sign = 1.0 if direction == "decrease" else -1.0
                 k = 1.0 + sign * item.max_relative_change * math.copysign(1.0, effective_control)
                 ks = [k]
-                if not _control_sign_is_established(control, item.metric, level):
+                if not _control_sign_is_established(control, item.metric, level, item.quantile):
                     # |control| is control or -control, and the data do not say which: decide
                     # under both readings (k and 2 - k), so that a control near 0 cannot pick
                     # the reading that passes.
                     ks.append(2.0 - k)
                 intervals = [
                     _relative_contrast_interval(
-                        inp, item.metric, control, treatment, kk, level, comp.sequential_tau
+                        inp,
+                        item.metric,
+                        control,
+                        treatment,
+                        kk,
+                        level,
+                        comp.sequential_tau,
+                        item.quantile,
                     )
                     for kk in ks
                 ]
@@ -707,6 +731,7 @@ def evaluate_secondary_metrics(inp: AnalysisInput) -> list[SecondaryMetricResult
             metric=sec.metric,
             variants=ordered,
             sequential_tau=sec.sequential_tau,
+            quantile=sec.quantile,
         )
         comparisons, bayesian_arms = _run_metric_comparisons(sub_inp, control, treatments)
         results.append(SecondaryMetricResult(sec.name, sec.metric, comparisons, bayesian_arms))

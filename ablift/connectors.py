@@ -1131,6 +1131,11 @@ def _build_payload_from_row_level(
             "0/1 outcomes. Pass --primary-metric arpu, or omit it to choose from the data."
         )
 
+    if primary_metric == "quantile" and (stratum_col is not None or cov_cols):
+        raise UsageOptionError(
+            "--primary-metric quantile cannot be combined with stratified analysis "
+            "(--stratum-column) or CUPED (--covariate-column)."
+        )
     winsorize = defaults.get("winsorize")
     bootstrap_samples = defaults.get("bootstrap_samples")
     if primary_metric != "arpu":
@@ -1144,7 +1149,7 @@ def _build_payload_from_row_level(
     extra_interpretation: dict[str, Any] = {}
     variants: list[dict[str, Any]] = []
     strata_payload: list[dict[str, Any]] | None = None
-    if is_conversion:
+    if is_conversion and primary_metric != "quantile":
         # Every named row counts as a visitor; a blank outcome is a non-conversion.
         outcomes = table.columns[outcome_col].flags().astype(float)
         cov_mats: dict[str, np.ndarray] = {}
@@ -1249,17 +1254,26 @@ def _build_payload_from_row_level(
         else:
             arrays = raw_arrays
 
-        extra_interpretation["arpu_tail_diagnostics"] = row_level_tail_diagnostics(arrays)
+        if primary_metric != "quantile":
+            extra_interpretation["arpu_tail_diagnostics"] = row_level_tail_diagnostics(arrays)
 
         cuped_data = []
         for name, arr in arrays.items():
+            metric_fields: dict[str, Any] = (
+                # The quantile and its standard error need the values themselves.
+                {"values": arr.tolist()}
+                if primary_metric == "quantile"
+                else {
+                    "conversions": int(np.sum(arr > 0.0)),
+                    "revenue_sum": float(np.sum(arr)),
+                    "revenue_sum_squares": float(np.sum(arr * arr)),
+                }
+            )
             variant_obj = {
                 "name": name,
                 "is_control": is_control_by_name[name],
                 "visitors": int(arr.size),
-                "conversions": int(np.sum(arr > 0.0)),
-                "revenue_sum": float(np.sum(arr)),
-                "revenue_sum_squares": float(np.sum(arr * arr)),
+                **metric_fields,
             }
             if cov_cols:
                 x_mat = cov_mats[name]
@@ -1506,6 +1520,11 @@ def _build_payload_from_aggregated(
         else ("arpu" if revenue_cols is not None else "conversion_rate")
     )
     primary_metric = defaults.get("primary_metric") or inferred_metric
+    if primary_metric == "quantile":
+        raise ValueError(
+            "primary_metric 'quantile' needs row-level input (name, outcome [, is_control], one "
+            "row per unit): an aggregated table has no values to take a quantile of."
+        )
     if primary_metric == "arpu" and revenue_cols is None:
         raise ValueError(
             "primary_metric 'arpu' needs revenue_sum and revenue_sum_squares columns.\n"
@@ -1668,6 +1687,7 @@ def _build_final_payload(
         "alpha": defaults.get("alpha", 0.05),
         "correction": defaults.get("correction"),
         "sequential_tau": defaults.get("sequential_tau"),
+        "quantile": defaults.get("quantile"),
         "decision_thresholds": defaults.get("decision_thresholds"),
         "decision_policy": defaults.get("decision_policy"),
         "guardrails": defaults.get("guardrails", []),

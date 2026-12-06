@@ -36,6 +36,12 @@ for day in 1 2 3; do
     --report "$OUT_DIR/sequential_look${day}_report.md"
 done
 
+run analyze "$EX/latency_rows.csv" --method fixed --primary-metric quantile --quantile 0.95 \
+  --output "$OUT_DIR/latency_p95_output.json" --report "$OUT_DIR/latency_p95_report.md"
+
+run analyze "$EX/latency_guardrail.json" \
+  --output "$OUT_DIR/latency_guardrail_output.json" --report "$OUT_DIR/latency_guardrail_report.md"
+
 run analyze --input "$EX/warehouse_export.csv" \
   --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control \
   --output "$OUT_DIR/warehouse_export_output.json" --report "$OUT_DIR/warehouse_export_report.md"

@@ -28,6 +28,7 @@ from .stats import (
     e_bh_adjusted_p_values,
     e_value_threshold,
     fieller_interval,
+    quantile_and_variance,
     welch_fieller_df,
 )
 
@@ -154,8 +155,9 @@ def _frequentist_comparisons(
 
     ``sequential`` runs the always-valid mSPRT (Johari et al. 2017). ``fixed`` runs a
     two-proportion z-test (Fisher's exact test for sparse tables) with Newcombe intervals
-    for conversion rates, a Delta-method z-test for ratios, and Welch's t-test for ARPU and
-    every CUPED-adjusted metric.
+    for conversion rates, a Delta-method z-test for ratios, a z-test on order-statistic
+    standard errors for quantiles (``fixed`` only), and Welch's t-test for ARPU and every
+    CUPED-adjusted metric.
     """
     metric = inp.primary_metric
     correction = effective_correction(inp)
@@ -163,12 +165,17 @@ def _frequentist_comparisons(
     z_crit = NormalDist().inv_cdf(1.0 - alpha_adj / 2.0)
 
     def moments(v: VariantInput) -> tuple[float, float, int]:
-        """Mean, per-unit sample variance (for a ratio, the estimator's variance) and n."""
+        """Mean, per-unit sample variance (for a ratio or quantile, the estimator's variance)
+        and n."""
         if cuped_arms is not None:
             arm = cuped_arms[v.name]
             return arm.mean, arm.var, arm.n
         if metric == "ratio":
             return *_ratio_mean_and_var(v), v.visitors
+        if metric == "quantile":
+            assert inp.quantile is not None
+            label = f"Variant {v.name!r}"
+            return *quantile_and_variance(v.values, inp.quantile, label=label), v.visitors
         if metric == "arpu":
             return (
                 *mean_and_var_from_aggregates(
@@ -194,7 +201,8 @@ def _frequentist_comparisons(
         if metric == "conversion_rate":
             c_mean_var = _agresti_caffo_var(control.conversions, c_n)
         else:
-            c_mean_var = c_var if metric == "ratio" else c_var / c_n
+            # A ratio's or a quantile's variance is already that of its estimate.
+            c_mean_var = c_var if metric in {"ratio", "quantile"} else c_var / c_n
         denom_var = c_cov = c_mean_var
     else:
         c_mean_var = c_var / c_n
@@ -208,7 +216,9 @@ def _frequentist_comparisons(
         # The identity needs the residual variance before the degrees-of-freedom correction.
         resid_var = c_mean_var / arm.var_scale
         c_cov = (resid_var + denom_var - arm.theta_x_se**2) / 2.0
-    c_den, c_den_se = _unadjusted_control_mean(control, metric), math.sqrt(denom_var)
+    # A quantile is the control's estimate itself, with no unadjusted mean behind it.
+    c_den = c_mean if metric == "quantile" else _unadjusted_control_mean(control, metric)
+    c_den_se = math.sqrt(denom_var)
     # Compared as standard deviations: squares of these variances can underflow.
     if cuped_arms is not None and abs(c_cov) > (
         math.sqrt(resid_var) * math.sqrt(denom_var) * (1.0 + 1e-6) + 1e-9 * denom_var
@@ -300,6 +310,7 @@ def _frequentist_comparisons(
                 control,
                 metric,
                 (ci_low, ci_high),
+                c_den,
                 denom_var,
                 fieller_interval(diff, c_den, se, c_den_se, cov, q_seq),
             )
@@ -333,7 +344,8 @@ def _frequentist_comparisons(
                 raw_p, stat, _ = two_proportion_test(*counts)
             ci = newcombe_diff_ci(*counts, z_crit)
             t_part = _agresti_caffo_var(treatment.conversions, t_n)
-        elif cuped_arms is None and metric == "ratio":
+        elif cuped_arms is None and metric in {"ratio", "quantile"}:
+            # Both are asymptotically normal estimators with a variance per estimate.
             raw_p, stat, se = delta_ratio_z_test(c_mean, c_var, t_mean, t_var)
             ci = (diff, diff) if se <= 0.0 else (diff - z_crit * se, diff + z_crit * se)
             t_part = t_var
@@ -360,7 +372,9 @@ def _frequentist_comparisons(
             )
             rel_q = student_t_ppf(1.0 - alpha_adj / 2.0, rel_df)
         rel = fieller_interval(diff, c_den, math.sqrt(t_part + c_mean_var), c_den_se, cov, rel_q)
-        rel_low, rel_high = _relative_interval(control, metric, ci or (None, None), denom_var, rel)
+        rel_low, rel_high = _relative_interval(
+            control, metric, ci or (None, None), c_den, denom_var, rel
+        )
         out.append(
             _comparison(
                 control,
@@ -375,6 +389,7 @@ def _frequentist_comparisons(
                 ci_high=float(ci[1]) if ci is not None else None,
                 relative_ci_low=rel_low,
                 relative_ci_high=rel_high,
+                quantile=inp.quantile if metric == "quantile" else None,
             )
         )
     if inp.method != "group-sequential":

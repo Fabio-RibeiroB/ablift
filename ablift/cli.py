@@ -341,11 +341,21 @@ cli.add_command(power)
 @_option(
     METHOD,
     "--primary-metric",
-    type=click.Choice(["conversion_rate", "arpu", "ratio"]),
+    type=click.Choice(["conversion_rate", "arpu", "ratio", "quantile"]),
     default=None,
     help=(
-        "Primary metric override (applies to JSON, CSV/XLSX, and stdin inputs). "
-        "[default: conversion_rate]"
+        "Primary metric override (applies to JSON, CSV/XLSX, and stdin inputs). 'quantile' "
+        "needs row-level values, --quantile, and --method fixed. [default: conversion_rate]"
+    ),
+)
+@_option(
+    METHOD,
+    "--quantile",
+    type=float,
+    default=None,
+    help=(
+        "Quantile level in (0, 1) for --primary-metric quantile, e.g. 0.95 for p95 or 0.5 "
+        "for the median."
     ),
 )
 @_option(
@@ -664,6 +674,7 @@ def analyze(
     look_id: str | None,
     method: str | None,
     primary_metric: str | None,
+    quantile: float | None,
     validate_only: bool,
     aa: bool,
     aa_resamples: int | None,
@@ -769,6 +780,8 @@ def analyze(
         raise click.UsageError(
             "--winsorize must be a finite quantile strictly between 0.5 and 1.0 (e.g. 0.99)."
         )
+    if quantile is not None and (not math.isfinite(quantile) or not (0.0 < quantile < 1.0)):
+        raise click.UsageError("--quantile must be strictly between 0 and 1 (e.g. 0.95).")
     if bootstrap_samples is not None and bootstrap_samples < 100:
         raise click.UsageError("--bootstrap-samples must be an integer >= 100.")
     if cuped_folds is not None and cuped_folds < 2:
@@ -826,6 +839,7 @@ def analyze(
         "look_id": look_id,
         "method": method,
         "primary_metric": primary_metric,
+        "quantile": quantile,
         "winsorize": winsorize,
         "winsorize_covariates": winsorize_covariates or None,
         "bootstrap_samples": bootstrap_samples,

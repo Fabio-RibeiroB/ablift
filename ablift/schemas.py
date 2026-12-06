@@ -53,6 +53,18 @@ _E_VALUE_MAP = {
 }
 
 
+_QUANTILE_LEVEL_INPUT: dict[str, Any] = {
+    "type": ["number", "null"],
+    "exclusiveMinimum": 0,
+    "exclusiveMaximum": 1,
+    "default": None,
+    "description": (
+        "Quantile level for metric 'quantile' (0.95 for a p95, 0.5 for the median); required "
+        "then and rejected otherwise. Quantile metrics support method 'fixed' only."
+    ),
+}
+
+
 def _sequential_look_schema() -> dict[str, Any]:
     """One recorded look of a ``--state`` history (``looks[]`` and ``previous_looks[]``)."""
     return {
@@ -534,6 +546,18 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
                 "Required when metric is 'ratio'."
             ),
         },
+        "values": _nullable(
+            {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "number"},
+                "description": (
+                    "Row-level observations, one per randomization unit (for example each "
+                    "user's latency in ms). Required when metric is 'quantile', and only "
+                    "allowed then; visitors defaults to their count."
+                ),
+            }
+        ),
         "is_control": {
             "type": ["boolean", "null"] if submetric else "boolean",
             "description": (
@@ -615,12 +639,16 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
             }
         )
 
-    return {
+    schema: dict[str, Any] = {
         "type": "object",
         "properties": properties,
-        "required": ["name"] if submetric else ["name", "visitors"],
+        "required": ["name"],
         "additionalProperties": False,
     }
+    if not submetric:
+        # A quantile arm may give its values instead of visitors.
+        schema["anyOf"] = [{"required": ["visitors"]}, {"required": ["values"]}]
+    return schema
 
 
 def _ratio_component_schema(side: str) -> dict[str, Any]:
@@ -660,7 +688,7 @@ def _comparison_result_schema() -> dict[str, Any]:
         "properties": {
             "treatment": {"type": "string"},
             "control": {"type": "string"},
-            "metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+            "metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio", "quantile"]},
             "control_rate": {"type": "number"},
             "treatment_rate": {"type": "number"},
             "absolute_lift": {"type": "number"},
@@ -757,6 +785,16 @@ def _comparison_result_schema() -> dict[str, Any]:
                     "other metrics and for stratum-weighted overall rows."
                 ),
             },
+            "quantile": {
+                "type": ["number", "null"],
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 1,
+                "description": (
+                    "The quantile level compared (0.95 for a p95) when metric is 'quantile'; "
+                    "null otherwise. control_rate and treatment_rate are then the arms' sample "
+                    "quantiles."
+                ),
+            },
         },
         "required": [
             "treatment",
@@ -786,6 +824,7 @@ def _comparison_result_schema() -> dict[str, Any]:
             "relative_ci_high",
             "sequential_tau",
             "ratio_components",
+            "quantile",
         ],
         "additionalProperties": False,
     }
@@ -856,7 +895,11 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
                 "properties": {
                     "name": {"type": "string", "minLength": 1},
-                    "metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+                    "metric": {
+                        "type": "string",
+                        "enum": ["conversion_rate", "arpu", "ratio", "quantile"],
+                    },
+                    "quantile": _QUANTILE_LEVEL_INPUT,
                     "direction": {
                         "type": "string",
                         "enum": ["decrease", "increase"],
@@ -910,7 +953,11 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
                 "properties": {
                     "name": {"type": "string", "minLength": 1},
-                    "metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+                    "metric": {
+                        "type": "string",
+                        "enum": ["conversion_rate", "arpu", "ratio", "quantile"],
+                    },
+                    "quantile": _QUANTILE_LEVEL_INPUT,
                     "sequential_tau": {
                         "type": ["number", "null"],
                         "exclusiveMinimum": 0,
@@ -1061,10 +1108,14 @@ def build_analyze_input_schema() -> dict[str, Any]:
             },
             "primary_metric": {
                 "type": ["string", "null"],
-                "enum": ["conversion_rate", "arpu", "ratio", None],
+                "enum": ["conversion_rate", "arpu", "ratio", "quantile", None],
                 "default": "conversion_rate",
-                "description": "Primary metric model.",
+                "description": (
+                    "Primary metric model. 'quantile' needs top-level quantile, per-variant "
+                    "values, and method 'fixed'."
+                ),
             },
+            "quantile": _QUANTILE_LEVEL_INPUT,
             "alpha": {
                 "type": ["number", "null"],
                 "exclusiveMinimum": 0,
@@ -1315,7 +1366,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "properties": {
                     "primary_metric": {
                         "type": "string",
-                        "enum": ["conversion_rate", "arpu", "ratio"],
+                        "enum": ["conversion_rate", "arpu", "ratio", "quantile"],
                     },
                     "alpha": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
                     "multiple_comparisons": {
@@ -1640,7 +1691,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
-                    "metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+                    "metric": {
+                        "type": "string",
+                        "enum": ["conversion_rate", "arpu", "ratio", "quantile"],
+                    },
                     "comparisons": {
                         "type": "array",
                         "items": {"$ref": "#/$defs/ComparisonResult"},
@@ -2174,7 +2228,10 @@ def build_validate_output_schema() -> dict[str, Any]:
                 "type": "string",
                 "enum": ["bayesian", "sequential", "fixed", "group-sequential"],
             },
-            "primary_metric": {"type": "string", "enum": ["conversion_rate", "arpu", "ratio"]},
+            "primary_metric": {
+                "type": "string",
+                "enum": ["conversion_rate", "arpu", "ratio", "quantile"],
+            },
             "control_variant": {"type": "string"},
             "variants": {
                 "type": "array",

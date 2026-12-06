@@ -28,6 +28,13 @@ For heavy-tailed row-level ARPU data (e.g. whale-dominated revenue):
 
 Use `primary_metric: "ratio"` when your randomization unit (e.g. `visitors` / users) differs from the metric denominator — such as click-through rate (clicks / impressions), average order value (revenue / orders), or pages per session. `ablift` estimates the variance via the bivariate Delta method (Deng, Knoblich & Lu 2018) across randomization units so intra-user correlation is accounted for accurately across `bayesian`, `sequential`, and `fixed` modes, as well as statistical guardrails and secondary metrics.
 
+Use a **quantile metric** (`quantile`) when the metric is a percentile of a skewed per-unit value, such as p95 page-load latency or median time to first action. It compares the arms' sample quantiles at the level you choose (`0.95` for a p95, `0.5` for the median), so it needs the values themselves: row-level CSV/XLSX/stdin for the primary metric, or a `values` list per arm in JSON, for the primary metric, a secondary metric or a statistical guardrail. A quantile has no sufficient statistics like the sums the other metrics aggregate. Quantile metrics run under `--method fixed` only (any other method is an error), and assume one value per randomization unit; see [Quantile metrics](methods.md#quantile-metrics) for the interval and its limits.
+
+```bash
+ablift analyze examples/latency_rows.csv --method fixed --primary-metric quantile --quantile 0.95
+ablift analyze examples/latency_guardrail.json
+```
+
 For `primary_metric: "ratio"`, provide either:
 - **Row-level CSV/XLSX** (one row per randomization unit) with `--primary-metric ratio` and columns `name, numerator, denominator [, is_control]` (per-unit denominator may be `0`, e.g. users with zero orders)
 - **Aggregated JSON/CSV/XLSX** with per-variant sufficient statistics:
@@ -53,8 +60,9 @@ For analysis inputs:
 - variant names must be unique, non-empty strings
 - exactly 1 variant must have `is_control: true` (a JSON boolean; `"true"` as a string is rejected)
 - `method` must be `bayesian`, `sequential`, `fixed`, or `group-sequential` (which needs `--state` and, at the first look, `--max-n-total`; see [Group-sequential tests](methods.md#group-sequential-tests))
-- `primary_metric` must be `conversion_rate`, `arpu`, or `ratio`
+- `primary_metric` must be `conversion_rate`, `arpu`, `ratio`, or `quantile`
 - `visitors` must be a positive integer (at least `2` for `ratio`)
+- a `quantile` metric (primary, secondary or statistical guardrail) needs its level, `quantile` in `(0, 1)`, and `method: "fixed"`; each arm needs a non-empty `values` list of finite numbers (`visitors` defaults to their count and must equal it when given), enough of them to bracket the quantile (at least 8 for the median, 73 for p95, 381 for p99), and, when values tie, at least 7 distinct values around the quantile (see [ties and rounding](methods.md#quantile-metrics)). `values` is rejected for any other metric, and a quantile primary metric cannot be stratified or CUPED-adjusted
 - `conversions` must be a non-negative integer and cannot exceed `visitors`
 - `alpha` must be in `(0, 1)`; `sequential_tau` (top-level, per secondary metric or per statistical guardrail) must be a positive finite number, and is only valid for `sequential`
 - for `arpu`, each variant must also include `revenue_sum` and `revenue_sum_squares`, with `revenue_sum_squares` at least `revenue_sum**2 / visitors` (the sum of each user's squared revenue, not a variance); a shortfall beyond rounding is rejected
@@ -100,14 +108,15 @@ Top-level fields:
 - `experiment_name` (str)
 - `look_id` (optional non-empty str; CLI `--look-id`): caller-supplied identifier for this look, echoed in `analysis_settings.look_id` and excluded from `analysis_settings.input_hash`. With `method: "fixed"`, adds `fixed_horizon_peeking` to `risk_flags`; with `method: "bayesian"`, adds `bayesian_repeated_looks` (see [Repeated Bayesian looks](methods.md#repeated-bayesian-looks))
 - `method` (`"bayesian"`, `"sequential"`, `"fixed"`, or `"group-sequential"`)
-- `primary_metric` (`"conversion_rate"`, `"arpu"`, or `"ratio"`)
+- `primary_metric` (`"conversion_rate"`, `"arpu"`, `"ratio"`, or `"quantile"`)
+- `quantile` (float in `(0, 1)`; CLI `--quantile`): the quantile level, required when `primary_metric` is `"quantile"` and rejected otherwise
 - `alpha` (float, default `0.05`)
 - `correction` (optional: `"bonferroni"` (default), `"holm"`, `"bh"`, `"ebh"` or `"none"`; sequential, fixed and group-sequential only, `"ebh"` sequential only, and group-sequential `"bonferroni"` or `"none"` only; see [Multiple comparisons](methods.md#multiple-comparisons))
 - `sequential_tau` (optional float, sequential mode only; rejected for `bayesian` and `fixed`; default 10% of the average of the two arms' rates or means). It applies to the primary metric only; secondary metrics and statistical guardrails set their own
 - `variants` (list): exactly one row must include `"is_control": true`
 - `expected_split` (optional): expected traffic allocation weights for the SRM check, either as a list of positive numbers matching `variants` order (e.g. `[0.9, 0.1]` or `[90, 10]`) or an object mapping each variant name to a positive number (e.g. `{"control": 0.8, "v1": 0.2}`). Weights are normalized to sum to `1.0`. Defaults to an equal `1/k` split when omitted. Cannot be combined with per-variant `expected_share`.
 - `guardrails` (optional list): supports both **statistical per-variant guardrails** (`metric` + `variants`) and backwards-compatible **threshold guardrails** (`control` + `treatment` floats); a statistical guardrail takes an optional `test`, `"harm"` (default) or `"non_inferiority"`
-- `secondary_metrics` (optional list): additional `conversion_rate`, `arpu`, or `ratio` metrics evaluated with the same inference method for full-experiment readouts (informational only; never block recommendations)
+- `secondary_metrics` (optional list): additional `conversion_rate`, `arpu`, `ratio`, or `quantile` metrics evaluated with the same inference method for full-experiment readouts (informational only; never block recommendations)
 - `secondary_correction` (optional: `"per_metric"` (default) or `"bh"`; sequential and fixed only): `"bh"` controls the false discovery rate across every (secondary metric, treatment) pair, with Benjamini-Hochberg (fixed) or e-BH (sequential); see [Multiple comparisons](methods.md#multiple-comparisons)
 - `decision_policy` (optional, opt-in across all methods):
   - `enabled` (bool, default `false` when omitted)
@@ -169,13 +178,29 @@ Guardrails (`ablift example-input` prints a full multi-metric example). Statisti
 
   By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation instead of passing. Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority conversion guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
 
-- **Simple threshold guardrail** (backwards-compatible deterministic check comparing two point floats):
+- **Statistical quantile guardrail** (`fixed` only): for a percentile such as p95 latency, give each arm's row-level `values` and the level in `quantile`. By default the guardrail fails only when the data show the p95 rose by more than the allowed change, so a noisy 5.1% rise measured on a few hundred users passes, while a 7% rise measured on a million users per arm fails. `"test": "non_inferiority"` works for quantiles too. Each arm needs at least 73 values for a p95 (the example below is cut short; [examples/latency_guardrail.json](../examples/latency_guardrail.json) has a full input):
+
+```json
+{
+  "name": "p95_latency_ms",
+  "metric": "quantile",
+  "quantile": 0.95,
+  "direction": "decrease",
+  "max_relative_change": 0.05,
+  "variants": [
+    {"name": "control", "values": [412.0, 388.5, 1250.2, 297.4]},
+    {"name": "treatment_a", "values": [430.1, 395.0, 1302.7, 310.9]}
+  ]
+}
+```
+
+- **Simple threshold guardrail** (backwards-compatible deterministic check comparing two point floats, with no uncertainty; prefer a statistical quantile guardrail when you have the values):
 
 ```json
 {"name": "p95_latency_ms", "control": 420.0, "treatment": 430.0, "direction": "decrease", "max_relative_change": 0.05}
 ```
 
-Secondary metric entry (`metric` is `"conversion_rate"`, `"arpu"`, or `"ratio"`; `visitors` and `is_control` default to the matching primary variant):
+Secondary metric entry (`metric` is `"conversion_rate"`, `"arpu"`, `"ratio"`, or `"quantile"` with its `quantile` level and per-arm `values`; `visitors` and `is_control` default to the matching primary variant, and a quantile arm's `visitors` to its number of values):
 
 ```json
 {
@@ -266,6 +291,7 @@ Notes:
 - Without `--primary-metric`, outcomes that are all 0/1 are analysed as `conversion_rate` (the tool counts visitors and conversions per variant), and any other numbers as `arpu`, computed exactly from the rows (`revenue_sum` and `revenue_sum_squares` per variant).
 - A requested `--primary-metric` (or `primary_metric` in `[tool.ablift]`) is always honoured, so `--primary-metric arpu` analyses a count such as orders per user as a mean even on an early look where every value is 0 or 1. Pin it this way with `--state`, whose state file rejects a later switch of metric.
 - `--primary-metric conversion_rate` on outcomes other than 0/1 is a usage error (exit code 2).
+- With `--primary-metric quantile --quantile Q` (and `--method fixed`) the analysis compares each arm's sample `Q`-quantile of the outcome instead; rows with a blank outcome are skipped. It cannot be combined with `--covariate-column`, `--stratum-column`, `--winsorize`, or `--bootstrap-samples`, and an aggregated table is an error.
 - Rows are detected as row-level when the first column has repeated values.
 - Unless a boolean control column is present, the variant named `control` (any case) is the control, or the first variant to appear when no variant has that name.
 
@@ -370,6 +396,8 @@ Add `--validate-only` to check the panel and its [pre-flight diagnostics](method
 - [examples/arpu_bayesian.csv](../examples/arpu_bayesian.csv) and [examples/arpu_bayesian.xlsx](../examples/arpu_bayesian.xlsx): ARPU from aggregates
 - [examples/arpu_sequential.csv](../examples/arpu_sequential.csv): ARPU, use with `--method sequential`
 - [examples/warehouse_export.csv](../examples/warehouse_export.csv): a wide 10-column export, use with `--columns`
+- [examples/latency_rows.csv](../examples/latency_rows.csv): row-level page-load latency, use with `--method fixed --primary-metric quantile --quantile 0.95`
+- [examples/latency_guardrail.json](../examples/latency_guardrail.json): a conversion test with a statistical p95 latency guardrail
 - [examples/duration_inputs.csv](../examples/duration_inputs.csv) and [examples/duration_inputs.xlsx](../examples/duration_inputs.xlsx): conversion-rate duration assumptions
 - [examples/duration_arpu.csv](../examples/duration_arpu.csv): ARPU duration assumptions
 - [examples/cluster_accounts.csv](../examples/cluster_accounts.csv): a cluster-randomized test, one row per account, use with `--columns variant=arm,numerator=converted_users,denominator=users,unit=account_id` (see [Cluster-randomized tests](methods.md#cluster-randomized-tests))

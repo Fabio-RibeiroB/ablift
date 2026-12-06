@@ -382,6 +382,18 @@ def test_blank_arpu_outcomes_are_not_reassigned(tmp_path):
     assert data["aa_check"]["resampling"]["arm_sizes"] == {"treatment": 20, "control": 20}
 
 
+def test_blank_quantile_outcomes_are_not_reassigned(tmp_path):
+    rng = np.random.default_rng(4)
+    rows = [
+        f"{'control' if i % 2 else 'treatment'},{'' if i >= 200 else f'{v:.6f}'}"
+        for i, v in enumerate(rng.lognormal(5.0, 0.6, 400))
+    ]
+    path = _write_rows(tmp_path / "blanks.csv", "variant,latency_ms", rows)
+    args = ["--primary-metric", "quantile", "--quantile", "0.5"]
+    data = _run([path, "--method", "fixed", *args, "--aa", "--aa-resamples", "100"])
+    assert data["aa_check"]["resampling"]["arm_sizes"] == {"treatment": 100, "control": 100}
+
+
 def test_project_config_seed_seeds_fixed_resampling(tmp_path, monkeypatch):
     path = _revenue_csv(tmp_path, n=400)
     (tmp_path / "pyproject.toml").write_text("[tool.ablift]\nrandom_seed = 123\n")

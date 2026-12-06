@@ -132,7 +132,14 @@ def _fmt_exec_loss(value: float | None, metric: str) -> str:
     return "< 0.0001"
 
 
-def _metric_plain_name(metric: str) -> str:
+def _quantile_label(quantile: float | None) -> str:
+    """``p95`` for the 0.95 quantile, ``p99.9`` for 0.999."""
+    return "quantile" if quantile is None else f"p{quantile * 100:.10g}"
+
+
+def _metric_plain_name(metric: str, quantile: float | None = None) -> str:
+    if metric == "quantile":
+        return _quantile_label(quantile)
     return {
         "conversion_rate": "conversion rate",
         "arpu": "ARPU",
@@ -409,7 +416,7 @@ def _exec_lift_bullet(
         return "- **Lift**: No variant comparisons available."
 
     metric = focal.metric
-    metric_name = _metric_plain_name(metric)
+    metric_name = _metric_plain_name(metric, focal.quantile)
     trt_disp = _fmt_exec_rate(focal.treatment_rate, metric)
     ctrl_disp = _fmt_exec_rate(focal.control_rate, metric)
     abs_disp = _fmt_exec_delta(focal.absolute_lift, metric)
@@ -779,7 +786,9 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
         treatment_display = _fmt_pct(comp.treatment_rate)
         abs_lift_display = _fmt_pct(comp.absolute_lift)
     else:
-        metric_label = "Ratio" if comp.metric == "ratio" else "ARPU"
+        metric_label = {"ratio": "Ratio", "quantile": _quantile_label(comp.quantile)}.get(
+            comp.metric, "ARPU"
+        )
         control_display = _fmt_float(comp.control_rate, 6)
         treatment_display = _fmt_float(comp.treatment_rate, 6)
         abs_lift_display = _fmt_float(comp.absolute_lift, 6)

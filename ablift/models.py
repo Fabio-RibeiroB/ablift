@@ -24,6 +24,8 @@ class VariantInput:
     covariate_sums: list[float] | None = None
     covariate_gram: list[list[float]] | None = None
     outcome_covariate_sums: list[float] | None = None
+    # Row-level observations for a quantile metric, one per randomization unit.
+    values: list[float] | None = None
 
 
 @dataclass
@@ -41,6 +43,8 @@ class GuardrailInput:
     # Statistical guardrails only: "harm" (the default when None) fails on a proven
     # regression; "non_inferiority" passes only when the data rule one out (issue #172).
     test: str | None = None
+    # Quantile level in (0, 1) when metric is 'quantile' (0.95 for a p95).
+    quantile: float | None = None
 
 
 GUARDRAIL_TESTS = ("harm", "non_inferiority")
@@ -56,6 +60,8 @@ class SecondaryMetricInput:
     variants: list[VariantInput]
     # As GuardrailInput.sequential_tau.
     sequential_tau: float | None = None
+    # As GuardrailInput.quantile.
+    quantile: float | None = None
 
 
 DEFAULT_MAX_EXPECTED_LOSS = 0.001
@@ -148,6 +154,8 @@ class AnalysisInput:
     primary_metric: str = "conversion_rate"
     alpha: float = 0.05
     sequential_tau: float | None = None
+    # Quantile level in (0, 1) when primary_metric is 'quantile'.
+    quantile: float | None = None
     # None means the method's default: bonferroni for sequential/fixed, none for bayesian.
     correction: str | None = None
     guardrails: list[GuardrailInput] = field(default_factory=list)
@@ -246,6 +254,8 @@ class ComparisonResult:
     sequential_tau: float | None = None
     # Ratio metrics only: which side of the ratio moved (per-unit means of each side).
     ratio_components: RatioComponents | None = None
+    # The quantile level compared (0.95 for a p95); None unless metric is 'quantile'.
+    quantile: float | None = None
 
 
 @dataclass

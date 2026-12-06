@@ -52,6 +52,10 @@ def _control_mean_is_zero(control: VariantInput, metric: str) -> bool:
     """
     if metric == "conversion_rate":
         return control.conversions == 0
+    if metric == "quantile":
+        # A quantile is one of the values, not a sum, so it has no rounding residue: callers
+        # compare the estimate (``control_rate``) itself with 0.
+        return False
     n = control.visitors
     if metric == "ratio":
         total = float(control.numerator_sum or 0.0)
@@ -126,22 +130,22 @@ def _relative_interval(
     control: VariantInput,
     metric: str,
     absolute: tuple[float | None, float | None],
+    den: float,
     denom_var: float,
     fieller: tuple[float, float] | None,
 ) -> tuple[float | None, float | None]:
     """Interval for ``absolute_lift / |unadjusted control mean|``, or ``(None, None)``.
 
     ``fieller`` is the interval for ``absolute_lift / den`` (``None`` when unbounded), where
-    ``den`` is the unadjusted control mean with variance ``denom_var``, and ``absolute`` is the
-    absolute interval. ``None`` when that interval is missing, when the control mean is 0, or
-    when the Fieller set is unbounded because the control's own interval contains 0 (the
-    Bayesian rule). A control mean known exactly leaves only ``absolute`` divided by
-    ``|control|``.
+    ``den`` is the unadjusted control mean (for a quantile, the control's sample quantile) with
+    variance ``denom_var``, and ``absolute`` is the absolute interval. ``None`` when that
+    interval is missing, when the control mean is 0, or when the Fieller set is unbounded
+    because the control's own interval contains 0 (the Bayesian rule). A control mean known
+    exactly leaves only ``absolute`` divided by ``|control|``.
     """
     low, high = absolute
     if low is None or high is None or _control_mean_is_zero(control, metric):
         return None, None
-    den = _unadjusted_control_mean(control, metric)
     if denom_var <= 0.0:
         bounds: tuple[float, float] | None = (low / abs(den), high / abs(den))
     else:
@@ -162,7 +166,13 @@ def _comparison(
     **stats: Any,
 ) -> ComparisonResult:
     diff = treatment_rate - control_rate
-    stats.setdefault("relative_lift", _relative_for_control(diff, control, metric))
+    if "relative_lift" not in stats:
+        # A quantile is the control's estimate itself, with no unadjusted mean behind it.
+        stats["relative_lift"] = (
+            _relative(diff, control_rate)
+            if metric == "quantile"
+            else _relative_for_control(diff, control, metric)
+        )
     if metric == "ratio":
         stats.setdefault("ratio_components", _ratio_components(control, treatment))
     return ComparisonResult(
