@@ -912,6 +912,60 @@ def _drop_comparison(state: dict) -> None:
     del state["looks"][0]["comparisons"]["B"]
 
 
+class TestContradictoryTau:
+    """A look's tau that contradicts the pinned tau is a corrupt state file (#252)."""
+
+    def _edited(self, tmp_path: Path, days: tuple[int, ...], look: int) -> bytes:
+        for day in days:
+            run_demo_look(tmp_path, day)
+        state = read_demo_state(tmp_path)
+        state["looks"][look]["comparisons"]["new_checkout"]["sequential_tau"] = 0.5
+        path = tmp_path / "checkout.state.json"
+        path.write_text(json.dumps(state), encoding="utf-8")
+        return path.read_bytes()
+
+    @pytest.mark.parametrize("extra", [(), ("--validate-only",)])
+    def test_a_later_look_with_another_tau_is_rejected(self, tmp_path, extra):
+        before = self._edited(tmp_path, (1, 2), look=1)
+        root = Path(__file__).resolve().parents[1]
+        result = CliRunner().invoke(
+            cli,
+            [
+                "analyze",
+                str(root / "examples" / "sequential_looks" / "day3.csv"),
+                "--method",
+                "sequential",
+                "--no-config",
+                "--experiment-name",
+                "checkout",
+                "--state",
+                str(tmp_path / "checkout.state.json"),
+                *extra,
+            ],
+        )
+        assert_clean_failure(
+            result, 1, "not a usable ablift state file", "looks[1]", "sequential_tau"
+        )
+        assert (tmp_path / "checkout.state.json").read_bytes() == before
+
+    def test_a_pinned_tau_no_look_ran_with_is_rejected(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1))
+        state = read_state(tmp_path)
+        state["looks"][0]["comparisons"]["B"]["sequential_tau"] = 0.5
+        (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
+        assert_clean_failure(
+            run_look(tmp_path, LOOK_2), 1, "not a usable ablift state file", "sequential_tau"
+        )
+
+    def test_a_forced_look_may_change_tau(self, tmp_path):
+        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
+        ok(run_look(tmp_path, LOOK_2, "--sequential-tau", "0.01", "--force"))
+        ok(run_look(tmp_path, LOOK_3))
+        assert [
+            look["comparisons"]["B"]["sequential_tau"] for look in read_state(tmp_path)["looks"]
+        ] == [0.004, 0.01, 0.004]
+
+
 class TestLoaderHardening:
     @pytest.mark.parametrize(
         ("tamper", "needle"),
