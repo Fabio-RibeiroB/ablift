@@ -388,6 +388,10 @@ def _reject_row_only_options_for_json(merged_defaults: dict[str, Any]) -> None:
             "--cuped-folds requires row-level CSV/XLSX input with --covariate-column; "
             "aggregated JSON inputs have no rows to cross-fit."
         )
+    if merged_defaults.get("cuped_missing") not in (None, "error"):
+        raise UsageOptionError(
+            "--cuped-missing applies only to row-level CSV/XLSX input with --covariate-column."
+        )
     if merged_defaults.get("stratum_column") is not None:
         raise UsageOptionError(
             "--stratum-column applies to CSV/XLSX input; for JSON inputs, supply top-level 'strata'."

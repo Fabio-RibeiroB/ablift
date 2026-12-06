@@ -251,8 +251,10 @@ class LookHistory:
                 out.append(f"{field}: {before!r} in the state file, {now[field]!r} now{hint}")
         # Absent in files written without CUPED, or before these settings were recorded.
         before, current = self._data.get("cuped_settings"), _cuped_settings(inp)
-        if before is not None and current is not None and _cuped_changed(before, current):
-            out.append(f"cuped_settings: {before!r} in the state file, {current!r} now")
+        if before is not None and current is not None:
+            added = _new_missing_indicators(before, current, inp)
+            if _cuped_changed(before, _without_covariates(current, added)):
+                out.append(f"cuped_settings: {before!r} in the state file, {current!r} now")
         treatments = [v.name for v in inp.variants if not v.is_control]
         if set(treatments) != set(self._data["treatments"]):
             out.append(
@@ -455,6 +457,16 @@ class LookHistory:
                 data["cuped_settings"] = settings
         else:
             data = {**self._data, "looks": list(self.looks)}
+            # A look that added a missing indicator records it, so a later look without it
+            # is a mismatch.
+            before, settings = data.get("cuped_settings"), _cuped_settings(inp)
+            if (
+                not self.forced
+                and before is not None
+                and settings is not None
+                and _new_missing_indicators(before, settings, inp)
+            ):
+                data["cuped_settings"] = settings
         # A pinned tau is kept; one still unpinned (null) takes this look's when it is pinnable.
         # A treatment added by a forced look gets its own.
         taus = dict(data["sequential_tau"])
@@ -547,6 +559,31 @@ def _cuped_changed(before: dict[str, Any], current: dict[str, Any]) -> bool:
     unnamed = before["covariates"] is None or current["covariates"] is None
     keys = [k for k in _CUPED_SETTINGS_FIELDS if not (unnamed and k == "covariates")]
     return any(before[k] != current[k] for k in keys)
+
+
+def _new_missing_indicators(
+    before: dict[str, Any], current: dict[str, Any], inp: AnalysisInput
+) -> set[str]:
+    """The ``--cuped-missing`` indicators this look adds to the covariates the state file lists.
+
+    A covariate gets its ``<column>_missing`` indicator at the first look with a blank in it.
+    Earlier looks had none (a blank fails without the option and adds the indicator with
+    it), so there the indicator would have been a constant 0, which CUPED gives no weight:
+    theta and the adjusted means are the ones the earlier looks would have had with it. Only
+    the variance's small-sample factor (N - K) / (N - K - rank) moves, by about 1 / (N - K).
+    """
+    missing = inp.input_interpretation.get("cuped_missing")
+    if missing is None or before["covariates"] is None or current["covariates"] is None:
+        return set()
+    generated = {c["indicator"] for c in missing["covariates"].values()} - {None}
+    return generated - set(before["covariates"])
+
+
+def _without_covariates(settings: dict[str, Any], names: set[str]) -> dict[str, Any]:
+    if not names:
+        return settings
+    kept = [c for c in settings["covariates"] if c not in names]
+    return {**settings, "covariates": kept, "n_covariates": settings["n_covariates"] - len(names)}
 
 
 def _sign(value: float) -> int:

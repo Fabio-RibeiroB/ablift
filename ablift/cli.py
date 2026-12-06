@@ -408,6 +408,16 @@ cli.add_command(power)
     ),
 )
 @_option(
+    VR,
+    "--cuped-missing",
+    type=click.Choice(["error", "indicator"]),
+    default=None,
+    help=(
+        "What to do with blank row-level covariate cells: 'error', or 'indicator' to fill them "
+        "with 0 and add a 0/1 covariate marking them (missing-indicator CUPED). [default: error]"
+    ),
+)
+@_option(
     RECS,
     "--recommend/--no-recommend",
     "recommend",
@@ -609,6 +619,7 @@ def analyze(
     bootstrap_samples: int | None,
     covariate_column: str | None,
     cuped_folds: int | None,
+    cuped_missing: str | None,
     recommend: bool | None,
     prob_threshold: float | None,
     max_expected_loss: float | None,
@@ -753,6 +764,7 @@ def analyze(
         "bootstrap_samples": bootstrap_samples,
         "covariate_column": covariate_column,
         "cuped_folds": cuped_folds,
+        "cuped_missing": cuped_missing,
         "stratum_column": stratum_column,
         "columns": columns,
         "decision_policy": decision_policy,
