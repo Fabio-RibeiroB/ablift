@@ -591,7 +591,12 @@ def recommend(
                 f"Bayesian confidence or expected loss thresholds were not met.{excluded_note}"
             ),
             decision_confidence=float(leading_prob),
-            next_best_action="Collect more samples until decision thresholds are reached.",
+            # Stopping at the first look that meets the thresholds ships null changes far more
+            # often than deciding once (#176), so the advice names a single planned look.
+            next_best_action=(
+                "Decide once at a sample size planned in advance (ablift duration --method "
+                "bayesian); for repeated looks use --method sequential --state."
+            ),
             risk_flags=risk_flags,
         )
 

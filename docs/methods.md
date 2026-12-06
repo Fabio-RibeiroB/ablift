@@ -97,6 +97,12 @@ Set one or neither. Both at once is an error: exit `2` for both CLI flags or bot
 - **Reported settings:** `analysis_settings.decision_policy.thresholds` records `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` (`null` when absolute) and `max_expected_loss`, the absolute cutoff actually applied.
 - **Planning:** `ablift duration --method bayesian --max-relative-expected-loss` applies the fraction to the planned baseline (`|baseline_rate|` or `|baseline_mean|`), which is the cutoff `analyze` uses when the control comes in at that baseline. The plan's `assumptions` report the same three fields.
 
+## Repeated Bayesian looks
+
+The posterior is a correct summary of the data at every look, whenever you stop. What the decision thresholds (`bayes_prob_beats_control`, `max_expected_loss`) do not carry is a frequentist error rate across looks: they were set for one decision at a planned sample size, and a rule that ships at the first look where they hold ships null changes much more often. In an A/A simulation (5% conversion in both arms, 1,000 users per arm per day, a look every day for 28 days, default thresholds), deciding once on day 28 shipped 5.3% of experiments, and shipping at the first look that met the thresholds shipped 21.2%. Optional stopping leaves a Bayesian conclusion intact only when the prior matches the distribution true effects are drawn from (Rouder 2014; Deng, Lu & Chen 2016); the default `Beta(1, 1)` is not that distribution (de Heide & Grünwald 2021).
+
+So `--look-id` (or JSON `look_id`) with `--method bayesian` adds `bayesian_repeated_looks` to `risk_flags`, and the opt-in `continue_collecting_data` recommendation advises one decision at a sample size planned with `ablift duration --method bayesian` rather than collecting until the thresholds are met. For interim looks, use `--method sequential --state` (see [Sequential looks](#sequential-looks---state)), whose always-valid test keeps its error rate however often you look.
+
 ## Bayesian priors and ROPE
 
 Bayesian analyses support custom conjugate priors and an optional Region of Practical Equivalence (ROPE) on the primary metric (see [Inputs](inputs.md) for JSON, CLI, and `[tool.ablift]` configuration).

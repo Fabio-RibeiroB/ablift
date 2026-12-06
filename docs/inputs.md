@@ -97,7 +97,7 @@ Internal field meanings:
 
 Top-level fields:
 - `experiment_name` (str)
-- `look_id` (optional non-empty str; CLI `--look-id`): caller-supplied identifier for this look, echoed in `analysis_settings.look_id` and excluded from `analysis_settings.input_hash`. With `method: "fixed"`, adds `fixed_horizon_peeking` to `risk_flags`
+- `look_id` (optional non-empty str; CLI `--look-id`): caller-supplied identifier for this look, echoed in `analysis_settings.look_id` and excluded from `analysis_settings.input_hash`. With `method: "fixed"`, adds `fixed_horizon_peeking` to `risk_flags`; with `method: "bayesian"`, adds `bayesian_repeated_looks` (see [Repeated Bayesian looks](methods.md#repeated-bayesian-looks))
 - `method` (`"bayesian"`, `"sequential"`, or `"fixed"`)
 - `primary_metric` (`"conversion_rate"`, `"arpu"`, or `"ratio"`)
 - `alpha` (float, default `0.05`)
