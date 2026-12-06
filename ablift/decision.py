@@ -760,9 +760,13 @@ def _assignment_imbalance(
 
 
 # What each frequentist method's adjusted p-value is. A method missing here must fail rather
-# than borrow another's label: a group-sequential p-value is neither fixed-horizon nor always
-# valid.
-_FREQUENTIST_EVIDENCE_KIND = {"fixed": "p_value", "sequential": "always_valid_p_value"}
+# than borrow another's label. A group-sequential p-value is neither fixed-horizon nor always
+# valid: it is the repeated p-value from the alpha-spending boundary, valid at the planned looks.
+_FREQUENTIST_EVIDENCE_KIND = {
+    "fixed": "p_value",
+    "sequential": "always_valid_p_value",
+    "group-sequential": "repeated_p_value",
+}
 
 
 def _frequentist_evidence_kind(method: str) -> str:

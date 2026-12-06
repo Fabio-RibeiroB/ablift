@@ -15,7 +15,7 @@ from click.testing import CliRunner
 from test_schema import validate_json_schema
 
 from ablift.cli import cli
-from ablift.decision import recommend
+from ablift.decision import _FREQUENTIST_EVIDENCE_KIND, _frequentist_evidence_kind, recommend
 from ablift.engine import analyze, parse_payload
 from ablift.models import AnalysisResult
 from ablift.schemas import get_schema
@@ -130,6 +130,15 @@ def test_an_unlabelled_method_cannot_borrow_a_p_value_kind():
     res = analyze(inp)
     with pytest.raises(ValueError, match="group_sequential"):
         recommend(replace(inp, method="group_sequential"), res.comparisons, True, res.srm)
+
+
+def test_group_sequential_evidence_is_a_repeated_p_value_not_an_always_valid_one():
+    # Its p-value comes from the alpha-spending boundary: valid at the planned looks only.
+    assert _frequentist_evidence_kind("group-sequential") == "repeated_p_value"
+    assert len(set(_FREQUENTIST_EVIDENCE_KIND.values())) == len(_FREQUENTIST_EVIDENCE_KIND)
+    out = run("sequential", (100_000, 4_000), (100_000, 4_600)).to_dict()
+    out["recommendation"]["evidence"] = {"kind": "repeated_p_value", "value": 0.01}
+    assert validate_json_schema(out, get_schema("analyze-output")) == []
 
 
 @pytest.mark.parametrize("method", ["bayesian", "sequential", "fixed"])

@@ -125,6 +125,7 @@ By default each secondary metric is corrected only across its own treatments, so
   - `probability_beats_control`: a Bayesian posterior probability (0 to 1) that the treatment beats control. This is the only kind you may read as "chance the treatment is better".
   - `p_value`: the adjusted fixed-horizon p-value from `comparisons`.
   - `always_valid_p_value`: the adjusted always-valid (mSPRT) p-value from `comparisons`; it follows the running max e-value under `--state`.
+  - `repeated_p_value`: the adjusted repeated p-value from the group-sequential alpha-spending boundary, valid at the planned looks but not always valid. Reserved for now: `--method group-sequential` does not support `--recommend` yet.
   - `srm_p_value`: the SRM chi-square p-value (`srm.p_value`).
   - `rule`: a failed guardrail, unit check or balance check (stratum SRM, covariate imbalance) decided the action, not one statistic; `value` is `null`, and the details are in `rationale`, `guardrails` and `risk_flags`.
 

@@ -289,7 +289,7 @@ class DecisionEvidence:
 
     ``kind`` is ``probability_beats_control`` (a Bayesian posterior probability),
     ``p_value`` (fixed-horizon, adjusted), ``always_valid_p_value`` (sequential, adjusted),
-    ``srm_p_value`` (the SRM chi-square test), or ``rule`` (a failed guardrail, unit check or
+    ``repeated_p_value`` (group-sequential, adjusted), ``srm_p_value`` (the SRM chi-square test), or ``rule`` (a failed guardrail, unit check or
     balance check decided the action, not one statistic; ``value`` is ``None``). A p-value is
     never the probability that the effect is real.
     """

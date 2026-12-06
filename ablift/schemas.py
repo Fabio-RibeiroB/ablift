@@ -1657,9 +1657,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "description": (
                     "The statistic the recommendation was decided on, labelled with what kind "
                     "of number it is. 'probability_beats_control' is a Bayesian posterior "
-                    "probability that the treatment beats control. 'p_value' (fixed-horizon) "
-                    "and 'always_valid_p_value' (sequential) are adjusted p-values from "
-                    "'comparisons'; 'srm_p_value' is the SRM test's. A p-value is not the "
+                    "probability that the treatment beats control. 'p_value' (fixed-horizon), "
+                    "'always_valid_p_value' (sequential) and 'repeated_p_value' "
+                    "(group-sequential, from the alpha-spending boundary) are adjusted p-values "
+                    "from 'comparisons'; 'srm_p_value' is the SRM test's. A p-value is not the "
                     "probability that the effect is real. 'rule' means a failed guardrail, unit "
                     "check or balance check decided the action, not one statistic; its value is "
                     "null and the details are in 'rationale', 'guardrails' and 'risk_flags'."
@@ -1673,6 +1674,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                     "probability_beats_control",
                                     "p_value",
                                     "always_valid_p_value",
+                                    "repeated_p_value",
                                     "srm_p_value",
                                 ],
                             },
