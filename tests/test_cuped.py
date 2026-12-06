@@ -676,7 +676,7 @@ class TestCupedRowLevelAndCli:
             ],
         )
         assert res_name.exit_code == 0, res_name.output
-        out_name = json.loads(res_name.output)
+        out_name = json.loads(res_name.stdout)
 
         res_idx = runner.invoke(
             cli,
@@ -691,7 +691,7 @@ class TestCupedRowLevelAndCli:
             ],
         )
         assert res_idx.exit_code == 0, res_idx.output
-        out_idx = json.loads(res_idx.output)
+        out_idx = json.loads(res_idx.stdout)
 
         # Direct JSON aggregates must match row-level CSV to floating-point precision
         json_res = analyze(
@@ -761,7 +761,7 @@ class TestCupedRowLevelAndCli:
             ],
         )
         assert res.exit_code == 0, res.output
-        out = json.loads(res.output)
+        out = json.loads(res.stdout)
         assert out["control_variant"] == "control"
         assert out["analysis_settings"]["primary_metric"] == "conversion_rate"
         assert (
@@ -805,7 +805,7 @@ class TestCupedRowLevelAndCli:
             ],
         )
         assert res.exit_code == 0, res.output
-        out = json.loads(res.output)
+        out = json.loads(res.stdout)
         interp = out["analysis_settings"]["input_interpretation"]
         assert "winsorization" in interp
         assert interp["cuped"]["enabled"] is True

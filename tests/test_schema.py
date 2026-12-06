@@ -167,7 +167,7 @@ class SchemaCliTests(unittest.TestCase):
         for name in SCHEMA_NAMES:
             res = self.runner.invoke(cli, ["schema", name])
             self.assertEqual(res.exit_code, 0, res.output)
-            doc = json.loads(res.output)
+            doc = json.loads(res.stdout)
             self.assertEqual(doc["$schema"], JSON_SCHEMA_DRAFT)
             self.assertIn("$id", doc)
             self.assertIn(f"v{SCHEMA_VERSION}", doc["$id"])
@@ -176,7 +176,7 @@ class SchemaCliTests(unittest.TestCase):
     def test_schema_all_emits_every_contract(self):
         res = self.runner.invoke(cli, ["schema", "--all"])
         self.assertEqual(res.exit_code, 0, res.output)
-        bundle = json.loads(res.output)
+        bundle = json.loads(res.stdout)
         self.assertEqual(bundle["schema_version"], SCHEMA_VERSION)
         self.assertEqual(tuple(bundle["schemas"].keys()), SCHEMA_NAMES)
         for name in SCHEMA_NAMES:
@@ -227,14 +227,14 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
     def test_example_input_and_its_analyze_output_validate(self):
         ex = self.runner.invoke(cli, ["example-input"])
         self.assertEqual(ex.exit_code, 0, ex.output)
-        example_payload = json.loads(ex.output)
+        example_payload = json.loads(ex.stdout)
         self._assert_valid(example_payload, "analyze-input")
 
         an = self.runner.invoke(
             cli, ["analyze", "--input", "-", "--samples", "2000"], input=ex.output
         )
         self.assertEqual(an.exit_code, 0, an.output)
-        self._assert_valid(json.loads(an.output), "analyze-output")
+        self._assert_valid(json.loads(an.stdout), "analyze-output")
 
     def test_analyze_inputs_and_outputs_all_methods_and_metrics(self):
         abn_conv = {
@@ -316,7 +316,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
                 cli, ["analyze", "--input", "-", *extra_args], input=json.dumps(payload)
             )
             self.assertEqual(res.exit_code, 0, f"{extra_args}: {res.output}")
-            self._assert_valid(json.loads(res.output), "analyze-output")
+            self._assert_valid(json.loads(res.stdout), "analyze-output")
 
         # ARPU primary metric with expected_share across all three methods
         arpu_payload = {
@@ -351,7 +351,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
                 p.pop("samples", None)
             res = self.runner.invoke(cli, ["analyze", "--input", "-"], input=json.dumps(p))
             self.assertEqual(res.exit_code, 0, f"{method}: {res.output}")
-            self._assert_valid(json.loads(res.output), "analyze-output")
+            self._assert_valid(json.loads(res.stdout), "analyze-output")
 
     def test_duration_inputs_and_outputs_all_methods_and_metrics(self):
         cases = [
@@ -411,14 +411,14 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             self._assert_valid(req, "duration-input")
             res = self.runner.invoke(cli, ["duration", "--input", "-"], input=json.dumps(req))
             self.assertEqual(res.exit_code, 0, f"{req}: {res.output}")
-            self._assert_valid(json.loads(res.output), "duration-output")
+            self._assert_valid(json.loads(res.stdout), "duration-output")
 
     def test_srm_output_validates_and_shares_the_analyze_srm_contract(self):
         schema = self.schemas["srm-output"]
         for visitors in ("50000,48500", "1,0,5", "control=900,treatment=100"):
             res = self.runner.invoke(cli, ["srm", "--visitors", visitors])
             self.assertEqual(res.exit_code, 0, res.output)
-            self._assert_valid(json.loads(res.output), "srm-output")
+            self._assert_valid(json.loads(res.stdout), "srm-output")
         analyze_srm = self.schemas["analyze-output"]["$defs"]["SrmResult"]
         self.assertEqual(
             {k: v for k, v in schema["properties"].items() if k != "schema_version"},
@@ -489,13 +489,13 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             cli, ["analyze", "-", "--no-config", "--validate-only"], input=json.dumps(payload)
         )
         self.assertEqual(val_res.exit_code, 0, val_res.output)
-        self._assert_valid(json.loads(val_res.output), "validate-output")
+        self._assert_valid(json.loads(val_res.stdout), "validate-output")
 
         aa_res = self.runner.invoke(
             cli, ["analyze", "-", "--no-config", "--aa"], input=json.dumps(payload)
         )
         self.assertEqual(aa_res.exit_code, 0, aa_res.output)
-        aa_data = json.loads(aa_res.output)
+        aa_data = json.loads(aa_res.stdout)
         self.assertIsNotNone(aa_data["aa_check"])
         self._assert_valid(aa_data, "analyze-output")
 
@@ -518,7 +518,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             cli, ["analyze", "-", "--no-config"], input=json.dumps(conv_payload)
         )
         self.assertEqual(conv_res.exit_code, 0, conv_res.output)
-        self._assert_valid(json.loads(conv_res.output), "analyze-output")
+        self._assert_valid(json.loads(conv_res.stdout), "analyze-output")
 
         arpu_payload = {
             "experiment_name": "bayes_nig_rope_schema",
@@ -550,7 +550,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             cli, ["analyze", "-", "--no-config"], input=json.dumps(arpu_payload)
         )
         self.assertEqual(arpu_res.exit_code, 0, arpu_res.output)
-        self._assert_valid(json.loads(arpu_res.output), "analyze-output")
+        self._assert_valid(json.loads(arpu_res.stdout), "analyze-output")
 
         # Invalid priors and rope shapes rejected by analyze-input schema
         base_variants = [
@@ -609,7 +609,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
                 cli, ["analyze", "-", "--no-config"], input=json.dumps(payload)
             )
             self.assertEqual(res.exit_code, 0, res.output)
-            self._assert_valid(json.loads(res.output), "analyze-output")
+            self._assert_valid(json.loads(res.stdout), "analyze-output")
 
     def test_multivariate_cuped_and_cuped_planning_validate_against_schemas(self):
         multi_payload: dict[str, Any] = {
@@ -649,7 +649,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
                 p["random_seed"] = 7
             res = self.runner.invoke(cli, ["analyze", "-", "--no-config"], input=json.dumps(p))
             self.assertEqual(res.exit_code, 0, f"{method}: {res.output}")
-            self._assert_valid(json.loads(res.output), "analyze-output")
+            self._assert_valid(json.loads(res.stdout), "analyze-output")
 
         val_res = self.runner.invoke(
             cli,
@@ -657,7 +657,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             input=json.dumps(multi_payload),
         )
         self.assertEqual(val_res.exit_code, 0, val_res.output)
-        self._assert_valid(json.loads(val_res.output), "validate-output")
+        self._assert_valid(json.loads(val_res.stdout), "validate-output")
 
         dur_req = {
             "metric": "conversion_rate",
@@ -670,7 +670,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
         self._assert_valid(dur_req, "duration-input")
         dur_res = self.runner.invoke(cli, ["duration", "--input", "-"], input=json.dumps(dur_req))
         self.assertEqual(dur_res.exit_code, 0, dur_res.output)
-        dur_out = json.loads(dur_res.output)
+        dur_out = json.loads(dur_res.stdout)
         self._assert_valid(dur_out, "duration-output")
         self.assertAlmostEqual(dur_out["assumptions"]["cuped_r_squared"], 0.35)
 
@@ -691,7 +691,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             ],
         )
         self.assertEqual(pow_res.exit_code, 0, pow_res.output)
-        pow_out = json.loads(pow_res.output)
+        pow_out = json.loads(pow_res.stdout)
         self._assert_valid(pow_out, "power-output")
         self.assertAlmostEqual(pow_out["assumptions"]["cuped_r_squared"], 0.35)
 

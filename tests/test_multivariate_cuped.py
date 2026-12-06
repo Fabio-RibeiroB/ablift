@@ -598,7 +598,7 @@ class TestRowLevelCsvAndCliIntegration:
             cli, ["analyze", "-", "--no-config"], input=json.dumps(agg_payload)
         )
         assert res_json.exit_code == 0, res_json.output
-        out_json = json.loads(res_json.output)
+        out_json = json.loads(res_json.stdout)
 
         # Row-level CSV by header names
         res_csv = runner.invoke(
@@ -614,7 +614,7 @@ class TestRowLevelCsvAndCliIntegration:
             ],
         )
         assert res_csv.exit_code == 0, res_csv.output
-        out_csv = json.loads(res_csv.output)
+        out_csv = json.loads(res_csv.stdout)
 
         # Row-level CSV by 1-based column indices
         res_idx = runner.invoke(
@@ -630,7 +630,7 @@ class TestRowLevelCsvAndCliIntegration:
             ],
         )
         assert res_idx.exit_code == 0, res_idx.output
-        out_idx = json.loads(res_idx.output)
+        out_idx = json.loads(res_idx.stdout)
 
         # Wide CSV with --columns + --covariate-column
         res_wide = runner.invoke(
@@ -648,7 +648,7 @@ class TestRowLevelCsvAndCliIntegration:
             ],
         )
         assert res_wide.exit_code == 0, res_wide.output
-        out_wide = json.loads(res_wide.output)
+        out_wide = json.loads(res_wide.stdout)
 
         for label, out in (("csv", out_csv), ("idx", out_idx), ("wide", out_wide)):
             assert out["comparisons"][0]["absolute_lift"] == pytest.approx(
@@ -687,7 +687,7 @@ class TestRowLevelCsvAndCliIntegration:
             input=csv_text,
         )
         assert res.exit_code == 0, res.output
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         interp = data["analysis_settings"]["input_interpretation"]
         assert interp["winsorization"]["quantile"] == pytest.approx(0.99)
         assert interp["cuped"]["n_covariates"] == 2
@@ -812,8 +812,8 @@ class TestCrossFittedCuped:
         res2 = runner.invoke(cli, args)
         assert res2.exit_code == 0, res2.output
 
-        d1 = json.loads(res1.output)
-        d2 = json.loads(res2.output)
+        d1 = json.loads(res1.stdout)
+        d2 = json.loads(res2.stdout)
         assert d1["analysis_settings"]["random_seed"] == 17
         assert d1["comparisons"][0]["absolute_lift"] == pytest.approx(
             d2["comparisons"][0]["absolute_lift"], abs=1e-12
@@ -1135,7 +1135,7 @@ class TestCupedAdjustedPlanningAndPower:
             ],
         )
         assert d_cfg.exit_code == 0, d_cfg.output
-        assert json.loads(d_cfg.output)["assumptions"]["cuped_r_squared"] == pytest.approx(0.3)
+        assert json.loads(d_cfg.stdout)["assumptions"]["cuped_r_squared"] == pytest.approx(0.3)
 
         # CLI flag overrides [tool.ablift]
         d_cli = runner.invoke(
@@ -1155,7 +1155,7 @@ class TestCupedAdjustedPlanningAndPower:
             ],
         )
         assert d_cli.exit_code == 0, d_cli.output
-        assert json.loads(d_cli.output)["assumptions"]["cuped_r_squared"] == pytest.approx(0.5)
+        assert json.loads(d_cli.stdout)["assumptions"]["cuped_r_squared"] == pytest.approx(0.5)
 
         # Power picks up [tool.ablift] cuped_r_squared
         p_cfg = runner.invoke(
@@ -1173,7 +1173,7 @@ class TestCupedAdjustedPlanningAndPower:
             ],
         )
         assert p_cfg.exit_code == 0, p_cfg.output
-        assert json.loads(p_cfg.output)["assumptions"]["cuped_r_squared"] == pytest.approx(0.3)
+        assert json.loads(p_cfg.stdout)["assumptions"]["cuped_r_squared"] == pytest.approx(0.3)
 
         # analyze ignores cuped_r_squared cleanly (no unknown-key error)
         payload = {
@@ -1743,7 +1743,7 @@ class TestCommaCovariateHeader:
         monkeypatch.chdir(tmp_path)
         res = _run("analyze", str(path))
         assert res.exit_code == 0, res.output
-        assert json.loads(res.output)["analysis_settings"]["input_interpretation"]["cuped"]
+        assert json.loads(res.stdout)["analysis_settings"]["input_interpretation"]["cuped"]
         repeated = _run("analyze", str(path), "--covariate-column", "spend, usd")
         assert repeated.exit_code == 0, repeated.output
 
@@ -1771,9 +1771,9 @@ class TestCupedConfig:
         monkeypatch.chdir(tmp_path)
         res = _run("duration", *self._PLAN)
         assert res.exit_code == 0, res.output
-        assert json.loads(res.output)["assumptions"]["cuped_r_squared"] == 0.5
+        assert json.loads(res.stdout)["assumptions"]["cuped_r_squared"] == 0.5
         override = _run("duration", *self._PLAN, "--cuped-r-squared", "0.2")
-        assert json.loads(override.output)["assumptions"]["cuped_r_squared"] == 0.2
+        assert json.loads(override.stdout)["assumptions"]["cuped_r_squared"] == 0.2
         power = _run(
             "power",
             "--method",

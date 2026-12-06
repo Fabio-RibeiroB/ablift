@@ -69,7 +69,7 @@ def test_planning_rejects_a_non_finite_or_non_positive_tau(command, tau):
 def _duration_n(*extra: str) -> int:
     result = _run([*DURATION, "--method", "sequential", "--baseline-rate", "0.04", *extra])
     assert result.exit_code == 0, result.output
-    return json.loads(result.output)["n_per_variant"]
+    return json.loads(result.stdout)["n_per_variant"]
 
 
 def test_extreme_tau_plans_instead_of_crashing():
@@ -93,7 +93,7 @@ def test_extreme_baseline_mean_plans_like_any_other_unit():
                        "--baseline-mean", mean, "--baseline-cv", "1",
                        "--relative-mde", "0.05", "--daily-traffic", "1000"])  # fmt: skip
         assert result.exit_code == 0, result.output
-        return json.loads(result.output)["n_per_variant"]
+        return json.loads(result.stdout)["n_per_variant"]
 
     assert plan("1e160") == plan("1e-160") == plan("1")
 

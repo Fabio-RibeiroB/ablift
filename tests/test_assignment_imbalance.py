@@ -63,7 +63,7 @@ IMBALANCED_COVARIATE = {
 def _run(args: list[str]) -> dict:
     res = CliRunner().invoke(cli, args)
     assert res.exit_code == 0, res.output
-    data = json.loads(res.output)
+    data = json.loads(res.stdout)
     assert validate_json_schema(data, get_schema("analyze-output")) == []
     return data
 

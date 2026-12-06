@@ -14,7 +14,7 @@ from ablift.schemas import get_schema
 def duration(*args: str) -> dict:
     result = CliRunner().invoke(cli, ["duration", *args])
     assert result.exit_code == 0, result.output
-    out = json.loads(result.output)
+    out = json.loads(result.stdout)
     assert not validate_json_schema(out, get_schema("duration-output"))
     return out
 

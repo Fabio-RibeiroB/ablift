@@ -160,7 +160,7 @@ def test_reference_sql_aggregates_match_hand_computed_values_and_pipe_into_cli()
         input=csv_text,
     )
     assert arpu_result.exit_code == 0, arpu_result.output
-    arpu_payload = json.loads(arpu_result.output)
+    arpu_payload = json.loads(arpu_result.stdout)
     assert arpu_payload["control_variant"] == "control"
     assert arpu_payload["analysis_settings"]["primary_metric"] == "arpu"
     assert arpu_payload["srm"]["observed"] == [5, 5]
@@ -184,7 +184,7 @@ def test_reference_sql_aggregates_match_hand_computed_values_and_pipe_into_cli()
         input=csv_text,
     )
     assert conv_result.exit_code == 0, conv_result.output
-    conv_payload = json.loads(conv_result.output)
+    conv_payload = json.loads(conv_result.stdout)
     assert conv_payload["analysis_settings"]["primary_metric"] == "conversion_rate"
     assert conv_payload["srm"]["observed"] == [5, 5]
     assert conv_payload["comparisons"][0]["control_rate"] == pytest.approx(3 / 5)
@@ -265,7 +265,7 @@ def test_reference_cuped_sql_aggregates_match_hand_computed_values_and_pipe_into
         }
         result = CliRunner().invoke(cli, ["analyze", "--input", "-"], input=json.dumps(payload))
         assert result.exit_code == 0, (metric, result.output)
-        out = json.loads(result.output)
+        out = json.loads(result.stdout)
         assert out["srm"]["observed"] == [5, 5]
         assert "cuped" in out["analysis_settings"]["input_interpretation"]
 
@@ -281,7 +281,7 @@ def test_documented_is_control_column_is_accepted() -> None:
         cli, ["analyze", "--input", "-", "--input-format", "csv"], input=csv_text
     )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["comparisons"][0]["control"] == "baseline"
+    assert json.loads(result.stdout)["comparisons"][0]["control"] == "baseline"
 
 
 def test_documented_cuped_json_example_runs_through_cli() -> None:
@@ -293,5 +293,5 @@ def test_documented_cuped_json_example_runs_through_cli() -> None:
     runner = CliRunner()
     result = runner.invoke(cli, ["analyze", "--input", "-"], input=json_blocks[0])
     assert result.exit_code == 0, result.output
-    out = json.loads(result.output)
+    out = json.loads(result.stdout)
     assert "cuped" in out["analysis_settings"]["input_interpretation"]

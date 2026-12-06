@@ -77,7 +77,7 @@ def test_ratio_metric_on_one_row_per_cluster_is_the_statsmodels_cluster_robust_s
         ],
     )
     assert result.exit_code == 0, result.output
-    out = json.loads(result.output)
+    out = json.loads(result.stdout)
     assert out["risk_flags"] == []
     comparison = out["comparisons"][0]
     se = (comparison["ci_high"] - comparison["ci_low"]) / (2 * Z975)
@@ -338,21 +338,21 @@ def test_cli_outputs_a_schema_valid_clustering_block() -> None:
         *DURATION, "--daily-traffic", "50000", "--icc", "0.02", "--cluster-size", "25"
     )
     assert clustered.exit_code == 0, clustered.output
-    out = json.loads(clustered.output)
+    out = json.loads(clustered.stdout)
     validate_json_schema(out, get_schema("duration-output"))
     assert out["n_per_variant"] == _fixed_conversion_n(0.04, 0.044, 1.48)
     assert out["clustering"]["clusters_by_variant"] == [math.ceil(out["n_per_variant"] / 25)] * 2
 
     power = _invoke(*POWER, "--icc", "0.02", "--cluster-size", "25", "--cluster-size-cv", "0.6")
     assert power.exit_code == 0, power.output
-    out = json.loads(power.output)
+    out = json.loads(power.stdout)
     validate_json_schema(out, get_schema("power-output"))
     assert out["clustering"]["design_effect"] == pytest.approx(1 + (1.36 * 25 - 1) * 0.02)
     assert out["clustering"]["clusters_total"] == 240
 
     for plain in (_invoke(*DURATION, "--daily-traffic", "50000"), _invoke(*POWER)):
         assert plain.exit_code == 0, plain.output
-        assert json.loads(plain.output)["clustering"] is None
+        assert json.loads(plain.stdout)["clustering"] is None
 
 
 def test_duration_reads_clustering_from_input(tmp_path: Path) -> None:
@@ -372,11 +372,11 @@ def test_duration_reads_clustering_from_input(tmp_path: Path) -> None:
     )
     from_file = _invoke("duration", "--input", str(path))
     assert from_file.exit_code == 0, from_file.output
-    out = json.loads(from_file.output)
+    out = json.loads(from_file.stdout)
     validate_json_schema(out, get_schema("duration-output"))
     assert out["clustering"]["cluster_size_cv"] == 0.5
     flags = _invoke("duration", "--input", str(path), "--icc", "0.05", "--cluster-size-cv", "0")
-    assert json.loads(flags.output)["clustering"]["design_effect"] == pytest.approx(2.2)
+    assert json.loads(flags.stdout)["clustering"]["design_effect"] == pytest.approx(2.2)
 
 
 @pytest.mark.parametrize(

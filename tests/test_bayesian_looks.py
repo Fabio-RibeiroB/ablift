@@ -55,7 +55,7 @@ def _run(*args: str) -> Result:
 
 def _flags(result: Result) -> list[str]:
     assert result.exit_code == 0, result.output
-    return json.loads(result.output)["risk_flags"]
+    return json.loads(result.stdout)["risk_flags"]
 
 
 class TestFlagNeedsASecondLook:
@@ -66,7 +66,7 @@ class TestFlagNeedsASecondLook:
         assert FLAG not in _flags(_run(src, "--look-id", "final"))
         tagged = _run(src, "--look-id", "final", "--state", state, "--recommend")
         assert FLAG not in _flags(tagged)
-        data = json.loads(tagged.output)
+        data = json.loads(tagged.stdout)
         assert data["recommendation"]["action"] == "ship_treatment"
         assert data["recommendation"]["risk_flags"] == []
 
@@ -88,7 +88,7 @@ class TestFlagNeedsASecondLook:
         assert FLAG in _flags(second)
         # A diagnostic: the action is the one the same data gets with no state file.
         alone = json.loads(_run(day2, "--recommend").output)
-        rec = json.loads(second.output)["recommendation"]
+        rec = json.loads(second.stdout)["recommendation"]
         assert rec["action"] == alone["recommendation"]["action"] == "ship_treatment"
         assert rec["risk_flags"] == [FLAG]
         assert FLAG in _flags(_run(day3, "--state", state))
@@ -136,7 +136,7 @@ class TestFlagNeedsASecondLook:
         preflight = _run(day2, "--state", str(state), "--validate-only")
         assert _flags(preflight) == [FLAG]
         assert (
-            validate_json_schema(json.loads(preflight.output), get_schema("validate-output")) == []
+            validate_json_schema(json.loads(preflight.stdout), get_schema("validate-output")) == []
         )
         assert state.read_text(encoding="utf-8") == before
 

@@ -268,7 +268,7 @@ class RobustArpuIntegrationAndCliTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(ok.exit_code, 0, ok.output)
-            out = json.loads(ok.output)
+            out = json.loads(ok.stdout)
             interp = out["analysis_settings"]["input_interpretation"]
             self.assertEqual(interp["winsorization"]["quantile"], 0.95)
             self.assertEqual(interp["bootstrap_ci"]["treatment"]["n_bootstrap"], 400)
@@ -412,10 +412,10 @@ class BootstrapIntervalLevelTests(unittest.TestCase):
                     self.assertEqual(none.exit_code, 0, none.output)
                     bonf = runner.invoke(cli, [*base, "--method", method])
                     self.assertEqual(bonf.exit_code, 0, bonf.output)
-                    none_ci = json.loads(none.output)["analysis_settings"]["input_interpretation"][
+                    none_ci = json.loads(none.stdout)["analysis_settings"]["input_interpretation"][
                         "bootstrap_ci"
                     ]["treatment"]
-                    bonf_ci = json.loads(bonf.output)["analysis_settings"]["input_interpretation"][
+                    bonf_ci = json.loads(bonf.stdout)["analysis_settings"]["input_interpretation"][
                         "bootstrap_ci"
                     ]["treatment"]
                     # One treatment: both runs test at 0.01, so both are the same 99% interval.

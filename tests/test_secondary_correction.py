@@ -208,7 +208,7 @@ def test_cli_input_field_and_bayesian_exit_one(tmp_path: Path) -> None:
     good.write_text(json.dumps(payload("fixed", "bh")))
     result = CliRunner().invoke(cli, ["analyze", "--no-config", str(good)])
     assert result.exit_code == 0, result.output
-    mc = json.loads(result.output)["analysis_settings"]["multiple_comparisons"]
+    mc = json.loads(result.stdout)["analysis_settings"]["multiple_comparisons"]
     assert mc["secondary_metrics"]["correction"] == "bh"
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps(payload("bayesian", "bh")))
@@ -226,7 +226,7 @@ def test_project_config_applies_and_bayesian_runs_ignore_it(
     runner = CliRunner()
     fixed = runner.invoke(cli, ["analyze", "in.json"])
     assert fixed.exit_code == 0, fixed.output
-    mc = json.loads(fixed.output)["analysis_settings"]["multiple_comparisons"]
+    mc = json.loads(fixed.stdout)["analysis_settings"]["multiple_comparisons"]
     assert mc["secondary_metrics"]["correction"] == "bh"
     # A project default is not an explicit request, so a Bayesian run ignores it.
     bayesian = runner.invoke(

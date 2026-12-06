@@ -491,7 +491,7 @@ class FixedHorizonCliTests(unittest.TestCase):
                     ["analyze", "--input", str(root / filename), "--method", "fixed"],
                 )
                 self.assertEqual(result.exit_code, 0, result.output)
-                data = json.loads(result.output)
+                data = json.loads(result.stdout)
                 self.assertEqual(data["method"], "fixed")
                 self.assertEqual(data["analysis_settings"]["primary_metric"], metric)
                 self.assertEqual(
@@ -550,7 +550,7 @@ class FixedHorizonCliTests(unittest.TestCase):
                 cli, ["analyze", "--input", str(csv_path), "--method", "fixed", "--recommend"]
             )
             self.assertEqual(res_rec.exit_code, 0, res_rec.output)
-            self.assertIsNotNone(json.loads(res_rec.output)["recommendation"])
+            self.assertIsNotNone(json.loads(res_rec.stdout)["recommendation"])
 
             # Also rejected when method='fixed' comes from JSON rather than CLI flag.
             res_json = runner.invoke(
@@ -574,7 +574,7 @@ class FixedHorizonCliTests(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
             self.assertEqual(res_cfg.exit_code, 0, res_cfg.output)
-            self.assertEqual(json.loads(res_cfg.output)["method"], "fixed")
+            self.assertEqual(json.loads(res_cfg.stdout)["method"], "fixed")
 
     def test_json_sequential_tau_rejected_with_method_fixed(self):
         with self.assertRaisesRegex(ValueError, "sequential_tau"):

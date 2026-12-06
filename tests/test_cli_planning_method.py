@@ -46,14 +46,14 @@ def test_duration_method_from_json_input_counts_as_explicit(tmp_path: Path, meth
     result = CliRunner().invoke(cli, ["duration", "--input", str(path)])
     assert result.exit_code == 0, result.output
     expected = "fixed_horizon" if method == "fixed" else method
-    assert json.loads(result.output)["method"] == expected
+    assert json.loads(result.stdout)["method"] == expected
 
 
 def test_duration_method_from_stdin_csv_counts_as_explicit():
     csv = "method,baseline_rate,relative_mde,daily_traffic\nfixed,0.04,0.08,60000\n"
     result = CliRunner().invoke(cli, ["duration", "--input", "-"], input=csv)
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["method"] == "fixed_horizon"
+    assert json.loads(result.stdout)["method"] == "fixed_horizon"
 
 
 def test_duration_input_without_method_is_a_usage_error():

@@ -60,7 +60,7 @@ def _conversion_csv(tmp_path: Path, n: int = 3000, seed: int = 2) -> str:
 def _run(args: list[str]) -> dict:
     res = CliRunner().invoke(cli, ["analyze", "--no-config", *args])
     assert res.exit_code == 0, res.output
-    return json.loads(res.output)
+    return json.loads(res.stdout)
 
 
 def _load(path: str, **defaults):
@@ -402,4 +402,4 @@ def test_project_config_seed_seeds_fixed_resampling(tmp_path, monkeypatch):
         cli, ["analyze", path, "--method", "fixed", "--aa", "--aa-resamples", "100"]
     )
     assert res.exit_code == 0, res.output
-    assert json.loads(res.output)["aa_check"]["resampling"]["random_seed"] == 123
+    assert json.loads(res.stdout)["aa_check"]["resampling"]["random_seed"] == 123

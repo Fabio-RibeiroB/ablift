@@ -487,10 +487,10 @@ def test_cli_reads_mapped_csv_stdin_and_xlsx(tmp_path):
     runner = CliRunner()
     from_file = runner.invoke(cli, ["did", str(path), "--columns", mapping])
     assert from_file.exit_code == 0, from_file.output
-    result = json.loads(from_file.output)
+    result = json.loads(from_file.stdout)
     assert validate_json_schema(result, get_schema("did-output")) == []
     from_stdin = runner.invoke(cli, ["did", "-", "--columns", mapping], input=path.read_text())
-    assert json.loads(from_stdin.output) == result
+    assert json.loads(from_stdin.stdout) == result
 
     book = Workbook()
     sheet = book.active
@@ -503,7 +503,7 @@ def test_cli_reads_mapped_csv_stdin_and_xlsx(tmp_path):
     book.save(tmp_path / "panel.xlsx")
     from_xlsx = runner.invoke(cli, ["did", str(tmp_path / "panel.xlsx"), "--sheet", "Panel"])
     # openpyxl stores 16 significant digits.
-    estimate = json.loads(from_xlsx.output)["effect"]["estimate"]
+    estimate = json.loads(from_xlsx.stdout)["effect"]["estimate"]
     assert estimate == pytest.approx(result["effect"]["estimate"], rel=1e-12)
 
 
@@ -696,7 +696,7 @@ def test_cli_validate_only_exits_zero_on_a_valid_panel(tmp_path, panel, flag):
     _write_csv(path, _rows(panel))
     res = CliRunner().invoke(cli, ["did", str(path), "--validate-only"])
     assert res.exit_code == 0, res.output
-    result = json.loads(res.output)
+    result = json.loads(res.stdout)
     assert validate_json_schema(result, get_schema("did-validate-output")) == []
     assert "effect" not in result
     assert flag is None or flag in result["risk_flags"]
@@ -814,7 +814,7 @@ def test_cli_report_beside_json_on_disk_and_stdout(tmp_path):
 
     report.unlink()
     json_to_stdout = runner.invoke(cli, [*GEO_ARGS, "--report", str(report)])
-    assert json.loads(json_to_stdout.output) == result and report.exists()
+    assert json.loads(json_to_stdout.stdout) == result and report.exists()
 
 
 @pytest.mark.parametrize(

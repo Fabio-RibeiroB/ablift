@@ -147,7 +147,7 @@ def test_cli_power_and_mde_outputs_match_schema():
     ):
         res = run(*args)
         assert res.exit_code == 0, res.output
-        out = json.loads(res.output)
+        out = json.loads(res.stdout)
         assert out["solved_for"] == solved
         validate_json_schema(out, schema)
 

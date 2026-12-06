@@ -357,7 +357,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
             )
             res = self.run_cli(["duration", "--method", method, *self.ARPU_BASE, *extra])
             self.assertEqual(res.exit_code, 0, f"{method}: {res.output}")
-            data = json.loads(res.output)
+            data = json.loads(res.stdout)
             self.assertEqual(data["schema_version"], "1")
             self.assertEqual(data["assumptions"]["metric"], "arpu")
             self.assertEqual(data["assumptions"]["baseline_mean"], 12.5)
@@ -384,7 +384,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
         )
         self.assertEqual(sd_res.exit_code, 0, sd_res.output)
         self.assertEqual(cv_res.exit_code, 0, cv_res.output)
-        sd_data, cv_data = json.loads(sd_res.output), json.loads(cv_res.output)
+        sd_data, cv_data = json.loads(sd_res.stdout), json.loads(cv_res.stdout)
         self.assertEqual(sd_data["n_per_variant"], cv_data["n_per_variant"])
         self.assertEqual(cv_data["assumptions"]["baseline_cv"], 2.0)
 
@@ -409,7 +409,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
         )
         res = self.run_cli(["duration", "--input", csv_path])
         self.assertEqual(res.exit_code, 0, res.output)
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         self.assertEqual(data["method"], "fixed_horizon")
         self.assertEqual(data["assumptions"]["metric"], "arpu")
         self.assertEqual(data["assumptions"]["baseline_sd"], 25.0)
@@ -433,7 +433,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
 
         xlsx_res = self.run_cli(["duration", "--input", xlsx_path, "--sheet", "Plan"])
         self.assertEqual(xlsx_res.exit_code, 0, xlsx_res.output)
-        xlsx_data = json.loads(xlsx_res.output)
+        xlsx_data = json.loads(xlsx_res.stdout)
         self.assertEqual(xlsx_data["method"], "sequential")
         self.assertEqual(xlsx_data["assumptions"]["metric"], "arpu")
 
@@ -446,7 +446,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
         # Override baseline_sd in file with --baseline-cv on CLI.
         res_cv = self.run_cli(["duration", "--input", arpu_csv, "--baseline-cv", "1.0"])
         self.assertEqual(res_cv.exit_code, 0, res_cv.output)
-        data_cv = json.loads(res_cv.output)
+        data_cv = json.loads(res_cv.stdout)
         self.assertEqual(data_cv["assumptions"]["baseline_sd"], 12.5)
         self.assertEqual(data_cv["assumptions"]["baseline_cv"], 1.0)
 
@@ -455,7 +455,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
             ["duration", "--input", arpu_csv, "--method", "bayesian", "--max-days", "2"]
         )
         self.assertEqual(res_bayes.exit_code, 0, res_bayes.output)
-        self.assertEqual(json.loads(res_bayes.output)["method"], "bayesian")
+        self.assertEqual(json.loads(res_bayes.stdout)["method"], "bayesian")
 
         # Override metric from arpu to conversion_rate ignores ARPU columns from file.
         res_conv = self.run_cli(
@@ -470,7 +470,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
             ]
         )
         self.assertEqual(res_conv.exit_code, 0, res_conv.output)
-        self.assertEqual(json.loads(res_conv.output)["assumptions"]["metric"], "conversion_rate")
+        self.assertEqual(json.loads(res_conv.stdout)["assumptions"]["metric"], "conversion_rate")
 
         # Override metric from conversion_rate to arpu ignores baseline_rate from file.
         conv_csv = self.write(
@@ -492,7 +492,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
             ]
         )
         self.assertEqual(res_arpu.exit_code, 0, res_arpu.output)
-        self.assertEqual(json.loads(res_arpu.output)["assumptions"]["metric"], "arpu")
+        self.assertEqual(json.loads(res_arpu.stdout)["assumptions"]["metric"], "arpu")
 
         # Override baseline_cv in file with --baseline-sd on CLI.
         cv_csv = self.write(
@@ -502,7 +502,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
         )
         res_sd = self.run_cli(["duration", "--input", cv_csv, "--baseline-sd", "15.0"])
         self.assertEqual(res_sd.exit_code, 0, res_sd.output)
-        sd_assumptions = json.loads(res_sd.output)["assumptions"]
+        sd_assumptions = json.loads(res_sd.stdout)["assumptions"]
         self.assertEqual(sd_assumptions["baseline_sd"], 15.0)
         self.assertNotIn("baseline_cv", sd_assumptions)
 

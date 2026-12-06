@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -40,3 +41,15 @@ def test_config_method_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     (tmp_path / "pyproject.toml").write_text('[tool.ablift]\nmethod = "fixed"\n', encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert IMPLICIT_METHOD_WARNING not in _stderr(["-"], CSV)
+
+
+def test_tests_parse_json_from_stdout_not_mixed_output() -> None:
+    # CliRunner's `output` mixes in stderr, where warnings such as IMPLICIT_METHOD_WARNING go,
+    # so JSON parsed from it breaks as soon as a run warns.
+    offenders = [
+        f"{path.name}:{i}"
+        for path in sorted(Path(__file__).parent.glob("test_*.py"))
+        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if re.search(r"json\.loads\(\w+\.output\)", line)
+    ]
+    assert offenders == [], "parse CLI JSON from result.stdout: " + ", ".join(offenders)

@@ -981,7 +981,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
             input=conv_csv,
         )
         self.assertEqual(res.exit_code, 0, res.output)
-        out = json.loads(res.output)
+        out = json.loads(res.stdout)
         self.assertEqual(
             out["analysis_settings"]["priors"],
             {"family": "beta_binomial", "alpha_prior": 2.0, "beta_prior": 18.0},
@@ -1012,7 +1012,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
             input=conv_csv,
         )
         self.assertEqual(res_asym.exit_code, 0, res_asym.output)
-        self.assertEqual(json.loads(res_asym.output)["analysis_settings"]["rope"], [-0.002, 0.01])
+        self.assertEqual(json.loads(res_asym.stdout)["analysis_settings"]["rope"], [-0.002, 0.01])
 
         # Usage errors (exit 2)
         for bad_args in (
@@ -1049,7 +1049,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
             input=json.dumps(payload),
         )
         self.assertEqual(res.exit_code, 0, res.output)
-        out = json.loads(res.output)
+        out = json.loads(res.stdout)
         self.assertEqual(out["analysis_settings"]["priors"], {"family": "not_applicable"})
         self.assertIsNone(out["analysis_settings"]["rope"])
         self.assertIsNone(out["comparisons"][0]["probability_in_rope"])
@@ -1107,7 +1107,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 # 1. Conversion CSV (and stdin CSV) picks config beta + conversion_rate ROPE
                 r_conv = self.runner.invoke(cli, ["analyze", str(conv_csv)])
                 self.assertEqual(r_conv.exit_code, 0, r_conv.output)
-                d_conv = json.loads(r_conv.output)
+                d_conv = json.loads(r_conv.stdout)
                 self.assertEqual(
                     d_conv["analysis_settings"]["priors"],
                     {"family": "beta_binomial", "alpha_prior": 2.0, "beta_prior": 18.0},
@@ -1118,7 +1118,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                     cli, ["analyze", "-"], input=arpu_csv.read_text(encoding="utf-8")
                 )
                 self.assertEqual(r_stdin_csv.exit_code, 0, r_stdin_csv.output)
-                d_stdin_arpu = json.loads(r_stdin_csv.output)
+                d_stdin_arpu = json.loads(r_stdin_csv.stdout)
                 self.assertEqual(d_stdin_arpu["analysis_settings"]["rope"], [-0.5, 0.5])
                 self.assertEqual(
                     d_stdin_arpu["analysis_settings"]["priors"]["beta0_scale"], "fixed"
@@ -1127,7 +1127,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 # 2. Raw ARPU CSV picks config nig + arpu ROPE
                 r_arpu = self.runner.invoke(cli, ["analyze", str(arpu_csv)])
                 self.assertEqual(r_arpu.exit_code, 0, r_arpu.output)
-                d_arpu = json.loads(r_arpu.output)
+                d_arpu = json.loads(r_arpu.stdout)
                 self.assertEqual(
                     d_arpu["analysis_settings"]["priors"]["family"], "normal_inverse_gamma"
                 )
@@ -1140,7 +1140,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                     cli, ["analyze", str(cuped_arpu_csv), "--covariate-column", "pre_cov"]
                 )
                 self.assertEqual(r_cuped_arpu.exit_code, 0, r_cuped_arpu.output)
-                d_cuped_arpu = json.loads(r_cuped_arpu.output)
+                d_cuped_arpu = json.loads(r_cuped_arpu.stdout)
                 self.assertEqual(
                     d_cuped_arpu["analysis_settings"]["priors"]["family"],
                     "cuped_normal_inverse_gamma",
@@ -1157,7 +1157,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                     cli, ["analyze", str(cuped_conv_csv), "--covariate-column", "pre_cov"]
                 )
                 self.assertEqual(r_cuped_conv.exit_code, 0, r_cuped_conv.output)
-                d_cuped_conv = json.loads(r_cuped_conv.output)
+                d_cuped_conv = json.loads(r_cuped_conv.stdout)
                 r_cuped_noconfig = self.runner.invoke(
                     cli,
                     [
@@ -1173,7 +1173,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(r_cuped_noconfig.exit_code, 0, r_cuped_noconfig.output)
-                d_cuped_noconfig = json.loads(r_cuped_noconfig.output)
+                d_cuped_noconfig = json.loads(r_cuped_noconfig.stdout)
                 self.assertEqual(
                     d_cuped_conv["analysis_settings"]["priors"],
                     d_cuped_noconfig["analysis_settings"]["priors"],
@@ -1201,7 +1201,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(r_cuped_cli_nig.exit_code, 0, r_cuped_cli_nig.output)
-                d_cuped_cli_nig = json.loads(r_cuped_cli_nig.output)
+                d_cuped_cli_nig = json.loads(r_cuped_cli_nig.stdout)
                 self.assertEqual(
                     d_cuped_cli_nig["analysis_settings"]["priors"]["beta0_scale"], "fixed"
                 )
@@ -1238,7 +1238,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 )
                 self.assertEqual(r_cuped_json_cfg.exit_code, 0, r_cuped_json_cfg.output)
                 self.assertEqual(
-                    json.loads(r_cuped_json_cfg.output)["analysis_settings"]["priors"][
+                    json.loads(r_cuped_json_cfg.stdout)["analysis_settings"]["priors"][
                         "beta0_scale"
                     ],
                     "pooled_sample_variance",
@@ -1257,7 +1257,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 )
                 self.assertEqual(r_cuped_json_explicit.exit_code, 0, r_cuped_json_explicit.output)
                 self.assertEqual(
-                    json.loads(r_cuped_json_explicit.output)["analysis_settings"]["priors"][
+                    json.loads(r_cuped_json_explicit.stdout)["analysis_settings"]["priors"][
                         "beta0_scale"
                     ],
                     "fixed",
@@ -1292,7 +1292,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 }
                 r_ratio = self.runner.invoke(cli, ["analyze", "-"], input=json.dumps(ratio_json))
                 self.assertEqual(r_ratio.exit_code, 0, r_ratio.output)
-                d_ratio = json.loads(r_ratio.output)
+                d_ratio = json.loads(r_ratio.stdout)
                 self.assertEqual(
                     d_ratio["analysis_settings"]["priors"]["family"], "delta_normal_asymptotic"
                 )
@@ -1301,7 +1301,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 # 6. Fixed / sequential drop config priors & rope
                 r_fixed = self.runner.invoke(cli, ["analyze", str(conv_csv), "--method", "fixed"])
                 self.assertEqual(r_fixed.exit_code, 0, r_fixed.output)
-                self.assertIsNone(json.loads(r_fixed.output)["analysis_settings"]["rope"])
+                self.assertIsNone(json.loads(r_fixed.stdout)["analysis_settings"]["rope"])
 
                 # 7. Precedence: JSON overrides config; CLI overrides both
                 json_override = {
@@ -1317,7 +1317,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 }
                 r_json = self.runner.invoke(cli, ["analyze", "-"], input=json.dumps(json_override))
                 self.assertEqual(r_json.exit_code, 0, r_json.output)
-                d_json = json.loads(r_json.output)
+                d_json = json.loads(r_json.stdout)
                 self.assertEqual(d_json["analysis_settings"]["priors"]["alpha_prior"], 5.0)
                 self.assertEqual(d_json["analysis_settings"]["rope"], [-0.02, 0.02])
 
@@ -1327,7 +1327,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                     input=json.dumps(json_override),
                 )
                 self.assertEqual(r_cli.exit_code, 0, r_cli.output)
-                d_cli = json.loads(r_cli.output)
+                d_cli = json.loads(r_cli.stdout)
                 self.assertEqual(d_cli["analysis_settings"]["priors"]["alpha_prior"], 9.0)
                 self.assertEqual(d_cli["analysis_settings"]["rope"], [-0.03, 0.03])
 
@@ -1398,14 +1398,14 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 r_conv = self.runner.invoke(cli, ["analyze", str(conv_csv)])
                 self.assertEqual(r_conv.exit_code, 0, r_conv.output)
                 self.assertEqual(
-                    json.loads(r_conv.output)["analysis_settings"]["rope"], [-0.005, 0.005]
+                    json.loads(r_conv.stdout)["analysis_settings"]["rope"], [-0.005, 0.005]
                 )
                 r_arpu_csv = self.runner.invoke(cli, ["analyze", str(arpu_csv)])
                 self.assertEqual(r_arpu_csv.exit_code, 0, r_arpu_csv.output)
-                self.assertIsNone(json.loads(r_arpu_csv.output)["analysis_settings"]["rope"])
+                self.assertIsNone(json.loads(r_arpu_csv.stdout)["analysis_settings"]["rope"])
                 r_arpu_json = self.runner.invoke(cli, ["analyze", "-"], input=json.dumps(arpu_json))
                 self.assertEqual(r_arpu_json.exit_code, 0, r_arpu_json.output)
-                self.assertIsNone(json.loads(r_arpu_json.output)["analysis_settings"]["rope"])
+                self.assertIsNone(json.loads(r_arpu_json.stdout)["analysis_settings"]["rope"])
 
                 # Flat rope with primary_metric = "arpu" applies to ARPU, drops on conversion_rate
                 pyproject.write_text(
@@ -1419,11 +1419,11 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 r_arpu2 = self.runner.invoke(cli, ["analyze", str(arpu_csv)])
                 self.assertEqual(r_arpu2.exit_code, 0, r_arpu2.output)
                 self.assertEqual(
-                    json.loads(r_arpu2.output)["analysis_settings"]["rope"], [-0.5, 0.5]
+                    json.loads(r_arpu2.stdout)["analysis_settings"]["rope"], [-0.5, 0.5]
                 )
                 r_conv_json = self.runner.invoke(cli, ["analyze", "-"], input=json.dumps(conv_json))
                 self.assertEqual(r_conv_json.exit_code, 0, r_conv_json.output)
-                self.assertIsNone(json.loads(r_conv_json.output)["analysis_settings"]["rope"])
+                self.assertIsNone(json.loads(r_conv_json.stdout)["analysis_settings"]["rope"])
 
                 # Malformed [tool.ablift.rope] table (empty or unknown metric key) fails cleanly
                 for bad_toml in (

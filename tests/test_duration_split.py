@@ -616,7 +616,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
     assert validate_json_schema(json_payload, in_schema) == []
     json_res = runner.invoke(cli, ["duration", "--input", "-"], input=json.dumps(json_payload))
     assert json_res.exit_code == 0, json_res.output
-    json_out = json.loads(json_res.output)
+    json_out = json.loads(json_res.stdout)
     assert validate_json_schema(json_out, out_schema) == []
     assert json_out["assumptions"]["expected_split"] == [0.8, 0.1, 0.1]
 
@@ -629,7 +629,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
     )
     csv_res = runner.invoke(cli, ["duration", "--input", str(csv_path)])
     assert csv_res.exit_code == 0, csv_res.output
-    csv_out = json.loads(csv_res.output)
+    csv_out = json.loads(csv_res.stdout)
     assert csv_out == json_out
 
     # XLSX input with comma-separated expected_split
@@ -644,7 +644,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
     wb.save(xlsx_path)
     xlsx_res = runner.invoke(cli, ["duration", "--input", str(xlsx_path)])
     assert xlsx_res.exit_code == 0, xlsx_res.output
-    assert json.loads(xlsx_res.output) == json_out
+    assert json.loads(xlsx_res.stdout) == json_out
 
     # CLI --expected-split overrides input file's split
     override_res = runner.invoke(
@@ -652,7 +652,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
         ["duration", "--input", str(csv_path), "--n-variants", "2", "--expected-split", "0.9,0.1"],
     )
     assert override_res.exit_code == 0, override_res.output
-    override_out = json.loads(override_res.output)
+    override_out = json.loads(override_res.stdout)
     assert override_out["assumptions"]["expected_split"] == [0.9, 0.1]
     assert len(override_out["n_by_variant"]) == 2
 
@@ -792,7 +792,7 @@ def test_cli_outputs_validate_against_schemas() -> None:
     for args in dur_cases:
         res = runner.invoke(cli, args)
         assert res.exit_code == 0, f"{args}: {res.output}"
-        out = json.loads(res.output)
+        out = json.loads(res.stdout)
         assert validate_json_schema(out, dur_schema) == [], f"{args}: {out}"
 
     pwr_cases = [
@@ -843,7 +843,7 @@ def test_cli_outputs_validate_against_schemas() -> None:
     for args in pwr_cases:
         res = runner.invoke(cli, args)
         assert res.exit_code == 0, f"{args}: {res.output}"
-        out = json.loads(res.output)
+        out = json.loads(res.stdout)
         assert validate_json_schema(out, pwr_schema) == [], f"{args}: {out}"
 
 

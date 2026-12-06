@@ -528,7 +528,7 @@ def test_plan_and_analysis_report_the_same_cutoff(workdir):
         "20",
     )
     assert plan.exit_code == 0, plan.output
-    planned = json.loads(plan.output)["assumptions"]
+    planned = json.loads(plan.stdout)["assumptions"]
     analysed = _cli_thresholds("arpu.json", "--max-relative-expected-loss", "0.01")
     # The analysis data has a $120 control mean, the plan's baseline.
     assert planned["max_expected_loss"] == pytest.approx(analysed["max_expected_loss"])

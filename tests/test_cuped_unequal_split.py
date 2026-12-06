@@ -120,7 +120,7 @@ def test_issue_command_no_longer_widens_the_interval(tmp_path: Path) -> None:
     for extra in ([], ["--covariate-column", "pre_revenue"]):
         res = CliRunner().invoke(cli, base + extra)
         assert res.exit_code == 0, res.output
-        runs.append(json.loads(res.output))
+        runs.append(json.loads(res.stdout))
     plain, adjusted = (run["comparisons"][0] for run in runs)
     cuped = runs[1]["analysis_settings"]["input_interpretation"]["cuped"]
 

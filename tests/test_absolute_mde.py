@@ -31,7 +31,7 @@ def invoke(*args: str):
 def ok(*args: str) -> dict:
     result = invoke(*args)
     assert result.exit_code == 0, result.output
-    out = json.loads(result.output)
+    out = json.loads(result.stdout)
     assert not validate_json_schema(out, get_schema(f"{args[0]}-output"))
     return out
 
@@ -345,6 +345,6 @@ def test_a_subnormal_baseline_reports_no_infinite_relative_mde():
             "--absolute-mde", "0.25"]  # fmt: skip
     plan = invoke("duration", "--method", "fixed", *args, "--daily-traffic", "1000")
     assert plan.exit_code == 0 and "Infinity" not in plan.output
-    assert json.loads(plan.output)["assumptions"]["relative_mde"] is None
+    assert json.loads(plan.stdout)["assumptions"]["relative_mde"] is None
     back = invoke("power", "--method", "fixed", *args, "--n-per-variant", "6280")
     assert back.exit_code == 0 and "Infinity" not in back.output
