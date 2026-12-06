@@ -736,6 +736,15 @@ class TestStaleTau:
         )
         assert "stale_sequential_tau" not in out["risk_flags"]
 
+    def test_passing_the_already_pinned_tau_marks_it_as_chosen(self, tmp_path):
+        # Issue #251: an explicit --sequential-tau equal to the pinned default still counts.
+        ok(run_look(tmp_path, SMALL_FIRST_LOOK))
+        pinned = read_state(tmp_path)["sequential_tau"]["B"]
+        ok(run_look(tmp_path, SMALL_FIRST_LOOK, "--sequential-tau", repr(pinned)))
+        assert read_state(tmp_path)["sequential_tau_explicit"] == ["B"]
+        out = ok(run_look(tmp_path, {"control": (50000, 2500), "B": (50000, 3500)}))
+        assert "stale_sequential_tau" not in out["risk_flags"]
+
     def test_the_report_says_how_to_fix_a_stale_tau(self, tmp_path):
         ok(run_look(tmp_path, SMALL_FIRST_LOOK))
         report = tmp_path / "look2.md"
