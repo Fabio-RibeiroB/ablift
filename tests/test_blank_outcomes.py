@@ -66,7 +66,7 @@ def test_blank_arpu_outcomes_are_skipped_and_counted(blank):
 @pytest.mark.parametrize("blank", BLANKS)
 def test_blank_arpu_outcomes_without_a_requested_metric_still_read_as_arpu(blank):
     out = _analyze(_arpu_csv(blank))
-    assert out["primary_metric"] == "arpu"
+    assert out["analysis_settings"]["primary_metric"] == "arpu"
     assert out["analysis_settings"]["input_interpretation"]["blank_outcomes"]["treatment"] == 2
 
 

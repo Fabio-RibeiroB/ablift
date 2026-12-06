@@ -83,9 +83,9 @@ _BOOL_STRINGS = {"0", "1", "true", "false", "yes", "no", "y", "n"}
 
 
 def is_binary_col(values: Iterable[Any]) -> bool:
-    """Return True if all non-None values are 0, 1, boolean, or boolean-string."""
+    """Return True if all non-blank values are 0, 1, boolean, or boolean-string."""
     for v in values:
-        if v is None or v == "":
+        if is_blank(v):
             continue
         if isinstance(v, bool):
             continue
@@ -164,10 +164,6 @@ def strip_name_keys(mapping: Mapping[Any, Any]) -> dict[str, Any]:
     return dict(zip(names, mapping.values(), strict=True))
 
 
-def is_present(value: Any) -> bool:
-    return value not in (None, "")
-
-
 def _finite_float_or_nan(value: Any) -> float:
     """``to_finite_float(value)``, or NaN where that would raise."""
     number = parse_number(value)
@@ -228,9 +224,6 @@ class Factor:
     def flags(self) -> np.ndarray:
         return self.map(to_bool, bool)
 
-    def present(self) -> np.ndarray:
-        return self.map(is_present, bool)
-
     def blank(self) -> np.ndarray | None:
         """Which cells are blank, or None when none is."""
         lookup = np.fromiter(map(is_blank, self.distinct), dtype=bool, count=len(self.distinct))
@@ -286,9 +279,6 @@ class Numbers:
 
     def flags(self) -> np.ndarray:
         return self.values == 1.0
-
-    def present(self) -> np.ndarray:
-        return ~self.blanks
 
     def blank(self) -> np.ndarray | None:
         return self.blanks if self.blanks.any() else None
@@ -389,6 +379,15 @@ class Table(Sequence[dict[str, Any]]):
             codes = lookup[column.codes]
             self._variant_codes = (list(code_of), codes)
         return self._variant_codes
+
+    def blank_rows(self, keys: Iterable[str]) -> np.ndarray:
+        """Which rows have a blank cell in any of the columns ``keys``."""
+        blank = np.zeros(self.n_rows, dtype=bool)
+        for key in keys:
+            column_blank = self.columns[key].blank()
+            if column_blank is not None:
+                blank |= column_blank
+        return blank
 
     def subset(self, rows: np.ndarray) -> Table:
         columns = {key: col.subset(rows) for key, col in self.columns.items()}

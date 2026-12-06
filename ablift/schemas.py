@@ -1577,6 +1577,16 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                     "blank_units": {"type": "integer", "minimum": 0},
                                 },
                             },
+                            "blank_outcomes": {
+                                "type": "object",
+                                "description": (
+                                    "Present when row-level rows were skipped because their "
+                                    "outcome (or ratio numerator or denominator) was blank: "
+                                    "the number skipped per variant. Adds the blank_outcomes "
+                                    "risk flag, which does not gate."
+                                ),
+                                "additionalProperties": {"type": "integer", "minimum": 0},
+                            },
                         },
                     },
                     "input_hash": {
