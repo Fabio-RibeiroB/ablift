@@ -153,6 +153,7 @@ def _run_metric_comparisons(
             inp.primary_metric,
             rates,
             draws,
+            alpha=inp.alpha,
             control_denom_draws=control_denom_draws,
             rope=inp.rope,
         )
@@ -260,7 +261,7 @@ def _evaluate_statistical_guardrail(
     if inp.method == "bayesian":
         rates, draws, _ = _draw_bayesian_samples(sub_inp, [control, *treatments])
         comparisons, _ = _summarize_bayesian_draws(
-            ordered, control, treatments, item.metric, rates, draws
+            ordered, control, treatments, item.metric, rates, draws, alpha=inp.alpha
         )
         policy = inp.decision_policy
         prob_threshold = (

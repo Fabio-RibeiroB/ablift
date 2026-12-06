@@ -449,7 +449,10 @@ cli.add_command(power)
     "--alpha",
     type=float,
     default=None,
-    help="Family-wise alpha override (overrides input and config). [default: 0.05]",
+    help=(
+        "Family-wise alpha override (overrides input and config); Bayesian credible "
+        "intervals are 1 - alpha. [default: 0.05]"
+    ),
 )
 @_option(
     FIXED_SEQ,

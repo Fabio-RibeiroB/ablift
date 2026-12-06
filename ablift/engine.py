@@ -616,7 +616,11 @@ def build_analysis_settings(
             "alpha_per_comparison": interval_alpha(inp.alpha, n_comparisons, correction),
         }
         if inp.method in {"sequential", "fixed"}
-        else {"correction": "none", "n_comparisons": n_comparisons}
+        else {
+            "correction": "none",
+            "n_comparisons": n_comparisons,
+            "credible_level": 1.0 - inp.alpha,
+        }
     )
     if inp.secondary_correction == "bh":
         multiple_comparisons["secondary_metrics"] = {
