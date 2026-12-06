@@ -29,6 +29,7 @@ from .planning import (
     _validate_cuped_r_squared,
     _z,
     apportion_n,
+    implied_relative_mde,
     reject_zero_baseline_default_tau,
     validate_sequential_tau,
 )
@@ -335,7 +336,7 @@ def power_analysis(
         solved_for=solved_for,
         method="fixed_horizon" if method == "fixed" else "sequential",
         power=float(target),
-        relative_mde=(mde / baseline if baseline != 0 else None) if absolute else float(mde),
+        relative_mde=implied_relative_mde(mde, baseline) if absolute else float(mde),
         absolute_mde=float(delta),
         n_per_variant=resolved_n_per_variant,
         n_by_variant=n_by_variant,

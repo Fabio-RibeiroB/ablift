@@ -1998,10 +1998,9 @@ def build_power_output_schema() -> dict[str, Any]:
             "power": {"type": "number", "minimum": 0, "maximum": 1},
             "relative_mde": {
                 "type": ["number", "null"],
-                "exclusiveMinimum": 0,
                 "description": (
-                    "The relative lift, given, solved, or implied by absolute_mde; null at a "
-                    "zero baseline_mean."
+                    "The relative lift, given, solved, or implied by absolute_mde (signed, so "
+                    "negative for a decrease); null at a zero baseline_mean."
                 ),
             },
             "absolute_mde": {

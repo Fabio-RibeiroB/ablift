@@ -117,9 +117,18 @@ def _mde_assumptions(
     if absolute_mde is None:
         return {"relative_mde": relative_mde}
     return {
-        "relative_mde": absolute_mde / baseline if baseline != 0 else None,
+        "relative_mde": implied_relative_mde(absolute_mde, baseline),
         "absolute_mde": absolute_mde,
     }
+
+
+def implied_relative_mde(absolute_mde: float, baseline: float) -> float | None:
+    """``absolute_mde / baseline``, or None when no finite relative lift exists (a 0 baseline)."""
+    if baseline == 0:
+        return None
+    relative = absolute_mde / baseline
+    # A subnormal baseline such as 1e-320 overflows the ratio, and JSON has no Infinity.
+    return relative if math.isfinite(relative) else None
 
 
 def _effect(
@@ -868,8 +877,9 @@ def sequential_duration_arpu(
 
     if proportions is None:
         # In units of sd_eff the plan is unit-free, and sd_eff**2 cannot under- or overflow.
+        # The validated delta, not mu2 - mu1: a 0.2 difference on a 1e15 baseline cancels.
         n_per_variant = _search_msprt_n(
-            2.0, (mu2 - mu1) / sd_eff, tau, alpha_adj, power, tau_scale=sd_eff
+            2.0, delta / sd_eff, tau, alpha_adj, power, tau_scale=sd_eff
         )
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
@@ -880,7 +890,7 @@ def sequential_duration_arpu(
         n_total_required = max(
             _search_msprt_n(
                 var * (1.0 / p_c + 1.0 / p_j),
-                (mu2 - mu1) / sd_eff,
+                delta / sd_eff,
                 tau,
                 alpha_adj,
                 power,

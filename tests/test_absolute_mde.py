@@ -303,3 +303,48 @@ def test_a_metric_override_drops_the_files_absolute_mde(tmp_path: Path):
     )  # fmt: skip
     assert result.exit_code == 2
     assert "--relative-mde (or --absolute-mde)" in result.output
+
+
+@pytest.mark.parametrize("baseline", [1e15, 1e16])
+def test_sequential_arpu_plan_does_not_depend_on_a_huge_baseline(baseline: float):
+    # mu2 - mu1 cancelled a 0.2 difference on a 1e15 baseline: 13,179 users and power 0.51.
+    at_zero = sequential_duration_arpu(
+        0.0, None, 1000, baseline_sd=5.0, absolute_mde=0.2, sequential_tau=0.5
+    )
+    far = sequential_duration_arpu(
+        baseline, None, 1000, baseline_sd=5.0, absolute_mde=0.2, sequential_tau=0.5
+    )
+    assert far.n_per_variant == at_zero.n_per_variant
+    back = power_analysis(
+        metric="arpu",
+        method="sequential",
+        n_per_variant=far.n_per_variant,
+        absolute_mde=0.2,
+        baseline_mean=baseline,
+        baseline_sd=5.0,
+        sequential_tau=0.5,
+    )
+    assert back.power >= 0.8
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--baseline-rate", "0.2", "--absolute-mde", "-0.03"),
+        ("--metric", "arpu", "--baseline-mean", "-10", "--baseline-sd", "5",
+         "--absolute-mde", "0.25"),
+    ],
+)  # fmt: skip
+def test_power_schema_accepts_a_negative_implied_relative_mde(args: tuple[str, ...]):
+    out = ok("power", "--method", "fixed", "--n-per-variant", "5000", *args)
+    assert out["relative_mde"] < 0
+
+
+def test_a_subnormal_baseline_reports_no_infinite_relative_mde():
+    args = ["--metric", "arpu", "--baseline-mean", "1e-320", "--baseline-sd", "5",
+            "--absolute-mde", "0.25"]  # fmt: skip
+    plan = invoke("duration", "--method", "fixed", *args, "--daily-traffic", "1000")
+    assert plan.exit_code == 0 and "Infinity" not in plan.output
+    assert json.loads(plan.output)["assumptions"]["relative_mde"] is None
+    back = invoke("power", "--method", "fixed", *args, "--n-per-variant", "6280")
+    assert back.exit_code == 0 and "Infinity" not in back.output
