@@ -25,6 +25,7 @@ from .state import (
     StateError,
     _is_int,
     _is_str_list,
+    treatments_mismatch,
 )
 
 if TYPE_CHECKING:
@@ -81,6 +82,15 @@ class BayesianLookHistory(LookHistory):
                 f"is {before!r} in the state file, {inp.experiment_name!r} now (CSV and XLSX "
                 "inputs are named after the file; pass --experiment-name). Use one state file "
                 "per experiment."
+            )
+        # The first look's arms; the control is excluded by its name in this look.
+        control = next(v.name for v in inp.variants if v.is_control)
+        recorded = [n for n in self._data["looks"][0]["visitors"] if n != control]
+        changed = treatments_mismatch(recorded, inp)
+        if changed:
+            raise StateError(
+                f"This look does not continue the Bayesian experiment in {self.path}: "
+                f"{changed}. Use one state file per experiment."
             )
 
     def repeated(self, input_hash: str) -> bool:

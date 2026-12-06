@@ -22,7 +22,7 @@ import json
 import math
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -207,6 +207,15 @@ class TauPins:
         return out
 
 
+def treatments_mismatch(recorded: Iterable[str], inp: AnalysisInput) -> str | None:
+    """How this look's treatment arms differ from the ``recorded`` ones, or None."""
+    before = set(recorded)
+    now = {v.name for v in inp.variants if not v.is_control}
+    if now == before:
+        return None
+    return f"treatments: {sorted(before)} in the state file, {sorted(now)} now"
+
+
 class LookHistory:
     """The recorded looks of one sequential experiment, read from (and written to) ``path``.
 
@@ -344,11 +353,9 @@ class LookHistory:
             if _cuped_changed(before, _without_covariates(current, added)):
                 out.append(f"cuped_settings: {before!r} in the state file, {current!r} now")
         treatments = [v.name for v in inp.variants if not v.is_control]
-        if set(treatments) != set(self._data["treatments"]):
-            out.append(
-                f"treatments: {sorted(self._data['treatments'])} in the state file, "
-                f"{sorted(treatments)} now"
-            )
+        changed = treatments_mismatch(self._data["treatments"], inp)
+        if changed:
+            out.append(changed)
         if inp.sequential_tau is not None:
             for name, pinned in self._data["sequential_tau"].items():
                 if name in treatments and pinned is not None and pinned != inp.sequential_tau:
