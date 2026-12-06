@@ -163,6 +163,20 @@ def _select_focal_comparison(result: AnalysisResult) -> tuple[ComparisonResult |
     return focal, False
 
 
+_UNIT_FLAG_CAUSES = {
+    "duplicate_units": "units repeat within an arm",
+    "cross_arm_units": "units appear in more than one arm",
+}
+
+
+def _unit_flag_cause(flags: list[str]) -> str | None:
+    """The unit-check flags among ``flags``, in words, or None when neither fired."""
+    fired = [flag for flag in _UNIT_FLAG_CAUSES if flag in flags]
+    if not fired:
+        return None
+    return " and ".join(f"{_UNIT_FLAG_CAUSES[flag]} (`{flag}`)" for flag in fired)
+
+
 def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
     if result.aa_check is not None:
         status = "Passed" if result.aa_check["passed"] else "Failed"
@@ -172,6 +186,11 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
     if rec is not None:
         action = rec.action
         if action == "investigate_data_quality":
+            unit_cause = _unit_flag_cause(rec.risk_flags)
+            if unit_cause is not None and "srm_detected" not in rec.risk_flags:
+                return (
+                    f"- **Decision**: Do not ship — investigate data quality first: {unit_cause}."
+                )
             return (
                 "- **Decision**: Do not ship — investigate data quality first "
                 "(sample ratio mismatch detected)."
@@ -242,11 +261,10 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
             "- **Status**: Data quality warning — sample ratio mismatch detected; "
             "treat results with caution (no decision policy enabled)."
         )
-    unit_flags = [f for f in ("duplicate_units", "cross_arm_units") if f in result.risk_flags]
-    if unit_flags:
+    unit_cause = _unit_flag_cause(result.risk_flags)
+    if unit_cause is not None:
         return (
-            "- **Status**: Data quality warning — units repeat or appear in more than one arm "
-            f"({', '.join(f'`{f}`' for f in unit_flags)}); treat results with caution "
+            f"- **Status**: Data quality warning — {unit_cause}; treat results with caution "
             "(no decision policy enabled)."
         )
     if not result.guardrails_passed:
@@ -504,6 +522,11 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
             "- **Next step**: Audit traffic splitting, randomization, and event tracking "
             "before acting on these numbers."
         )
+    if _unit_flag_cause(result.risk_flags) is not None:
+        return (
+            "- **Next step**: Deduplicate exposures and drop or audit units seen in both arms "
+            "before acting on these numbers."
+        )
     if not result.guardrails_passed:
         return (
             "- **Next step**: Investigate the failing guardrail metric(s) before making a "
@@ -529,6 +552,20 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
         "- **Next step**: Review the lift, probability of beating control, and expected loss "
         "below against your team's thresholds (or re-run with `--recommend` to apply a "
         "decision policy)."
+    )
+
+
+def _unit_checks_line(checks: dict[str, Any]) -> str:
+    def count(key: str, noun: str) -> str:
+        n = checks.get(key, 0)
+        text = f"{n:,}" if isinstance(n, int) else str(n)
+        return f"{text} {noun}" if n == 1 else f"{text} {noun}s"
+
+    return (
+        f"- Unit checks (`{checks.get('unit_column')}`): {count('units', 'unit')}, "
+        f"{count('duplicate_rows', 'duplicate row')}, "
+        f"{count('cross_arm_units', 'cross-arm unit')}, "
+        f"{count('blank_units', 'blank unit id')}"
     )
 
 
@@ -957,6 +994,9 @@ def build_markdown_report(result: AnalysisResult) -> str:
     ]
 
     interp = settings.input_interpretation
+    unit_checks = interp.get("unit_checks")
+    if isinstance(unit_checks, dict):
+        lines.append(_unit_checks_line(unit_checks))
     winsor = interp.get("winsorization")
     if isinstance(winsor, dict):
         lines.append(

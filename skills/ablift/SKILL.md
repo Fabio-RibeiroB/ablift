@@ -39,7 +39,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE
   ablift analyze export.csv --method sequential \
     --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control
   ```
-- **Raw row-level exports:** add `unit=<user id column>` to `--columns` so duplicate users and users exposed to both arms raise `duplicate_units` / `cross_arm_units`; treat either as a data-quality gate, like SRM.
+- **Raw row-level exports:** add `unit=<user id column>` to `--columns` so duplicate users and users exposed to both arms raise `duplicate_units` / `cross_arm_units`; treat either as a data-quality gate, like SRM. `blank_unit_ids` means some rows had no unit id and were not checked; report it, but it is not a gate.
 - **CUPED / CUPAC variance reduction:** pass a single pre-experiment covariate or comma-separated multiple covariates via `--covariate-column pre_orders,pre_spend` (or an external ML baseline prediction column `ml_baseline_score` computed strictly on pre-experiment features for CUPAC); add `--cuped-folds 5` (seeded by `--random-seed`) on row-level data when using many covariates to prevent in-sample overfitting. Aggregated JSON accepts `covariate_sums`, `covariate_gram`, `outcome_covariate_sums`, and optional top-level `covariate_names`.
 - **Piped stdin:** pass `-` (`ablift analyze -`, `ablift duration --input -`); stdin auto-detects JSON vs CSV and is read only when `-` is given.
 - **Raw warehouse tables:** follow [`docs/sql.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) to deduplicate exposures, `LEFT JOIN` to retain zero-outcome units, and aggregate per unit before squaring `revenue_sum_squares`.

@@ -1771,7 +1771,8 @@ def _unit_checks(table: Table, unit_col: str) -> dict[str, Any]:
 
     Row-level statistics assume one row per randomized unit in one arm. Raw exposure exports
     break that silently (users logged twice, or exposed to both arms); the counts let
-    ``analyze`` flag it. Blank unit cells and rows without a variant are not counted.
+    ``analyze`` flag it. Rows with a blank unit cell cannot be checked and are counted in
+    ``blank_units`` instead; rows without a variant are not counted.
     """
     column = table.columns[unit_col]
     factor = (
@@ -1780,7 +1781,9 @@ def _unit_checks(table: Table, unit_col: str) -> dict[str, Any]:
     names, variant_codes = table.variant_codes()
     keep = variant_codes < len(names)
     blank = factor.blank()
+    blank_units = 0
     if blank is not None:
+        blank_units = int(np.count_nonzero(keep & blank))
         keep &= ~blank
     units = factor.codes[keep].astype(np.int64)
     arms = variant_codes[keep].astype(np.int64)
@@ -1791,6 +1794,7 @@ def _unit_checks(table: Table, unit_col: str) -> dict[str, Any]:
         "units": int(np.count_nonzero(arms_per_unit)),
         "duplicate_rows": int(units.size - pairs.size),
         "cross_arm_units": int(np.count_nonzero(arms_per_unit > 1)),
+        "blank_units": blank_units,
     }
 
 
