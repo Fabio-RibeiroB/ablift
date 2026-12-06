@@ -411,20 +411,21 @@ def _exec_lift_bullet(
     if focal.ci_low is not None and focal.ci_high is not None:
         lo = _fmt_exec_delta(focal.ci_low, metric)
         hi = _fmt_exec_delta(focal.ci_high, metric)
+        span = f"{lo} to {hi}"
+        # Under sequential, the relative range is this look's: running intervals are absolute.
+        if focal.relative_ci_low is not None and focal.relative_ci_high is not None:
+            rel_lo = _fmt_exec_rel(focal.relative_ci_low)
+            rel_hi = _fmt_exec_rel(focal.relative_ci_high)
+            span += f", {rel_lo} to {rel_hi} relative"
         if result.method == "bayesian":
             level = _fmt_level(1.0 - result.analysis_settings.alpha)
-            if focal.relative_ci_low is not None and focal.relative_ci_high is not None:
-                rel_lo = _fmt_exec_rel(focal.relative_ci_low)
-                rel_hi = _fmt_exec_rel(focal.relative_ci_high)
-                ci_part = f"{level} range: {lo} to {hi}, {rel_lo} to {rel_hi} relative"
-            else:
-                ci_part = f"{level} range: {lo} to {hi}"
+            ci_part = f"{level} range: {span}"
         elif result.method == "fixed":
-            ci_part = f"confidence interval: {lo} to {hi}"
+            ci_part = f"confidence interval: {span}"
         elif result.method == "group-sequential":
             ci_part = f"repeated confidence interval: {lo} to {hi}"
         else:
-            ci_part = f"always-valid interval: {lo} to {hi}"
+            ci_part = f"always-valid interval: {span}"
             seq = result.analysis_settings.sequential_state
             # Under current_look (bh, ebh with several treatments) the verdict is this look's,
             # so the summary quotes this look's interval only.
@@ -437,8 +438,7 @@ def _exec_lift_bullet(
                 run_lo = _fmt_exec_delta(running[0], metric)
                 run_hi = _fmt_exec_delta(running[1], metric)
                 ci_part = (
-                    f"always-valid interval across looks: {run_lo} to {run_hi}; "
-                    f"this look's: {lo} to {hi}"
+                    f"always-valid interval across looks: {run_lo} to {run_hi}; this look's: {span}"
                 )
     else:
         ci_part = "uncertainty interval unavailable"
@@ -806,6 +806,11 @@ def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list
             f"  - Confidence interval (absolute lift): "
             f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
         )
+        if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
+            lines.append(
+                f"  - Confidence interval (relative lift): "
+                f"[{_fmt_pct(comp.relative_ci_low)}, {_fmt_pct(comp.relative_ci_high)}]"
+            )
     elif method == "group-sequential":
         lines.append(
             f"  - Repeated confidence interval (absolute lift): "
@@ -816,6 +821,11 @@ def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list
             f"  - Always-valid confidence interval (absolute lift): "
             f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
         )
+        if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
+            lines.append(
+                f"  - Always-valid confidence interval (relative lift): "
+                f"[{_fmt_pct(comp.relative_ci_low)}, {_fmt_pct(comp.relative_ci_high)}]"
+            )
 
     if method == "bayesian":
         lines.extend(

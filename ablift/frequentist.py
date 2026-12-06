@@ -8,7 +8,13 @@ from collections.abc import Callable
 from statistics import NormalDist
 from typing import TYPE_CHECKING
 
-from .comparison import _EPS, _comparison, _ratio_mean_and_var
+from .comparison import (
+    _EPS,
+    _comparison,
+    _ratio_mean_and_var,
+    _relative_interval,
+    _unadjusted_control_mean,
+)
 from .models import AnalysisInput, ComparisonResult, SrmResult, VariantInput
 from .parsing import effective_correction, resolve_expected_proportions
 from .stats import (
@@ -21,6 +27,8 @@ from .stats import (
     delta_ratio_z_test,
     e_bh_adjusted_p_values,
     e_value_threshold,
+    fieller_interval,
+    welch_fieller_df,
 )
 
 if TYPE_CHECKING:
@@ -171,10 +179,54 @@ def _frequentist_comparisons(
         return v.conversions / v.visitors, 0.0, v.visitors
 
     c_mean, c_var, c_n = moments(control)
+    # For the relative interval: the variance of the control mean inside the difference, that
+    # of the unadjusted control mean it is divided by, and their covariance, so that
+    # Cov(diff, control) = -c_cov. They coincide without CUPED. With it, each arm's adjusted mean
+    # is (Y_bar_k - theta_k' X_bar_k) + theta_k' X_bar_pool. The control's first part has
+    # variance resid_var, and Y_bar_c = that part + theta_c' X_bar_c with Var(theta_c' X_bar_c)
+    # = theta_x_se^2, so c_cov = (resid_var + denom_var - theta_x_se^2) / 2 with no assumption
+    # about how the residual relates to the covariate within the control. The pooled mean adds
+    # (theta_t - theta_c)' Cov(X_bar_pool, Y_bar_c) = (a_t - a_c) . a_c per treatment. Of the
+    # slope-spread variance |a_t - a_c|^2 that the treatment's var carries, the control's rows
+    # contribute the share n_c / N: split by arm, the control part of D - r * Y_bar_c is then a
+    # variance, which Welch's degrees of freedom need.
+    if cuped_arms is None:
+        if metric == "conversion_rate":
+            c_mean_var = _agresti_caffo_var(control.conversions, c_n)
+        else:
+            c_mean_var = c_var if metric == "ratio" else c_var / c_n
+        denom_var = c_cov = c_mean_var
+    else:
+        c_mean_var = c_var / c_n
+        y_sum, y_sum_sq = (
+            (float(control.conversions),) * 2
+            if metric == "conversion_rate"
+            else (float(control.revenue_sum or 0.0), float(control.revenue_sum_squares or 0.0))
+        )
+        denom_var = mean_and_var_from_aggregates(c_n, y_sum, y_sum_sq)[1] / c_n
+        arm = cuped_arms[control.name]
+        # The identity needs the residual variance before the degrees-of-freedom correction.
+        resid_var = c_mean_var / arm.var_scale
+        c_cov = (resid_var + denom_var - arm.theta_x_se**2) / 2.0
+    c_den, c_den_se = _unadjusted_control_mean(control, metric), math.sqrt(denom_var)
+    # Compared as standard deviations: squares of these variances can underflow.
+    if cuped_arms is not None and abs(c_cov) > (
+        math.sqrt(resid_var) * math.sqrt(denom_var) * (1.0 + 1e-6) + 1e-9 * denom_var
+    ):
+        # Sample moments always give |c_cov| <= sqrt(resid_var * denom_var), up to rounding;
+        # these do not, so there is no consistent interval: treat the control as unbounded.
+        c_den_se = math.inf
+    n_total = sum(arm.n for arm in cuped_arms.values()) if cuped_arms is not None else 0
     out: list[ComparisonResult] = []
     for treatment in treatments:
         t_mean, t_var, t_n = moments(treatment)
         diff = t_mean - c_mean
+        cov, c_spread = -c_cov, 0.0
+        if cuped_arms is not None:
+            a_c = cuped_arms[control.name].pool_loading
+            a_t = cuped_arms[treatment.name].pool_loading
+            cov += sum((t - c) * c for t, c in zip(a_t, a_c, strict=True))
+            c_spread = sum((t - c) ** 2 for t, c in zip(a_t, a_c, strict=True)) * c_n / n_total
 
         if inp.method in {"sequential", "group-sequential"}:
             exact = False
@@ -242,6 +294,18 @@ def _frequentist_comparisons(
             # An infinite margin means the variance could not be estimated; report no interval
             # rather than +/-inf, which is not valid JSON.
             finite = math.isfinite(margin)
+            ci_low = float(diff_lo - margin) if finite else None
+            ci_high = float(diff_hi + margin) if finite else None
+            # Fieller with the confidence-sequence radius is anytime-valid (docs/methods.md). An
+            # exact difference (se = 0) has no radius to scale, so only a known control is used.
+            q_seq = margin / se if se > 0.0 else math.inf
+            rel_low, rel_high = _relative_interval(
+                control,
+                metric,
+                (ci_low, ci_high),
+                denom_var,
+                fieller_interval(diff, c_den, se, c_den_se, cov, q_seq),
+            )
             out.append(
                 _comparison(
                     control,
@@ -252,8 +316,10 @@ def _frequentist_comparisons(
                     # Always-valid p-value; _apply_correction adjusts it and sets the verdict.
                     raw_p_value=min(1.0, 1.0 / e_val) if e_val > 0 else 1.0,
                     e_value=float(e_val),
-                    ci_low=float(diff_lo - margin) if finite else None,
-                    ci_high=float(diff_hi + margin) if finite else None,
+                    ci_low=ci_low,
+                    ci_high=ci_high,
+                    relative_ci_low=rel_low,
+                    relative_ci_high=rel_high,
                     sequential_tau=float(tau),
                 )
             )
@@ -269,11 +335,14 @@ def _frequentist_comparisons(
             else:
                 raw_p, stat, _ = two_proportion_test(*counts)
             ci = newcombe_diff_ci(*counts, z_crit)
+            t_part = _agresti_caffo_var(treatment.conversions, t_n)
         elif cuped_arms is None and metric == "ratio":
             raw_p, stat, se = delta_ratio_z_test(c_mean, c_var, t_mean, t_var)
             ci = (diff, diff) if se <= 0.0 else (diff - z_crit * se, diff + z_crit * se)
+            t_part = t_var
         else:
             raw_p, stat, df, se = welch_t_test_from_moments(c_n, c_mean, c_var, t_n, t_mean, t_var)
+            t_part = t_var / t_n
             if df is None:
                 ci = None
             elif se <= 0.0:
@@ -284,6 +353,16 @@ def _frequentist_comparisons(
             else:
                 t_crit = student_t_ppf(1.0 - alpha_adj / 2.0, df)
                 ci = (diff - t_crit * se, diff + t_crit * se)
+        rel_q = z_crit
+        if df is not None:
+            # Welch's df changes with the candidate ratio. Its smallest value over all ratios
+            # gives an interval holding every ratio a Welch test at its own df would accept.
+            rel_df = welch_fieller_df(
+                t_part - c_spread, t_n - 1, c_mean_var + c_spread, c_n - 1, denom_var, cov
+            )
+            rel_q = student_t_ppf(1.0 - alpha_adj / 2.0, rel_df)
+        rel = fieller_interval(diff, c_den, math.sqrt(t_part + c_mean_var), c_den_se, cov, rel_q)
+        rel_low, rel_high = _relative_interval(control, metric, ci or (None, None), denom_var, rel)
         out.append(
             _comparison(
                 control,
@@ -296,6 +375,8 @@ def _frequentist_comparisons(
                 degrees_of_freedom=float(df) if df is not None else None,
                 ci_low=float(ci[0]) if ci is not None else None,
                 ci_high=float(ci[1]) if ci is not None else None,
+                relative_ci_low=rel_low,
+                relative_ci_high=rel_high,
             )
         )
     if inp.method != "group-sequential":
@@ -400,6 +481,12 @@ def raw_p_values(comparisons: list[ComparisonResult]) -> list[float]:
     return [c.raw_p_value if c.raw_p_value is not None else 1.0 for c in comparisons]
 
 
+def _agresti_caffo_var(x: int, n: int) -> float:
+    """Variance of one arm's conversion rate with a success and a failure added."""
+    p = (x + 1) / (n + 2)
+    return p * (1 - p) / (n + 2)
+
+
 def adjusted_difference_se(x1: int, n1: int, x2: int, n2: int) -> float:
     """Agresti-Caffo standard error for a difference in proportions.
 
@@ -407,9 +494,7 @@ def adjusted_difference_se(x1: int, n1: int, x2: int, n2: int) -> float:
     with 0% or 100% conversion (common at tiny sample sizes) never yield a zero standard
     error. For realistic sample sizes it is indistinguishable from the unpooled SE.
     """
-    p1 = (x1 + 1) / (n1 + 2)
-    p2 = (x2 + 1) / (n2 + 2)
-    return math.sqrt(p1 * (1 - p1) / (n1 + 2) + p2 * (1 - p2) / (n2 + 2))
+    return math.sqrt(_agresti_caffo_var(x1, n1) + _agresti_caffo_var(x2, n2))
 
 
 def sequential_conversion_se(x1: int, n1: int, x2: int, n2: int) -> float:

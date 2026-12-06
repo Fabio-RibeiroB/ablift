@@ -714,15 +714,17 @@ def _comparison_result_schema() -> dict[str, Any]:
             "relative_ci_low": {
                 "type": ["number", "null"],
                 "description": (
-                    "Bayesian only; null for other methods and when the relative lift is "
-                    "undefined (control is 0, or its 1 - alpha posterior interval contains 0)."
+                    "Interval for relative_lift: Bayesian 1 - alpha posterior quantiles, "
+                    "Fieller for fixed and sequential (always-valid). Null when the control "
+                    "mean is 0 or its own interval contains 0."
                 ),
             },
             "relative_ci_high": {
                 "type": ["number", "null"],
                 "description": (
-                    "Bayesian only; null for other methods and when the relative lift is "
-                    "undefined (control is 0, or its 1 - alpha posterior interval contains 0)."
+                    "Interval for relative_lift: Bayesian 1 - alpha posterior quantiles, "
+                    "Fieller for fixed and sequential (always-valid). Null when the control "
+                    "mean is 0 or its own interval contains 0."
                 ),
             },
             "sequential_tau": {
