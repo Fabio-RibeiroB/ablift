@@ -1877,6 +1877,7 @@ _DURATION_FIELDS: dict[str, type] = {
     "baseline_sd": float,
     "baseline_cv": float,
     "relative_mde": float,
+    "absolute_mde": float,
     "daily_traffic": int,
     "n_variants": int,
     "expected_split": list,

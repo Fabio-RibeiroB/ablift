@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from statistics import NormalDist
 from typing import Any
 
@@ -22,6 +22,22 @@ class DurationPlan:
     n_total: int | None
     assumptions: dict
     diagnostics: dict
+    recommended_weeks: int | None = field(init=False)
+    recommended_days: int | None = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Whole weeks, at least one, so every day of the week is sampled equally often (#180).
+        # The 1e-9 keeps a float quotient such as 21.000000000000004 days at 3 weeks.
+        if self.estimated_days is None:
+            self.recommended_weeks = self.recommended_days = None
+            return
+        self.recommended_weeks = max(1, math.ceil(self.estimated_days / 7 - 1e-9))
+        self.recommended_days = 7 * self.recommended_weeks
+        if self.estimated_days < 7:
+            self.diagnostics["weekly_cycle_note"] = (
+                f"The sample size is reached in {self.estimated_days:.3g} days, before a full "
+                "weekly cycle; run at least 7 days so every day of the week is measured."
+            )
 
 
 def apportion_n(n_total: int, proportions: Sequence[float]) -> list[int]:
@@ -89,18 +105,49 @@ def _validate_baseline_rate(baseline_rate: float) -> None:
         raise ValueError("baseline_rate must be in (0, 1).")
 
 
-def _effect(baseline_rate: float, relative_mde: float) -> tuple[float, float, float]:
+def _require_one_mde(relative_mde: float | None, absolute_mde: float | None) -> None:
+    if (relative_mde is None) == (absolute_mde is None):
+        raise ValueError("Give exactly one of relative_mde or absolute_mde.")
+
+
+def _mde_assumptions(
+    baseline: float, relative_mde: float | None, absolute_mde: float | None
+) -> dict[str, Any]:
+    """``relative_mde`` as given or implied (null at a zero baseline), plus any absolute_mde."""
+    if absolute_mde is None:
+        return {"relative_mde": relative_mde}
+    return {
+        "relative_mde": absolute_mde / baseline if baseline != 0 else None,
+        "absolute_mde": absolute_mde,
+    }
+
+
+def _effect(
+    baseline_rate: float, relative_mde: float | None, absolute_mde: float | None = None
+) -> tuple[float, float, float]:
     _validate_baseline_rate(baseline_rate)
-    if not math.isfinite(relative_mde) or relative_mde == 0:
-        raise ValueError("relative_mde must be non-zero and finite.")
+    _require_one_mde(relative_mde, absolute_mde)
     p1 = baseline_rate
-    p2 = baseline_rate * (1 + relative_mde)
+    if absolute_mde is None:
+        assert relative_mde is not None
+        if not math.isfinite(relative_mde) or relative_mde == 0:
+            raise ValueError("relative_mde must be non-zero and finite.")
+        p2 = baseline_rate * (1 + relative_mde)
+        name, mde, allowed = "relative_mde", relative_mde, f"(-1, {1 / baseline_rate - 1:+g})"
+    else:
+        if not math.isfinite(absolute_mde) or absolute_mde == 0:
+            raise ValueError("absolute_mde must be non-zero and finite.")
+        p2 = baseline_rate + absolute_mde
+        name, mde, allowed = (
+            "absolute_mde",
+            absolute_mde,
+            f"({-baseline_rate:+g}, {1 - baseline_rate:+g})",
+        )
     if not 0 < p2 < 1:
         # Clamping here used to plan for a different lift than the one asked for.
         raise ValueError(
-            f"relative_mde {relative_mde:+g} puts the treatment rate at {p2:g}, outside (0, 1); "
-            f"with baseline_rate {baseline_rate:g} it must be in "
-            f"(-1, {1 / baseline_rate - 1:+g})."
+            f"{name} {mde:+g} puts the treatment rate at {p2:g}, outside (0, 1); "
+            f"with baseline_rate {baseline_rate:g} it must be in {allowed}."
         )
     return p1, p2, abs(p2 - p1)
 
@@ -122,16 +169,7 @@ def validate_sequential_tau(tau: float, *, default_from: str | None = None) -> f
     return tau
 
 
-def _arpu_effect(
-    baseline_mean: float,
-    relative_mde: float,
-    baseline_sd: float | None = None,
-    baseline_cv: float | None = None,
-) -> tuple[float, float, float, float]:
-    if not math.isfinite(baseline_mean) or baseline_mean == 0:
-        raise ValueError("baseline_mean must be non-zero.")
-    if not math.isfinite(relative_mde) or relative_mde == 0:
-        raise ValueError("relative_mde must be non-zero.")
+def _arpu_sd(baseline_mean: float, baseline_sd: float | None, baseline_cv: float | None) -> float:
     if baseline_sd is not None and baseline_cv is not None:
         raise ValueError("Specify either baseline_sd or baseline_cv, not both.")
     if baseline_sd is None and baseline_cv is None:
@@ -139,22 +177,65 @@ def _arpu_effect(
     if baseline_sd is not None:
         if not math.isfinite(baseline_sd) or baseline_sd <= 0:
             raise ValueError("baseline_sd must be positive.")
-        sd = float(baseline_sd)
-    else:
-        assert baseline_cv is not None
-        if not math.isfinite(baseline_cv) or baseline_cv <= 0:
-            raise ValueError("baseline_cv must be positive.")
-        sd = abs(baseline_mean) * float(baseline_cv)
+        return float(baseline_sd)
+    assert baseline_cv is not None
+    if not math.isfinite(baseline_cv) or baseline_cv <= 0:
+        raise ValueError("baseline_cv must be positive.")
+    if baseline_mean == 0:
+        raise ValueError(
+            "baseline_cv needs a non-zero baseline_mean (sd = |mean| * cv); give the "
+            "standard deviation with --baseline-sd instead."
+        )
+    return abs(baseline_mean) * float(baseline_cv)
 
+
+def _arpu_effect(
+    baseline_mean: float,
+    relative_mde: float | None,
+    baseline_sd: float | None = None,
+    baseline_cv: float | None = None,
+    absolute_mde: float | None = None,
+) -> tuple[float, float, float, float]:
+    _require_one_mde(relative_mde, absolute_mde)
+    if not math.isfinite(baseline_mean):
+        raise ValueError("baseline_mean must be finite.")
     mu1 = float(baseline_mean)
-    mu2 = mu1 * (1.0 + relative_mde)
-    delta = abs(mu1 * relative_mde)
+    if absolute_mde is None:
+        assert relative_mde is not None
+        if baseline_mean == 0:
+            raise ValueError(
+                "baseline_mean must be non-zero for a relative_mde; plan a zero baseline "
+                "with the difference in means (--absolute-mde)."
+            )
+        if not math.isfinite(relative_mde) or relative_mde == 0:
+            raise ValueError("relative_mde must be non-zero.")
+        mu2 = mu1 * (1.0 + relative_mde)
+        delta = abs(mu1 * relative_mde)
+    else:
+        if not math.isfinite(absolute_mde) or absolute_mde == 0:
+            raise ValueError("absolute_mde must be non-zero and finite.")
+        mu2 = mu1 + absolute_mde
+        delta = abs(absolute_mde)
+    sd = _arpu_sd(baseline_mean, baseline_sd, baseline_cv)
     if not (math.isfinite(mu2) and math.isfinite(sd) and delta > 0):
         raise ValueError(
-            "baseline_mean, relative_mde and the baseline sd give a planned mean or effect "
+            "baseline_mean, the MDE and the baseline sd give a planned mean or effect "
             "outside the float range; rescale the values (the plan does not depend on the unit)."
         )
     return mu1, mu2, delta, sd
+
+
+def reject_zero_baseline_default_tau(baseline_mean: float) -> None:
+    """The default sequential_tau scales with the arm means, so a zero baseline gives it none.
+
+    ``analyze`` would derive it from observed means that are mostly noise around 0, so no
+    default here describes the test that will run (#181).
+    """
+    if baseline_mean == 0:
+        raise ValueError(
+            "With baseline_mean 0 the default sequential_tau (10% of the average mean) has no "
+            "scale; pass --sequential-tau in metric units, and the same value to analyze."
+        )
 
 
 def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, power: float):
@@ -273,13 +354,14 @@ def _search_msprt_n(
 
 def fixed_horizon_duration_conversion(
     baseline_rate: float,
-    relative_mde: float,
+    relative_mde: float | None,
     daily_total_traffic: int,
     n_variants: int = 2,
     alpha: float = 0.05,
     power: float = 0.8,
     expected_split: Sequence[float] | None = None,
     cuped_r_squared: float = 0.0,
+    absolute_mde: float | None = None,
 ) -> DurationPlan:
     """Classic two-sided two-proportion sample size, Bonferroni-adjusted for A/B/n.
 
@@ -289,7 +371,7 @@ def fixed_horizon_duration_conversion(
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     vf = 1.0 - r2
     proportions = _resolve_split(expected_split, n_variants)
-    p1, p2, delta = _effect(baseline_rate, relative_mde)
+    p1, p2, delta = _effect(baseline_rate, relative_mde, absolute_mde)
     alpha_adj = alpha / (n_variants - 1)
 
     z_alpha = _z(1 - alpha_adj / 2)
@@ -329,7 +411,7 @@ def fixed_horizon_duration_conversion(
     assumptions: dict[str, Any] = {
         "metric": "conversion_rate",
         "baseline_rate": baseline_rate,
-        "relative_mde": relative_mde,
+        **_mde_assumptions(baseline_rate, relative_mde, absolute_mde),
         "alpha": alpha,
         "power": power,
         "daily_total_traffic": daily_total_traffic,
@@ -358,7 +440,7 @@ def fixed_horizon_duration_conversion(
 
 def sequential_duration_conversion(
     baseline_rate: float,
-    relative_mde: float,
+    relative_mde: float | None,
     daily_total_traffic: int,
     n_variants: int = 2,
     alpha: float = 0.05,
@@ -366,6 +448,7 @@ def sequential_duration_conversion(
     sequential_tau: float | None = None,
     expected_split: Sequence[float] | None = None,
     cuped_r_squared: float = 0.0,
+    absolute_mde: float | None = None,
 ) -> DurationPlan:
     """Sample size for the mSPRT used by ``ablift analyze --method sequential``.
 
@@ -376,7 +459,7 @@ def sequential_duration_conversion(
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     vf = 1.0 - r2
     proportions = _resolve_split(expected_split, n_variants)
-    p1, p2, delta = _effect(baseline_rate, relative_mde)
+    p1, p2, delta = _effect(baseline_rate, relative_mde, absolute_mde)
     alpha_adj = alpha / (n_variants - 1)
     if sequential_tau is not None:
         tau = validate_sequential_tau(sequential_tau)
@@ -427,6 +510,7 @@ def sequential_duration_conversion(
         power,
         expected_split=expected_split,
         cuped_r_squared=r2,
+        absolute_mde=absolute_mde,
     )
     inflation = (
         n_per_variant / max(fixed.n_per_variant or 1, 1)
@@ -437,7 +521,7 @@ def sequential_duration_conversion(
     assumptions: dict[str, Any] = {
         "metric": "conversion_rate",
         "baseline_rate": baseline_rate,
-        "relative_mde": relative_mde,
+        **_mde_assumptions(baseline_rate, relative_mde, absolute_mde),
         "alpha": alpha,
         "power": power,
         "daily_total_traffic": daily_total_traffic,
@@ -538,6 +622,11 @@ def _expected_loss_cutoff(
     if isinstance(value, bool) or not math.isfinite(value) or value < 0:
         raise ValueError(f"{name} must be non-negative and finite.")
     relative = max_relative_expected_loss is not None
+    if relative and baseline == 0:
+        raise ValueError(
+            "max_relative_expected_loss needs a non-zero baseline; give max_expected_loss "
+            "in metric units instead."
+        )
     cutoff = float(value) * abs(baseline) if relative else float(value)
     return cutoff, {
         "expected_loss_threshold": "relative" if relative else "absolute",
@@ -548,7 +637,7 @@ def _expected_loss_cutoff(
 
 def bayesian_duration_conversion(
     baseline_rate: float,
-    relative_mde: float,
+    relative_mde: float | None,
     daily_total_traffic: int,
     n_variants: int = 2,
     prob_threshold: float = 0.95,
@@ -562,11 +651,12 @@ def bayesian_duration_conversion(
     expected_split: Sequence[float] | None = None,
     max_relative_expected_loss: float | None = None,
     cuped_r_squared: float = 0.0,
+    absolute_mde: float | None = None,
 ) -> DurationPlan:
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     vf = 1.0 - r2
-    p_control, p_treatment, _ = _effect(baseline_rate, relative_mde)
+    p_control, p_treatment, _ = _effect(baseline_rate, relative_mde, absolute_mde)
     loss_cutoff, loss_assumptions = _expected_loss_cutoff(
         p_control, max_expected_loss, max_relative_expected_loss
     )
@@ -632,7 +722,7 @@ def bayesian_duration_conversion(
     assumptions: dict[str, Any] = {
         "metric": "conversion_rate",
         "baseline_rate": baseline_rate,
-        "relative_mde": relative_mde,
+        **_mde_assumptions(baseline_rate, relative_mde, absolute_mde),
         "daily_total_traffic": daily_total_traffic,
         "n_variants": n_variants,
         "prob_threshold": prob_threshold,
@@ -665,7 +755,7 @@ def bayesian_duration_conversion(
 
 def fixed_horizon_duration_arpu(
     baseline_mean: float,
-    relative_mde: float,
+    relative_mde: float | None,
     daily_total_traffic: int,
     baseline_sd: float | None = None,
     baseline_cv: float | None = None,
@@ -674,6 +764,7 @@ def fixed_horizon_duration_arpu(
     power: float = 0.8,
     expected_split: Sequence[float] | None = None,
     cuped_r_squared: float = 0.0,
+    absolute_mde: float | None = None,
 ) -> DurationPlan:
     """Two-sided two-sample z sample size for ARPU, Bonferroni-adjusted for A/B/n.
 
@@ -682,7 +773,9 @@ def fixed_horizon_duration_arpu(
     _validate_common(daily_total_traffic, n_variants, alpha, power)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     proportions = _resolve_split(expected_split, n_variants)
-    mu1, mu2, delta, sd = _arpu_effect(baseline_mean, relative_mde, baseline_sd, baseline_cv)
+    mu1, mu2, delta, sd = _arpu_effect(
+        baseline_mean, relative_mde, baseline_sd, baseline_cv, absolute_mde
+    )
     sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
     alpha_adj = alpha / (n_variants - 1)
 
@@ -707,7 +800,7 @@ def fixed_horizon_duration_arpu(
         "metric": "arpu",
         "baseline_mean": mu1,
         "baseline_sd": sd,
-        "relative_mde": relative_mde,
+        **_mde_assumptions(baseline_mean, relative_mde, absolute_mde),
         "alpha": alpha,
         "power": power,
         "daily_total_traffic": daily_total_traffic,
@@ -739,7 +832,7 @@ def fixed_horizon_duration_arpu(
 
 def sequential_duration_arpu(
     baseline_mean: float,
-    relative_mde: float,
+    relative_mde: float | None,
     daily_total_traffic: int,
     baseline_sd: float | None = None,
     baseline_cv: float | None = None,
@@ -749,6 +842,7 @@ def sequential_duration_arpu(
     sequential_tau: float | None = None,
     expected_split: Sequence[float] | None = None,
     cuped_r_squared: float = 0.0,
+    absolute_mde: float | None = None,
 ) -> DurationPlan:
     """Sample size for the ARPU mSPRT used by ``ablift analyze --method sequential``.
 
@@ -758,13 +852,16 @@ def sequential_duration_arpu(
     _validate_common(daily_total_traffic, n_variants, alpha, power)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     proportions = _resolve_split(expected_split, n_variants)
-    mu1, mu2, delta, sd = _arpu_effect(baseline_mean, relative_mde, baseline_sd, baseline_cv)
+    mu1, mu2, delta, sd = _arpu_effect(
+        baseline_mean, relative_mde, baseline_sd, baseline_cv, absolute_mde
+    )
     sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
     alpha_adj = alpha / (n_variants - 1)
     # The analysis default at the planned means, so the plan is for the test that will run.
     if sequential_tau is not None:
         tau = validate_sequential_tau(sequential_tau)
     else:
+        reject_zero_baseline_default_tau(mu1)
         tau = validate_sequential_tau(
             default_sequential_tau("arpu", mu1, mu2), default_from="baseline_mean"
         )
@@ -807,6 +904,7 @@ def sequential_duration_arpu(
         power=power,
         expected_split=expected_split,
         cuped_r_squared=r2,
+        absolute_mde=absolute_mde,
     )
     inflation = (
         n_per_variant / max(fixed.n_per_variant or 1, 1)
@@ -818,7 +916,7 @@ def sequential_duration_arpu(
         "metric": "arpu",
         "baseline_mean": mu1,
         "baseline_sd": sd,
-        "relative_mde": relative_mde,
+        **_mde_assumptions(baseline_mean, relative_mde, absolute_mde),
         "alpha": alpha,
         "power": power,
         "daily_total_traffic": daily_total_traffic,
@@ -856,7 +954,7 @@ def sequential_duration_arpu(
 
 def bayesian_duration_arpu(
     baseline_mean: float,
-    relative_mde: float,
+    relative_mde: float | None,
     daily_total_traffic: int,
     baseline_sd: float | None = None,
     baseline_cv: float | None = None,
@@ -872,12 +970,13 @@ def bayesian_duration_arpu(
     expected_split: Sequence[float] | None = None,
     max_relative_expected_loss: float | None = None,
     cuped_r_squared: float = 0.0,
+    absolute_mde: float | None = None,
 ) -> DurationPlan:
     """Simulation-based Bayesian assurance for ARPU using the Normal-Inverse-Gamma posterior."""
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     mu_control, mu_treatment, _, sd = _arpu_effect(
-        baseline_mean, relative_mde, baseline_sd, baseline_cv
+        baseline_mean, relative_mde, baseline_sd, baseline_cv, absolute_mde
     )
     loss_cutoff, loss_assumptions = _expected_loss_cutoff(
         mu_control, max_expected_loss, max_relative_expected_loss
@@ -932,7 +1031,7 @@ def bayesian_duration_arpu(
         "metric": "arpu",
         "baseline_mean": mu_control,
         "baseline_sd": sd,
-        "relative_mde": relative_mde,
+        **_mde_assumptions(baseline_mean, relative_mde, absolute_mde),
         "daily_total_traffic": daily_total_traffic,
         "n_variants": n_variants,
         "prob_threshold": prob_threshold,

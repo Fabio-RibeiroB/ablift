@@ -1717,7 +1717,10 @@ def build_duration_input_schema() -> dict[str, Any]:
             },
             "baseline_mean": {
                 "type": "number",
-                "description": "Non-zero baseline ARPU mean (required for metric='arpu').",
+                "description": (
+                    "Baseline ARPU mean (required for metric='arpu'). It may be 0 only with "
+                    "absolute_mde and baseline_sd."
+                ),
             },
             "baseline_sd": {
                 "type": "number",
@@ -1737,7 +1740,18 @@ def build_duration_input_schema() -> dict[str, Any]:
             },
             "relative_mde": {
                 "type": "number",
-                "description": "Non-zero relative minimum detectable effect (e.g. 0.05 for +5%).",
+                "description": (
+                    "Non-zero relative minimum detectable effect (e.g. 0.05 for +5%). Give "
+                    "exactly one of relative_mde or absolute_mde."
+                ),
+            },
+            "absolute_mde": {
+                "type": "number",
+                "description": (
+                    "Non-zero absolute minimum detectable effect in metric units: a rate "
+                    "difference for conversion_rate (0.002 = +0.2 pp), a difference in means "
+                    "for arpu. Give exactly one of relative_mde or absolute_mde."
+                ),
             },
             "daily_traffic": {
                 "type": "integer",
@@ -1869,6 +1883,19 @@ def build_duration_output_schema() -> dict[str, Any]:
                     "reached within max_days."
                 ),
             },
+            "recommended_weeks": {
+                "type": ["integer", "null"],
+                "minimum": 1,
+                "description": (
+                    "estimated_days rounded up to whole weeks, at least 1, so every day of the "
+                    "week is sampled equally often; null when estimated_days is null."
+                ),
+            },
+            "recommended_days": {
+                "type": ["integer", "null"],
+                "minimum": 7,
+                "description": "7 * recommended_weeks; null when estimated_days is null.",
+            },
             "n_per_variant": {
                 "type": ["integer", "null"],
                 "minimum": 1,
@@ -1901,7 +1928,17 @@ def build_duration_output_schema() -> dict[str, Any]:
                 "type": "object",
                 "properties": {
                     "metric": {"type": "string", "enum": ["conversion_rate", "arpu"]},
-                    "relative_mde": {"type": "number"},
+                    "relative_mde": {
+                        "type": ["number", "null"],
+                        "description": (
+                            "The relative MDE given, or implied by absolute_mde; null at a "
+                            "zero baseline_mean."
+                        ),
+                    },
+                    "absolute_mde": {
+                        "type": "number",
+                        "description": "The absolute MDE, when given instead of relative_mde.",
+                    },
                     "daily_total_traffic": {"type": "integer", "minimum": 1},
                     "n_variants": {"type": "integer", "minimum": 2},
                     "expected_split": {
@@ -1927,6 +1964,8 @@ def build_duration_output_schema() -> dict[str, Any]:
             "schema_version",
             "method",
             "estimated_days",
+            "recommended_weeks",
+            "recommended_days",
             "n_per_variant",
             "n_by_variant",
             "n_total",
@@ -1949,13 +1988,27 @@ def build_power_output_schema() -> dict[str, Any]:
             "schema_version": {"type": "string", "const": SCHEMA_VERSION},
             "solved_for": {
                 "type": "string",
-                "enum": ["power", "relative_mde"],
-                "description": "Which quantity was computed from the others.",
+                "enum": ["power", "relative_mde", "absolute_mde"],
+                "description": (
+                    "Which quantity was computed from the others: 'absolute_mde' when the MDE "
+                    "is solved at a zero baseline_mean, where no relative lift exists."
+                ),
             },
             "method": {"type": "string", "enum": ["fixed_horizon", "sequential"]},
             "power": {"type": "number", "minimum": 0, "maximum": 1},
-            "relative_mde": {"type": "number", "exclusiveMinimum": 0},
-            "absolute_mde": {"type": "number", "minimum": 0},
+            "relative_mde": {
+                "type": ["number", "null"],
+                "exclusiveMinimum": 0,
+                "description": (
+                    "The relative lift, given, solved, or implied by absolute_mde; null at a "
+                    "zero baseline_mean."
+                ),
+            },
+            "absolute_mde": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Size of the difference in metric units (rate or mean).",
+            },
             "n_per_variant": {
                 "type": "integer",
                 "minimum": 2,
