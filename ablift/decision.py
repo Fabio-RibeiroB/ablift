@@ -19,6 +19,7 @@ from .models import (
     Recommendation,
     SecondaryMetricResult,
     SrmResult,
+    StratifiedResult,
     VariantInput,
 )
 from .parsing import (
@@ -48,6 +49,19 @@ def _is_bayesian_aa_flagged(comp: ComparisonResult, alpha: float) -> bool:
     )
 
 
+def _srm_failed_strata(stratified: StratifiedResult | None) -> list[str]:
+    if stratified is None:
+        return []
+    return [s.name for s in stratified.strata if not s.srm.passed]
+
+
+def _describe_failed_strata(stratified: StratifiedResult | None) -> str:
+    """``strata 'mobile' (p=1e-09), 'desktop' (p=2e-09)`` for the strata failing SRM."""
+    failed = [s for s in stratified.strata if not s.srm.passed] if stratified else []
+    noun = "stratum" if len(failed) == 1 else "strata"
+    return f"{noun} " + ", ".join(f"'{s.name}' (p={s.srm.p_value:.6g})" for s in failed)
+
+
 def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, Any]:
     """Evaluate A/A pre-period validation checks on a completed analysis result."""
     srm_passed = bool(result.srm.passed)
@@ -62,7 +76,13 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
             c.treatment for c in result.comparisons if _is_bayesian_aa_flagged(c, inp.alpha)
         ]
     null_preserved = len(flagged_variants) == 0
-    passed = srm_passed and null_preserved and (covariate_balanced is not False)
+    srm_failed_strata = _srm_failed_strata(result.stratified)
+    passed = (
+        srm_passed
+        and not srm_failed_strata
+        and null_preserved
+        and (covariate_balanced is not False)
+    )
     if passed:
         if covariate_balanced is True:
             reason = (
@@ -78,6 +98,8 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
         failures: list[str] = []
         if not srm_passed:
             failures.append(f"SRM detected (p={result.srm.p_value:.6g})")
+        if srm_failed_strata:
+            failures.append(f"SRM detected within {_describe_failed_strata(result.stratified)}")
         if covariate_balanced is False:
             failures.append("CUPED pre-experiment covariate imbalance detected")
         if not null_preserved:
@@ -87,6 +109,7 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
         reason = f"A/A validation failed: {'; '.join(failures)}."
     return {
         "srm_passed": srm_passed,
+        "srm_failed_strata": srm_failed_strata,
         "covariate_balanced": covariate_balanced,
         "flagged_variants": flagged_variants,
         "null_preserved": null_preserved,
@@ -368,6 +391,46 @@ def evaluate_secondary_metrics(inp: AnalysisInput) -> list[SecondaryMetricResult
     return results
 
 
+def _assignment_imbalance(
+    stratified: StratifiedResult | None, cuped: dict[str, Any] | None
+) -> Recommendation | None:
+    """``investigate_data_quality`` when the arms hold different populations: a stratum fails
+    SRM, or the CUPED pre-experiment covariate is imbalanced. ``risk_flags`` holds the gating
+    flags only; the caller adds ``guardrail_failure``."""
+    flags: list[str] = []
+    reasons: list[str] = []
+    audits: list[str] = []
+    p_values: list[float] = []
+    failed = [s for s in stratified.strata if not s.srm.passed] if stratified else []
+    if failed:
+        flags.append("stratum_srm_detected")
+        reasons.append(f"SRM check failed within {_describe_failed_strata(stratified)}")
+        audits.append("audit randomization within each stratum")
+        p_values += [s.srm.p_value for s in failed]
+    if cuped is not None and cuped.get("covariate_imbalanced"):
+        p = cuped.get("covariate_balance_p_value")
+        flags.append("covariate_imbalance")
+        reasons.append(
+            "Pre-experiment covariate is imbalanced across arms"
+            + (f" (p={p:.6g})" if isinstance(p, (int, float)) else "")
+        )
+        audits.append("audit randomization and confirm the covariate predates assignment")
+        if isinstance(p, (int, float)):
+            p_values.append(float(p))
+    if not flags:
+        return None
+    return Recommendation(
+        action="investigate_data_quality",
+        rationale=(
+            f"{'; '.join(reasons)}, so the arms differ in who they hold and the lift can "
+            "reflect that difference rather than the treatment."
+        ),
+        decision_confidence=float(1.0 - min(p_values, default=0.0)),
+        next_best_action=f"Before shipping, {'; '.join(audits)}.",
+        risk_flags=flags,
+    )
+
+
 def recommend(
     inp: AnalysisInput,
     comparisons: list[ComparisonResult],
@@ -376,9 +439,13 @@ def recommend(
     *,
     guardrails: list[GuardrailResult] | None = None,
     decision_e_values: dict[str, float] | None = None,
+    stratified: StratifiedResult | None = None,
+    cuped: dict[str, Any] | None = None,
 ) -> Recommendation | None:
     """``decision_e_values``: the e-values the sequential verdicts were decided on, when they
-    are not each comparison's own (the running maxima of a ``--state`` history)."""
+    are not each comparison's own (the running maxima of a ``--state`` history).
+    ``stratified`` and ``cuped`` gate the decision on within-stratum SRM and CUPED covariate
+    imbalance, which mean the arms differ in who they hold."""
     if not inp.decision_policy.enabled:
         return None
     if inp.method == "bayesian" and inp.decision_policy.thresholds is None:
@@ -406,6 +473,11 @@ def recommend(
             ),
             risk_flags=unit_flags + ([] if guardrails_passed else ["guardrail_failure"]),
         )
+    imbalance = _assignment_imbalance(stratified, cuped)
+    if imbalance is not None:
+        if not guardrails_passed:
+            imbalance.risk_flags.append("guardrail_failure")
+        return imbalance
 
     if guardrails is None:
         global_guardrail_failed = not guardrails_passed

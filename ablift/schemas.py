@@ -1346,6 +1346,11 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 ),
                 "properties": {
                     "srm_passed": {"type": "boolean"},
+                    "srm_failed_strata": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Strata whose within-stratum SRM check failed.",
+                    },
                     "covariate_balanced": {"type": ["boolean", "null"]},
                     "flagged_variants": {
                         "type": "array",
@@ -1357,6 +1362,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 },
                 "required": [
                     "srm_passed",
+                    "srm_failed_strata",
                     "covariate_balanced",
                     "flagged_variants",
                     "null_preserved",

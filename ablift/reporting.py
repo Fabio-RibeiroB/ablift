@@ -161,10 +161,22 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
     if rec is not None:
         action = rec.action
         if action == "investigate_data_quality":
-            return (
-                "- **Decision**: Do not ship — investigate data quality first "
-                "(sample ratio mismatch detected)."
+            gating = [
+                f"`{f}`"
+                for f in (
+                    "duplicate_units",
+                    "cross_arm_units",
+                    "stratum_srm_detected",
+                    "covariate_imbalance",
+                )
+                if f in rec.risk_flags
+            ]
+            cause = (
+                "sample ratio mismatch detected"
+                if "srm_detected" in rec.risk_flags or not gating
+                else ", ".join(gating)
             )
+            return f"- **Decision**: Do not ship — investigate data quality first ({cause})."
         if action.startswith("ship_"):
             winner = action.removeprefix("ship_")
             if result.risk_flags:

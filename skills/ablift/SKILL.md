@@ -15,7 +15,7 @@ Verify randomization health before trusting any lift estimate.
 - Pre-flight dry run: pass `--validate-only` on `ablift analyze` to validate inputs and surface SRM, CUPED, and ARPU tail diagnostics without running inference or mutating `--state` (matches `ablift schema validate-output`). For geo or switchback panels, `ablift did --validate-only` checks the panel and design and runs the pre-trend, `few_clusters` and `negative_weights` diagnostics without estimating the effect (matches `ablift schema did-validate-output`); it exits `0` on a valid panel even with flags, so read `risk_flags`.
 - Pre-period A/A test: run `ablift analyze <pre-period file> --aa` only on data from before the change launched (or a true A/A split), never on the experiment's results, where a real effect fails it, to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
 - Full analysis: inspect `srm.passed` and top-level `risk_flags` in `ablift analyze` JSON first.
-- **Gate:** if `srm.passed` is `false`, or `srm_detected`, `covariate_imbalance`, `duplicate_units` or `cross_arm_units` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first.
+- **Gate:** if `srm.passed` is `false`, or `srm_detected`, `stratum_srm_detected`, `covariate_imbalance`, `duplicate_units` or `cross_arm_units` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first.
 
 ### 2. Choose the statistical method
 
