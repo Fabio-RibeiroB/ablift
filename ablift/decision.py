@@ -198,6 +198,7 @@ def _submetric_analysis_input(
     sequential_tau: float | None,
     correction: str | None = None,
     alpha: float | None = None,
+    quantile: float | None = None,
 ) -> AnalysisInput:
     return AnalysisInput(
         experiment_name=f"{inp.experiment_name}:{name}",
@@ -208,6 +209,7 @@ def _submetric_analysis_input(
         # A sub-metric has its own scale and unit: its own tau or its own default, never the
         # primary metric's. Likewise primary priors and ROPE never leak into sub-metrics.
         sequential_tau=sequential_tau,
+        quantile=quantile,
         correction=correction if correction is not None else inp.correction,
         decision_policy=inp.decision_policy,
         random_seed=inp.random_seed,
@@ -465,6 +467,7 @@ def _evaluate_statistical_guardrail(
         sequential_tau=item.sequential_tau,
         correction="none",
         alpha=2.0 * level,
+        quantile=item.quantile,
     )
     limit = f"{item.max_relative_change * 100:.2f}%"
     control_is_zero = _control_mean_is_zero(control, item.metric)
@@ -707,6 +710,7 @@ def evaluate_secondary_metrics(inp: AnalysisInput) -> list[SecondaryMetricResult
             metric=sec.metric,
             variants=ordered,
             sequential_tau=sec.sequential_tau,
+            quantile=sec.quantile,
         )
         comparisons, bayesian_arms = _run_metric_comparisons(sub_inp, control, treatments)
         results.append(SecondaryMetricResult(sec.name, sec.metric, comparisons, bayesian_arms))

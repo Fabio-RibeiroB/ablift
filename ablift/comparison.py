@@ -52,6 +52,10 @@ def _control_mean_is_zero(control: VariantInput, metric: str) -> bool:
     """
     if metric == "conversion_rate":
         return control.conversions == 0
+    if metric == "quantile":
+        # A quantile is one of the values, not a sum, so it has no rounding residue: callers
+        # compare the estimate (``control_rate``) itself with 0.
+        return False
     n = control.visitors
     if metric == "ratio":
         total = float(control.numerator_sum or 0.0)
@@ -162,7 +166,13 @@ def _comparison(
     **stats: Any,
 ) -> ComparisonResult:
     diff = treatment_rate - control_rate
-    stats.setdefault("relative_lift", _relative_for_control(diff, control, metric))
+    if "relative_lift" not in stats:
+        # A quantile is the control's estimate itself, with no unadjusted mean behind it.
+        stats["relative_lift"] = (
+            _relative(diff, control_rate)
+            if metric == "quantile"
+            else _relative_for_control(diff, control, metric)
+        )
     if metric == "ratio":
         stats.setdefault("ratio_components", _ratio_components(control, treatment))
     return ComparisonResult(
