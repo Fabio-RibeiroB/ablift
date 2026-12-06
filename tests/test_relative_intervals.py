@@ -780,3 +780,17 @@ def test_sequential_relative_interval_is_anytime_valid(true_rel: float) -> None:
                 break
     # Binomial(800, 0.05) has sd 0.77 percentage points.
     assert missed / trials <= 0.05 + 0.02
+
+
+def test_sparse_report_says_the_verdict_follows_fishers_test() -> None:
+    # 5/300 against 0/300: Fisher's p is 0.06, but both score intervals exclude 0.
+    result = analyze(parse_payload(_conversion_payload("fixed", [(300, 5), (300, 0)])))
+    comp = result.comparisons[0]
+    assert comp.significant is False
+    assert comp.ci_high is not None and comp.ci_high < 0
+    assert "sparse_conversions" in result.risk_flags
+    report = build_markdown_report(result)
+    assert (
+        "  - Test: Fisher's exact (sparse counts); the verdict follows this p-value, and the "
+        "score intervals above can exclude 0 when it is not significant" in report
+    )
