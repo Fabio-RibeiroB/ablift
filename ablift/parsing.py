@@ -37,7 +37,7 @@ from .stats import (
 )
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio"}
-_METHODS = {"bayesian", "sequential", "fixed"}
+_METHODS = {"bayesian", "sequential", "fixed", "group-sequential"}
 
 
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
@@ -1187,11 +1187,13 @@ def validate_input(inp: AnalysisInput) -> None:
             f"memory limit; use at most {limit:,}."
         )
 
-    if inp.method not in {"bayesian", "sequential", "fixed"}:
-        raise ValueError("method must be 'bayesian', 'sequential', or 'fixed'.")
+    if inp.method not in _METHODS:
+        raise ValueError("method must be 'bayesian', 'sequential', 'fixed', or 'group-sequential'.")
     _validate_sequential_tau(inp.sequential_tau, inp.method)
     _validate_correction(inp.method, inp.correction)
     _validate_secondary_correction(inp.method, inp.secondary_correction)
+    if inp.method == "group-sequential":
+        _validate_group_sequential_scope(inp)
     if inp.primary_metric not in SUPPORTED_METRICS:
         raise ValueError("primary_metric must be 'conversion_rate', 'arpu', or 'ratio'.")
     _validate_priors(inp)
@@ -1347,6 +1349,30 @@ def _validate_correction(method: str, correction: str | None) -> None:
         raise ValueError(
             "correction 'ebh' needs e-values, which only method 'sequential' produces; use "
             "'bh' for false discovery rate control with method 'fixed'."
+        )
+    if method == "group-sequential" and correction not in {"none", "bonferroni"}:
+        raise ValueError(
+            "method 'group-sequential' computes its boundaries at a per-comparison alpha, so it "
+            "supports correction 'bonferroni' or 'none' only."
+        )
+
+
+def _validate_group_sequential_scope(inp: AnalysisInput) -> None:
+    """Reject what ``group-sequential`` does not cover yet, rather than analyze it wrongly."""
+    unsupported = [
+        name
+        for name, used in (
+            ("recommendations (decision_policy.enabled)", inp.decision_policy.enabled),
+            ("statistical guardrails", any(g.variants is not None for g in inp.guardrails)),
+            ("secondary_metrics", bool(inp.secondary_metrics)),
+            ("strata", bool(inp.strata)),
+        )
+        if used
+    ]
+    if unsupported:
+        raise ValueError(
+            f"method 'group-sequential' does not support {', '.join(unsupported)} yet; analyze "
+            "them with method 'sequential', whose always-valid tests allow any number of looks."
         )
 
 

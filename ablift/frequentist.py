@@ -132,11 +132,17 @@ def _frequentist_comparisons(
     *,
     sequential_taus: TauPins | None = None,
     default_tau: DefaultTau = default_sequential_tau,
+    critical_values: dict[str, float] | None = None,
 ) -> list[ComparisonResult]:
     """Multiplicity-adjusted comparisons of each treatment with the control.
 
     ``sequential_taus`` holds each treatment's mSPRT tau pinned at earlier looks (used unless
     ``sequential_tau`` is set) and records the tau this look used, and whether to pin it.
+
+    ``group-sequential`` computes each look's z-statistic with the sequential standard error
+    and the repeated confidence interval ``diff +/- c * se``, with ``c`` the treatment's
+    boundary in ``critical_values`` (Jennison & Turnbull
+    2000, chapter 9); its p-values and verdicts come from ``GroupSequentialHistory.decide``.
 
     ``sequential`` runs the always-valid mSPRT (Johari et al. 2017). ``fixed`` runs a
     two-proportion z-test (Fisher's exact test for sparse tables) with Newcombe intervals
@@ -170,7 +176,7 @@ def _frequentist_comparisons(
         t_mean, t_var, t_n = moments(treatment)
         diff = t_mean - c_mean
 
-        if inp.method == "sequential":
+        if inp.method in {"sequential", "group-sequential"}:
             exact = False
             if cuped_arms is None and metric == "conversion_rate":
                 se = sequential_conversion_se(control.conversions, c_n, treatment.conversions, t_n)
@@ -194,6 +200,22 @@ def _frequentist_comparisons(
                 # evidence, and an interval collapsed onto the difference and 0.
                 se = math.sqrt(var) if var > 0.0 else _mean_rounding_error(c_n, c_mean, t_n, t_mean)
                 exact = se == 0.0
+            if inp.method == "group-sequential":
+                if critical_values is None:
+                    raise ValueError("A group-sequential comparison needs its look's boundary.")
+                out.append(
+                    _group_sequential_comparison(
+                        control,
+                        treatment,
+                        metric,
+                        c_mean,
+                        t_mean,
+                        se,
+                        exact,
+                        critical_values[treatment.name],
+                    )
+                )
+                continue
             pinned = sequential_taus.pinned(treatment.name) if sequential_taus is not None else None
             own_default = default_tau(metric, c_mean, t_mean, se)
             if inp.sequential_tau is not None:
@@ -276,8 +298,44 @@ def _frequentist_comparisons(
                 ci_high=float(ci[1]) if ci is not None else None,
             )
         )
-    _apply_correction(out, correction, inp.alpha, sequential=inp.method == "sequential")
+    if inp.method != "group-sequential":
+        _apply_correction(out, correction, inp.alpha, sequential=inp.method == "sequential")
     return out
+
+
+def _group_sequential_comparison(
+    control: VariantInput,
+    treatment: VariantInput,
+    metric: str,
+    c_mean: float,
+    t_mean: float,
+    se: float,
+    exact: bool,
+    critical: float,
+) -> ComparisonResult:
+    """This look's z-statistic and repeated confidence interval; no verdict yet.
+
+    With no variance (``se`` 0) there is no evidence (z = 0), and an interval only when the
+    difference is known exactly, as in the mSPRT.
+    """
+    diff = t_mean - c_mean
+    z = diff / se if se > 0.0 else 0.0
+    if exact:
+        ci: tuple[float, float] | None = (min(diff, 0.0), max(diff, 0.0))
+    elif se > 0.0 and math.isfinite(critical):
+        ci = (diff - critical * se, diff + critical * se)
+    else:
+        ci = None
+    return _comparison(
+        control,
+        treatment,
+        metric,
+        c_mean,
+        t_mean,
+        test_statistic=float(z),
+        ci_low=float(ci[0]) if ci is not None else None,
+        ci_high=float(ci[1]) if ci is not None else None,
+    )
 
 
 def _apply_correction(

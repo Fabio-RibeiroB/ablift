@@ -13,6 +13,7 @@ from .cli_config import (
     ASSUMPTIONS,
     BAYES,
     FIXED_SEQ,
+    GROUP_SEQ,
     IO,
     METHOD,
     SEQ,
@@ -71,6 +72,7 @@ Examples:
   ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000 --n-variants 3
   ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000 --expected-split 0.9,0.1
   ablift duration --method bayesian --baseline-rate 0.04 --relative-mde 0.08 --daily-traffic 60000
+  ablift duration --method group-sequential --looks 4 --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000
   ablift duration --method sequential --metric arpu --baseline-mean 12.5 --baseline-sd 25.0 --relative-mde 0.05 --daily-traffic 50000
   ablift duration --method fixed --metric arpu --baseline-mean 12.5 --baseline-cv 2.0 --relative-mde 0.05 --daily-traffic 50000
   ablift duration --method fixed --metric arpu --baseline-mean 0 --baseline-sd 5 --absolute-mde 0.25 --daily-traffic 1000
@@ -87,7 +89,8 @@ _BAYESIAN_ONLY = (
     "assurance_target",
     "max_days",
 )
-_METHOD_SCOPED = ("alpha", "power", "sequential_tau", *_BAYESIAN_ONLY)
+_GROUP_SEQUENTIAL_ONLY = ("looks", "spending")
+_METHOD_SCOPED = ("alpha", "power", "sequential_tau", *_GROUP_SEQUENTIAL_ONLY, *_BAYESIAN_ONLY)
 _CONVERSION_ONLY = ("baseline_rate",)
 _ARPU_ONLY = ("baseline_mean", "baseline_sd", "baseline_cv")
 # absolute_mde is in the metric's units, so a file's value does not carry to another metric.
@@ -105,11 +108,12 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
 @_option(
     METHOD,
     "--method",
-    type=click.Choice(["sequential", "fixed", "bayesian"]),
+    type=click.Choice(["sequential", "fixed", "bayesian", "group-sequential"]),
     default=None,
     help="Planning model; required here or as a 'method' input field. 'sequential' "
     "matches 'analyze --method sequential' (mSPRT), 'fixed' a single planned look, "
-    "'bayesian' 'analyze --method bayesian'.",
+    "'bayesian' 'analyze --method bayesian', 'group-sequential' a few planned looks "
+    "(the maximum sample size).",
 )
 @_option(
     ASSUMPTIONS,
@@ -204,6 +208,23 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
     ),
 )
 @_option(
+    GROUP_SEQ,
+    "--looks",
+    type=int,
+    default=None,
+    help="Planned looks at equal fractions of the maximum sample size. [default: 5]",
+)
+@_option(
+    GROUP_SEQ,
+    "--spending",
+    type=click.Choice(["obrien-fleming", "pocock"]),
+    default=None,
+    help=(
+        "Lan-DeMets alpha-spending function: 'obrien-fleming' spends almost nothing early, "
+        "'pocock' evenly. [default: obrien-fleming]"
+    ),
+)
+@_option(
     BAYES,
     "--prob-threshold",
     type=float,
@@ -282,6 +303,8 @@ def duration(
     alpha: float | None,
     power: float | None,
     sequential_tau: float | None,
+    looks: int | None,
+    spending: str | None,
     prob_threshold: float | None,
     max_expected_loss: float | None,
     max_relative_expected_loss: float | None,
@@ -294,6 +317,7 @@ def duration(
 ) -> None:
     """Estimate how long an experiment needs to run."""
     from .connectors import UsageOptionError
+    from .group_sequential import group_sequential_duration
     from .planning import (
         _resolve_split,
         _validate_cuped_r_squared,
@@ -327,6 +351,8 @@ def duration(
         "alpha": alpha,
         "power": power,
         "sequential_tau": sequential_tau,
+        "looks": looks,
+        "spending": spending,
         "prob_threshold": prob_threshold,
         "max_expected_loss": max_expected_loss,
         "max_relative_expected_loss": max_relative_expected_loss,
@@ -348,6 +374,8 @@ def duration(
         "prob_threshold": 0.95,
         "assurance_target": 0.8,
         "max_days": 60,
+        "looks": 5,
+        "spending": "obrien-fleming",
     }
     try:
         file_keys: set[str] = set()
@@ -411,9 +439,10 @@ def duration(
             raise click.UsageError(
                 f"Unknown metric '{req['metric']}'. Use conversion_rate or arpu."
             )
-        if req.get("method") not in {None, "sequential", "fixed", "bayesian"}:
+        if req.get("method") not in {None, "sequential", "fixed", "bayesian", "group-sequential"}:
             raise click.UsageError(
-                f"Unknown method '{req['method']}'. Use sequential, fixed, or bayesian."
+                f"Unknown method '{req['method']}'. Use sequential, fixed, bayesian, or "
+                "group-sequential."
             )
 
         # Reject settings the chosen metric or planner would silently ignore.
@@ -459,11 +488,14 @@ def duration(
                 raise click.UsageError(f"Missing required assumptions: {', '.join(missing)}.")
 
         if req.get("method") is None:
-            raise _missing_method_error(("sequential", "fixed", "bayesian"), from_input=True)
+            raise _missing_method_error(
+                ("sequential", "fixed", "bayesian", "group-sequential"), from_input=True
+            )
         not_applicable_method = {
-            "bayesian": ("alpha", "power", "sequential_tau"),
-            "fixed": ("sequential_tau", *_BAYESIAN_ONLY),
-            "sequential": _BAYESIAN_ONLY,
+            "bayesian": ("alpha", "power", "sequential_tau", *_GROUP_SEQUENTIAL_ONLY),
+            "fixed": ("sequential_tau", *_GROUP_SEQUENTIAL_ONLY, *_BAYESIAN_ONLY),
+            "sequential": (*_GROUP_SEQUENTIAL_ONLY, *_BAYESIAN_ONLY),
+            "group-sequential": ("sequential_tau", *_BAYESIAN_ONLY),
         }[req["method"]]
         ignored_method = [
             f"--{k.replace('_', '-')}" for k in not_applicable_method if k in explicit
@@ -504,7 +536,7 @@ def duration(
                     power=req["power"],
                     sequential_tau=req.get("sequential_tau"),
                 )
-            elif req["method"] == "fixed":
+            elif req["method"] in {"fixed", "group-sequential"}:
                 plan = fixed_horizon_duration_conversion(
                     **common, alpha=req["alpha"], power=req["power"]
                 )
@@ -536,7 +568,7 @@ def duration(
                     power=req["power"],
                     sequential_tau=req.get("sequential_tau"),
                 )
-            elif req["method"] == "fixed":
+            elif req["method"] in {"fixed", "group-sequential"}:
                 plan = fixed_horizon_duration_arpu(
                     **arpu_common, alpha=req["alpha"], power=req["power"]
                 )
@@ -549,6 +581,13 @@ def duration(
                     assurance_target=req["assurance_target"],
                     max_days=req["max_days"],
                 )
+        if req["method"] == "group-sequential":
+            plan = group_sequential_duration(
+                plan,
+                looks=req["looks"],
+                spending=req["spending"],
+                daily_total_traffic=req["daily_traffic"],
+            )
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
     except (ValueError, json.JSONDecodeError) as exc:

@@ -183,6 +183,8 @@ class AnalysisSettings:
     input_hash: str
     # The look's place in a --state history (sequential only); None without --state.
     sequential_state: dict[str, Any] | None = None
+    # The look's boundary and place in a group-sequential --state history; None otherwise.
+    group_sequential: dict[str, Any] | None = None
     # Absolute path of the pyproject.toml whose [tool.ablift] was applied; set by the CLI.
     config_source: str | None = None
     # Caller-supplied identifier for this look (from JSON look_id or --look-id).
@@ -287,7 +289,7 @@ class DecisionEvidence:
 
     ``kind`` is ``probability_beats_control`` (a Bayesian posterior probability),
     ``p_value`` (fixed-horizon, adjusted), ``always_valid_p_value`` (sequential, adjusted),
-    ``srm_p_value`` (the SRM chi-square test), or ``rule`` (a failed guardrail, unit check or
+    ``repeated_p_value`` (group-sequential, adjusted), ``srm_p_value`` (the SRM chi-square test), or ``rule`` (a failed guardrail, unit check or
     balance check decided the action, not one statistic; ``value`` is ``None``). A p-value is
     never the probability that the effect is real.
     """

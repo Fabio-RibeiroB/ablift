@@ -21,6 +21,7 @@ Bayesian, sequential (mSPRT) and fixed-horizon analysis, geo and switchback test
 
 - **Rigorous estimates, not a black box.** Computes lifts, intervals, Bayesian posteriors (probability to beat control, expected loss, `probability_best`), always-valid sequential e-values (mSPRT), and fixed-horizon p-values. Pass `--recommend` when you also want an opt-in rule-based recommendation.
 - **Look at results as often as you like.** Sequential mode uses mSPRT with always-valid confidence intervals, so checking daily does not inflate false positives. `--state checkout.state.json` records every look, rejects a look whose counts went down or whose settings changed, and keeps a crossed threshold significant ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#sequential-looks---state)).
+- **Or plan a few looks and pay almost nothing for them.** `--method group-sequential` checks at a handful of scheduled points (weekly, say) against O'Brien-Fleming or Pocock boundaries; its maximum sample size is about 3% above a single-look test instead of roughly double ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#group-sequential-tests)).
 - **Catches bad data automatically.** Sample ratio mismatch, sparse conversion counts, whale-dominated revenue, and pre-experiment covariate imbalance are always checked and reported in top-level `risk_flags`.
 - **Built for agents and pipelines.** JSON in, JSON out, published JSON Schemas, stdin support, clean errors, and stable exit codes.
 
@@ -57,6 +58,7 @@ Add `--report report.md` to any `analyze` run for a human-readable Markdown summ
 | `bayesian`: probability to beat control, expected loss | ✅ | ✅ | ✅ |
 | `sequential`: mSPRT, always-valid, safe to peek | ✅ | ✅ | ✅ |
 | `fixed`: z / Welch t / Fisher exact, one planned look | ✅ | ✅ | ✅ |
+| `group-sequential`: a few planned looks, Lan-DeMets alpha spending (O'Brien-Fleming or Pocock) | ✅ | ✅ | ✅ |
 
 Also included:
 
@@ -100,7 +102,7 @@ Run `ablift <command> --help` for every option.
 
 ## Limitations
 
-- `recommendation` is `null` by default across all methods (including `bayesian`) until opted in via `--recommend` or `decision_policy.enabled = true`. Its `evidence` object names the statistic behind the action (`kind`: `probability_beats_control`, `p_value`, `always_valid_p_value`, `srm_p_value`, or `rule`); only the Bayesian probability reads as a chance the treatment is better.
+- `recommendation` is `null` by default across all methods (including `bayesian`) until opted in via `--recommend` or `decision_policy.enabled = true`. Its `evidence` object names the statistic behind the action (`kind`: `probability_beats_control`, `p_value`, `always_valid_p_value`, `repeated_p_value` (group-sequential), `srm_p_value`, or `rule`); only the Bayesian probability reads as a chance the treatment is better.
 - `ablift analyze` inputs are snapshots without a time dimension (novelty effects and time trends are not modeled); for repeated looks over cumulative snapshots, use `--method sequential --state`. Only `ablift did` reads a time panel, and it rejects staggered rollouts.
 - Aggregated ARPU inputs cannot be winsorized after aggregation (only a CV-based `heavy_tailed_revenue` warning is emitted); pass row-level revenue with `--winsorize Q` (and optionally `--bootstrap-samples N`) when whale outliers are present. To see whether the test is calibrated on such data, run `ablift analyze <pre-period rows> --aa --aa-resamples 1000` ([Repeated A/A resampling](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#repeated-aa-resampling---aa-resamples-n)).
 - CUPED variance reduction currently supports `conversion_rate` and `arpu` primary metrics (not `ratio`).

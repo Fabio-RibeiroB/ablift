@@ -191,8 +191,12 @@ class LookHistory:
             raise StateError(f"Could not read state file {path}: not valid JSON ({exc}).") from exc
         except ValueError as exc:
             raise StateError(f"Could not read state file {path}: {exc}") from exc
-        _validate(data, path)
+        cls._validate_data(data, path)
         return cls(path, data)
+
+    @staticmethod
+    def _validate_data(data: Any, path: str) -> None:
+        _validate(data, path)
 
     @property
     def looks(self) -> list[dict[str, Any]]:
@@ -604,6 +608,8 @@ def _validate(data: Any, path: str) -> None:
             f"unsupported state_schema_version {version!r} (this ablift reads "
             f"{STATE_SCHEMA_VERSION!r})."
         )
+    if data.get("method") == "group-sequential":
+        raise fail("it records a group-sequential test; analyze it with --method group-sequential.")
     missing = [k for k in _REQUIRED if k not in data]
     if missing:
         raise fail(f"missing field(s) {', '.join(missing)}.")

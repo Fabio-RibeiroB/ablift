@@ -158,6 +158,7 @@ def _run_metric_comparisons(
     cuped_arms: dict[str, CupedArm] | None = None,
     sequential_taus: TauPins | None = None,
     default_tau: DefaultTau = default_sequential_tau,
+    critical_values: dict[str, float] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
         rates, draws, control_denom_draws = _draw_bayesian_samples(
@@ -182,6 +183,7 @@ def _run_metric_comparisons(
             cuped_arms=cuped_arms,
             sequential_taus=sequential_taus,
             default_tau=default_tau,
+            critical_values=critical_values,
         ),
         None,
     )
@@ -758,9 +760,13 @@ def _assignment_imbalance(
 
 
 # What each frequentist method's adjusted p-value is. A method missing here must fail rather
-# than borrow another's label: a group-sequential p-value is neither fixed-horizon nor always
-# valid.
-_FREQUENTIST_EVIDENCE_KIND = {"fixed": "p_value", "sequential": "always_valid_p_value"}
+# than borrow another's label. A group-sequential p-value is neither fixed-horizon nor always
+# valid: it is the repeated p-value from the alpha-spending boundary, valid at the planned looks.
+_FREQUENTIST_EVIDENCE_KIND = {
+    "fixed": "p_value",
+    "sequential": "always_valid_p_value",
+    "group-sequential": "repeated_p_value",
+}
 
 
 def _frequentist_evidence_kind(method: str) -> str:

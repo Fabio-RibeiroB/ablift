@@ -41,6 +41,7 @@ class SectionedHelpTests(unittest.TestCase):
                 "Method",
                 "Fixed and sequential",
                 "Sequential",
+                "Group-sequential",
                 "Bayesian",
                 "Variance reduction",
                 "Robustness",
@@ -53,6 +54,7 @@ class SectionedHelpTests(unittest.TestCase):
         self.assertIn("--stratum-column", sections["Method"])
         self.assertEqual(sections["Fixed and sequential"], ["--correction"])
         self.assertEqual(sections["Sequential"], ["--sequential-tau", "--state", "--force"])
+        self.assertEqual(sections["Group-sequential"], ["--max-n-total", "--spending"])
         self.assertEqual(
             sections["Bayesian"],
             ["--samples", "--random-seed", "--prior-beta", "--prior-nig", "--rope"],
@@ -85,10 +87,12 @@ class SectionedHelpTests(unittest.TestCase):
                 "Planning assumptions",
                 "Fixed and sequential",
                 "Sequential",
+                "Group-sequential",
                 "Bayesian",
                 "Options",
             ],
         )
+        self.assertEqual(sections["Group-sequential"], ["--looks", "--spending"])
         self.assertEqual(sections["Method"], ["--metric", "--method"])
         self.assertIn("--cuped-r-squared", sections["Planning assumptions"])
         self.assertEqual(sections["Fixed and sequential"], ["--alpha", "--power"])
