@@ -389,6 +389,17 @@ cli.add_command(power)
 )
 @_option(
     ROBUST,
+    "--winsorize-covariates",
+    "winsorize_covariates",
+    is_flag=True,
+    default=None,
+    help=(
+        "With --winsorize and --covariate-column, also cap each CUPED covariate at its own "
+        "pooled quantile (0/1 covariates are left as they are)."
+    ),
+)
+@_option(
+    ROBUST,
     "--bootstrap-samples",
     type=int,
     default=None,
@@ -632,6 +643,7 @@ def analyze(
     aa: bool,
     aa_resamples: int | None,
     winsorize: float | None,
+    winsorize_covariates: bool | None,
     bootstrap_samples: int | None,
     covariate_column: str | None,
     cuped_folds: int | None,
@@ -788,6 +800,7 @@ def analyze(
         "method": method,
         "primary_metric": primary_metric,
         "winsorize": winsorize,
+        "winsorize_covariates": winsorize_covariates or None,
         "bootstrap_samples": bootstrap_samples,
         "covariate_column": covariate_column,
         "cuped_folds": cuped_folds,
