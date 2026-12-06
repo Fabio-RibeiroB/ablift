@@ -959,3 +959,26 @@ def test_bayesian_arpu_assurance_matches_independent_reference_with_split() -> N
     reference = _reference_arpu_assurance(50.0, 0.1, 100.0, n_c, n_t, 0.95, 1.0)
     # 300 simulations per day give a Monte Carlo SE of about 0.023.
     assert plan.diagnostics["assurance_at_selected_day"] == pytest.approx(reference, abs=0.07)
+
+
+def test_duration_input_rejects_multiple_rows(tmp_path):
+    """Issue #245: a multi-row --input must not silently plan only the first row."""
+    from openpyxl import Workbook
+
+    runner = CliRunner()
+    header = ["method", "baseline_rate", "relative_mde", "daily_traffic"]
+    rows = [["fixed", 0.04, 0.05, 50_000], ["sequential", 0.04, 0.05, 50_000]]
+    csv_path = tmp_path / "two.csv"
+    csv_path.write_text("\n".join(",".join(str(v) for v in r) for r in [header, *rows]) + "\n")
+    xlsx_path = tmp_path / "two.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    for r in [header, *rows]:
+        ws.append(r)
+    wb.save(xlsx_path)
+    for path in (csv_path, xlsx_path):
+        res = runner.invoke(cli, ["duration", "--input", str(path)])
+        assert res.exit_code == 2, res.output
+        assert "one scenario" in res.output
+        assert "2 data rows" in res.output
