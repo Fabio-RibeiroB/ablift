@@ -133,6 +133,9 @@ _BAYESIAN_ONLY = (
     "max_days",
 )
 _GROUP_SEQUENTIAL_ONLY = ("looks", "spending")
+# A group-sequential ratio analysis counts clusters, not members, toward --max-n-total, so a
+# member-count plan would not fit it.
+_CLUSTER_SETTINGS = ("icc", "cluster_size", "cluster_size_cv")
 _METHOD_SCOPED = ("alpha", "power", "sequential_tau", *_GROUP_SEQUENTIAL_ONLY, *_BAYESIAN_ONLY)
 _CONVERSION_ONLY = ("baseline_rate",)
 _ARPU_ONLY = ("baseline_mean", "baseline_sd", "baseline_cv")
@@ -555,7 +558,7 @@ def duration(
             "bayesian": ("alpha", "power", "sequential_tau", *_GROUP_SEQUENTIAL_ONLY),
             "fixed": ("sequential_tau", *_GROUP_SEQUENTIAL_ONLY, *_BAYESIAN_ONLY),
             "sequential": (*_GROUP_SEQUENTIAL_ONLY, *_BAYESIAN_ONLY),
-            "group-sequential": ("sequential_tau", *_BAYESIAN_ONLY),
+            "group-sequential": ("sequential_tau", *_BAYESIAN_ONLY, *_CLUSTER_SETTINGS),
         }[req["method"]]
         ignored_method = [
             f"--{k.replace('_', '-')}" for k in not_applicable_method if k in explicit
