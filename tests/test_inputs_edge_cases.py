@@ -115,10 +115,17 @@ class ReadTableCsv(TempDirCase):
 
 
 class ReadTableXlsx(TempDirCase):
-    def test_active_sheet_is_default(self):
+    def test_several_sheets_with_data_need_a_sheet_name(self):
+        # Regression (was a bug): read_table read the sheet active at save, so the result
+        # depended on which tab the file's author last had open.
         path = self.write_xlsx(
             {"first": [["a", "b"], [1, 2]], "second": [["x", "y"], [3, 4]]}, active="second"
         )
+        with self.assertRaisesRegex(ValueError, "first, second"):
+            read_table(path)
+
+    def test_the_only_sheet_with_data_is_read(self):
+        path = self.write_xlsx({"notes": [], "data": [["x", "y"], [3, 4]]}, active="notes")
         self.assertEqual(read_table(path), [{"x": 3, "y": 4}])
 
     def test_named_sheet(self):

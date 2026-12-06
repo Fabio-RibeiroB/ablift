@@ -377,6 +377,57 @@ class AnalyzeOptionTests(TmpDirCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(json.loads(result.stdout)["experiment_name"], "book")
 
+    def test_xlsx_one_sheet_with_data_needs_no_sheet(self):
+        wb = Workbook()
+        wb.active.title = "Notes"
+        ws = wb.create_sheet("Results")
+        for row in (["v", "n", "c"], ["control", 1000, 40], ["v1", 1000, 50]):
+            ws.append(row)
+        path = self.dir / "book.xlsx"
+        wb.save(path)
+        result = self.run_cli(["analyze", path, "--method", "fixed"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout)["comparisons"][0]["treatment"], "v1")
+
+
+def two_sheet_book(path, rows):
+    """A workbook with sheets Jan and Feb holding the same ``rows``, saved with Feb active."""
+    wb = Workbook()
+    wb.active.title = "Jan"
+    feb = wb.create_sheet("Feb")
+    for row in rows:
+        wb["Jan"].append(row)
+        feb.append(row)
+    wb.active = 1
+    wb.save(path)
+    return path
+
+
+class AmbiguousSheetTests(TmpDirCase):
+    def assert_names_sheets(self, result):
+        self.assert_clean_error(result)
+        self.assertIn("Jan", result.output)
+        self.assertIn("Feb", result.output)
+        self.assertIn("--sheet", result.output)
+
+    def test_analyze_rejects_several_sheets_with_data(self):
+        path = two_sheet_book(
+            self.dir / "book.xlsx", [["v", "n", "c"], ["control", 1000, 40], ["v1", 1000, 50]]
+        )
+        self.assert_names_sheets(self.run_cli(["analyze", path, "--method", "fixed"]))
+        chosen = self.run_cli(["analyze", path, "--method", "fixed", "--sheet", "Jan"])
+        self.assertEqual(chosen.exit_code, 0, chosen.output)
+
+    def test_duration_rejects_several_sheets_with_data(self):
+        path = two_sheet_book(
+            self.dir / "plan.xlsx",
+            [
+                ["method", "baseline_rate", "relative_mde", "daily_traffic"],
+                ["fixed", 0.04, 0.05, 50000],
+            ],
+        )
+        self.assert_names_sheets(self.run_cli(["duration", "--input", path]))
+
 
 class AnalyzeErrorTests(TmpDirCase):
     def analyze_error(self, name, text, code=1, extra=()):
