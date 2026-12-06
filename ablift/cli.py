@@ -322,8 +322,7 @@ cli.add_command(power)
     help=(
         "Optional caller-supplied identifier for this analysis look (e.g. 'day-2'); echoed in "
         "analysis_settings.look_id and excluded from input_hash. Adds "
-        "'fixed_horizon_peeking' (--method fixed) or 'bayesian_repeated_looks' (--method "
-        "bayesian) to risk_flags."
+        "'fixed_horizon_peeking' to risk_flags with --method fixed."
     ),
 )
 @_option(
@@ -531,7 +530,9 @@ cli.add_command(power)
     help=(
         "JSON file that records every look of this sequential test (created on the first "
         "look). Rejects a look whose counts went down or whose settings changed, keeps tau "
-        "fixed, and keeps a crossed threshold significant. See docs/methods.md."
+        "fixed, and keeps a crossed threshold significant. With an explicit --method bayesian "
+        "it only records each look, and adds 'bayesian_repeated_looks' to risk_flags from the "
+        "second look on. See docs/methods.md."
     ),
 )
 @_option(
@@ -885,6 +886,13 @@ def analyze(
     effective_method = str(input_payload.get("method") or "bayesian")
     _validate_analyze_method_flags(
         effective_method=effective_method,
+        # A table payload always carries a method (the fallback when none was given), so only
+        # a JSON input's own method counts as chosen.
+        method_chosen=(
+            method is not None
+            or config_payload.get("method") is not None
+            or (table_source is None and bool(input_payload.get("method")))
+        ),
         sequential_tau=sequential_tau,
         prob_threshold=prob_threshold,
         max_expected_loss=max_expected_loss,
@@ -913,6 +921,10 @@ def analyze(
             return GroupSequentialHistory.open(
                 state_path, max_n_total=max_n_total, spending=spending
             )
+        if effective_method == "bayesian":
+            from .bayesian_looks import BayesianLookHistory
+
+            return BayesianLookHistory.load(state_path)
         return LookHistory.load(state_path)
 
     try:
@@ -1210,6 +1222,7 @@ Examples:
   ablift schema did-output
   ablift schema did-validate-output
   ablift schema sequential-state
+  ablift schema bayesian-state
   ablift schema --all
   ablift schema analyze-input --output analyze-input.schema.json
 """

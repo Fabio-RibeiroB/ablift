@@ -608,8 +608,9 @@ def _validate(data: Any, path: str) -> None:
             f"unsupported state_schema_version {version!r} (this ablift reads "
             f"{STATE_SCHEMA_VERSION!r})."
         )
-    if data.get("method") == "group-sequential":
-        raise fail("it records a group-sequential test; analyze it with --method group-sequential.")
+    if data.get("method") in ("group-sequential", "bayesian"):
+        method = data["method"]
+        raise fail(f"it records a {method} test; analyze it with --method {method}.")
     missing = [k for k in _REQUIRED if k not in data]
     if missing:
         raise fail(f"missing field(s) {', '.join(missing)}.")

@@ -16,6 +16,7 @@ import numpy as np
 from .bayesian import _custom_nig_prior_dict, _nig_prior_dict, _pooled_nig_beta0
 from .bayesian import nig_prior_beta0 as nig_prior_beta0
 from .bayesian import sample_mean_posterior_from_moments as sample_mean_posterior_from_moments
+from .bayesian_looks import BayesianLookHistory
 from .decision import (
     _run_metric_comparisons,
     evaluate_aa_check,
@@ -345,7 +346,7 @@ def _validate_analysis_input(
         risk_flags.append("insufficient_arpu_variance")
     if inp.method == "fixed" and inp.look_id is not None:
         risk_flags.append("fixed_horizon_peeking")
-    if inp.method == "bayesian" and inp.look_id is not None:
+    if _is_repeated_bayesian_look(inp, history):
         risk_flags.append("bayesian_repeated_looks")
     if history is not None and history.compromised:
         risk_flags.append("state_mismatch")
@@ -379,10 +380,22 @@ def _check_history(inp: AnalysisInput, history: LookHistory | None) -> None:
             raise ValueError(
                 "A group-sequential state file only applies when method is 'group-sequential'."
             )
+    elif isinstance(history, BayesianLookHistory):
+        if inp.method != "bayesian":
+            raise ValueError("A Bayesian state file only applies when method is 'bayesian'.")
     elif history is not None and inp.method != "sequential":
         raise ValueError("A sequential state file only applies when method is 'sequential'.")
     if history is not None and inp.strata:
         raise ValueError("Stratified analysis cannot be combined with a sequential state file.")
+
+
+def _is_repeated_bayesian_look(inp: AnalysisInput, history: LookHistory | None) -> bool:
+    """Whether a Bayesian state file records an earlier look at another payload than this one.
+
+    A look's identity is its ``input_hash``, so re-running a recorded payload is not a new
+    look. Without a state file nothing is known about earlier looks, and nothing is flagged.
+    """
+    return isinstance(history, BayesianLookHistory) and history.repeated(compute_input_hash(inp))
 
 
 def analyze(
@@ -393,9 +406,10 @@ def analyze(
 ) -> AnalysisResult:
     """Analyze an experiment; inputs too extreme to compute with raise ``ValueError``.
 
-    ``history`` (sequential only) holds the earlier looks of the same experiment, from a
-    ``--state`` file: tau stays as it was at the first look, and the verdict is decided on the
-    running maximum e-value when the correction allows it (see ``ablift.state``).
+    ``history`` holds the earlier looks of the same experiment, from a ``--state`` file. For
+    sequential, tau stays as it was at the first look, and the verdict is decided on the
+    running maximum e-value when the correction allows it (see ``ablift.state``). For bayesian
+    it only decides the ``bayesian_repeated_looks`` flag (see ``ablift.bayesian_looks``).
 
     When ``aa_mode`` is True, recommendations are disabled and ``result.aa_check`` reports
     SRM, CUPED covariate balance, and null-preservation checks across arms.
@@ -460,8 +474,9 @@ def _analyze(
     guardrail_results = evaluate_guardrails(inp)
     guardrails_passed = all(g.passed for g in guardrail_results)
     srm_result = evaluate_srm(inp.variants, expected_split=inp.expected_split)
+    # _check_history has matched the history to the method; only the mSPRT pins a tau.
     sequential_taus = (
-        history.sequential_taus() if history is not None and group_sequential is None else None
+        history.sequential_taus() if history is not None and inp.method == "sequential" else None
     )
     comparisons, bayesian_arms = _run_metric_comparisons(
         inp,
@@ -553,7 +568,7 @@ def _analyze(
 
     if inp.method == "fixed" and inp.look_id is not None:
         data_risk_flags.append("fixed_horizon_peeking")
-    if inp.method == "bayesian" and inp.look_id is not None:
+    if _is_repeated_bayesian_look(inp, history):
         data_risk_flags.append("bayesian_repeated_looks")
 
     if history is not None and history.compromised:

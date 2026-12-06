@@ -440,9 +440,9 @@ class TestStickyStopping:
 
 
 class TestUsageAndCorruptState:
-    @pytest.mark.parametrize("method", ["bayesian", "fixed"])
-    def test_state_needs_the_sequential_method(self, tmp_path, method):
-        result = run_look(tmp_path, LOOK_1, method=method)
+    def test_state_does_not_apply_to_the_fixed_method(self, tmp_path):
+        # An explicit bayesian method keeps a look ledger (tests/test_bayesian_looks.py).
+        result = run_look(tmp_path, LOOK_1, method="fixed")
         assert_clean_failure(result, 2, "--state", "sequential")
         assert not (tmp_path / "exp.state.json").exists()
 
