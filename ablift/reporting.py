@@ -205,6 +205,7 @@ def _unit_flag_cause(flags: list[str]) -> str | None:
 _ASSIGNMENT_FLAG_CAUSES = {
     "stratum_srm_detected": "a stratum fails its sample ratio check",
     "covariate_imbalance": "the pre-experiment covariate differs between arms",
+    "covariate_leakage": "the CUPED covariate explains nearly all the outcome variance",
 }
 
 
@@ -230,6 +231,8 @@ def _data_quality_next_step(flags: list[str]) -> str | None:
         actions.append("audit randomization within each stratum")
     if "covariate_imbalance" in flags:
         actions.append("audit randomization and confirm the covariate predates assignment")
+    if "covariate_leakage" in flags:
+        actions.append("confirm the covariate predates assignment, or rerun without CUPED")
     if not actions:
         return None
     joined = "; ".join(actions)
@@ -1314,6 +1317,14 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 "- CUPED covariate balance warning (`covariate_imbalance`): "
                 "pre-experiment covariate differs significantly across arms (p < 0.001); "
                 "verify randomization and ensure the covariate was measured strictly pre-assignment."
+            )
+        if cuped.get("covariate_leakage_suspected"):
+            lines.append(
+                "- CUPED covariate leakage warning (`covariate_leakage`): the covariate explains "
+                f"R^2={_fmt_float(cuped.get('r_squared'), 4)} of the within-arm outcome variance "
+                "(threshold 0.95). Genuine pre-period covariates rarely explain more than about "
+                "half, so this one is likely measured after assignment or is the outcome itself, "
+                "and the adjusted interval is too narrow to trust."
             )
 
     lines.extend(["", "## Variant Comparisons"])

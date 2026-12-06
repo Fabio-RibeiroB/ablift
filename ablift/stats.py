@@ -13,6 +13,11 @@ import numpy as np
 # of them, as in the Cauchy-Schwarz and variance checks) must stay below the largest double.
 MAX_AGGREGATE_MAGNITUDE = 1e150
 
+# A CUPED covariate explaining this much of the within-arm outcome variance is almost surely
+# measured after assignment (or is the outcome itself): the strongest genuine pre-period
+# covariates reported in practice explain about half (Deng, Xu, Kohavi & Walker, 2013).
+COVARIATE_LEAKAGE_R_SQUARED = 0.95
+
 
 def interval_level(alpha: float) -> float:
     """``1 - alpha`` without binary rounding noise: 0.93 at alpha 0.07, not 0.9299999999999999.
@@ -1228,6 +1233,7 @@ def _adjust_univariate(
         "pooled_covariate_mean": float(origin[0] + pool_offset),
         "covariate_balance_p_value": float(min_balance_p),
         "covariate_imbalanced": bool(min_balance_p < 0.001),
+        "covariate_leakage_suspected": bool(r_squared >= COVARIATE_LEAKAGE_R_SQUARED),
     }
     return arm_stats, diagnostics
 
@@ -1866,6 +1872,7 @@ def _adjust_multivariate(
         "pooled_covariate_mean": [float(m) for m in x_pool],
         "covariate_balance_p_value": float(min_balance_p),
         "covariate_imbalanced": bool(min_balance_p < 0.001),
+        "covariate_leakage_suspected": bool(r_squared >= COVARIATE_LEAKAGE_R_SQUARED),
         "covariates": per_cov_diag,
     }
     return arm_stats, diagnostics
@@ -2073,6 +2080,7 @@ def compute_cross_fitted_cuped(
         "pooled_covariate_mean": float(x_pool[0]) if p == 1 else [float(m) for m in x_pool],
         "covariate_balance_p_value": float(min_balance_p),
         "covariate_imbalanced": bool(min_balance_p < 0.001),
+        "covariate_leakage_suspected": bool(r_squared >= COVARIATE_LEAKAGE_R_SQUARED),
         "covariates": per_cov_diag,
     }
     return arm_stats, diagnostics

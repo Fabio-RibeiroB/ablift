@@ -1789,6 +1789,13 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "description": "Strata whose within-stratum SRM check failed.",
                     },
                     "covariate_balanced": {"type": ["boolean", "null"]},
+                    "covariate_leakage_suspected": {
+                        "type": ["boolean", "null"],
+                        "description": (
+                            "Whether the CUPED covariate explains at least 95% of the "
+                            "within-arm outcome variance (covariate_leakage); null without CUPED."
+                        ),
+                    },
                     "unit_checks_passed": {
                         "type": ["boolean", "null"],
                         "description": (
@@ -1809,6 +1816,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "srm_passed",
                     "srm_failed_strata",
                     "covariate_balanced",
+                    "covariate_leakage_suspected",
                     "unit_checks_passed",
                     "flagged_variants",
                     "null_preserved",

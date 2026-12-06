@@ -327,6 +327,8 @@ def _validate_analysis_input(
                 break
     if cuped_diag is not None and cuped_diag.get("covariate_imbalanced"):
         risk_flags.append("covariate_imbalance")
+    if cuped_diag is not None and cuped_diag.get("covariate_leakage_suspected"):
+        risk_flags.append("covariate_leakage")
     if tail_diag is not None and tail_diag.get("heavy_tailed"):
         risk_flags.append("heavy_tailed_revenue")
     if (
@@ -528,6 +530,8 @@ def _analyze(
         input_interpretation["cuped"] = cuped_diag
         if cuped_diag.get("covariate_imbalanced"):
             data_risk_flags.append("covariate_imbalance")
+        if cuped_diag.get("covariate_leakage_suspected"):
+            data_risk_flags.append("covariate_leakage")
 
     tail_diag = _resolve_arpu_tail_diagnostics(inp, input_interpretation)
     if tail_diag is not None:

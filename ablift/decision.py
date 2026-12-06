@@ -91,6 +91,9 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
     covariate_balanced: bool | None = (
         not bool(cuped.get("covariate_imbalanced")) if isinstance(cuped, dict) else None
     )
+    covariate_leakage_suspected: bool | None = (
+        bool(cuped.get("covariate_leakage_suspected")) if isinstance(cuped, dict) else None
+    )
     if inp.method in {"fixed", "sequential"}:
         flagged_variants = [c.treatment for c in result.comparisons if c.significant]
     else:
@@ -107,6 +110,7 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
         and not srm_failed_strata
         and null_preserved
         and (covariate_balanced is not False)
+        and not covariate_leakage_suspected
         and (unit_checks_passed is not False)
     )
     if passed:
@@ -128,6 +132,11 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
             failures.append(f"SRM detected within {_describe_failed_strata(result.stratified)}")
         if covariate_balanced is False:
             failures.append("CUPED pre-experiment covariate imbalance detected")
+        if covariate_leakage_suspected:
+            failures.append(
+                "CUPED covariate explains nearly all the outcome variance, so it is likely "
+                "measured after assignment"
+            )
         if unit_checks_passed is False:
             unit_issues = [
                 label
@@ -147,6 +156,7 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
         "srm_passed": srm_passed,
         "srm_failed_strata": srm_failed_strata,
         "covariate_balanced": covariate_balanced,
+        "covariate_leakage_suspected": covariate_leakage_suspected,
         "unit_checks_passed": unit_checks_passed,
         "flagged_variants": flagged_variants,
         "null_preserved": null_preserved,
@@ -747,8 +757,8 @@ def evaluate_secondary_metrics(inp: AnalysisInput) -> list[SecondaryMetricResult
 def _assignment_imbalance(
     stratified: StratifiedResult | None, cuped: dict[str, Any] | None
 ) -> Recommendation | None:
-    """``investigate_data_quality`` when the arms hold different populations: a stratum fails
-    SRM, or the CUPED pre-experiment covariate is imbalanced. ``risk_flags`` holds the gating
+    """``investigate_data_quality`` when the arms hold different populations or the adjustment
+    is broken: a stratum fails SRM, or the CUPED covariate is imbalanced or looks post-treatment. ``risk_flags`` holds the gating
     flags only; the caller adds the guardrail flags."""
     flags: list[str] = []
     reasons: list[str] = []
@@ -770,14 +780,26 @@ def _assignment_imbalance(
         audits.append("audit randomization and confirm the covariate predates assignment")
         if isinstance(p, (int, float)):
             p_values.append(float(p))
+    if reasons:
+        reasons = [
+            f"{'; '.join(reasons)}, so the arms differ in who they hold and the lift can "
+            "reflect that difference rather than the treatment"
+        ]
+    if cuped is not None and cuped.get("covariate_leakage_suspected"):
+        r2 = cuped.get("r_squared")
+        flags.append("covariate_leakage")
+        reasons.append(
+            "The CUPED covariate explains nearly all the outcome variance"
+            + (f" (R^2={r2:.4g})" if isinstance(r2, (int, float)) else "")
+            + ", so it is likely measured after assignment or is the outcome itself, and the "
+            "adjustment can absorb the treatment effect"
+        )
+        audits.append("confirm the covariate predates assignment, or rerun without CUPED")
     if not flags:
         return None
     return Recommendation(
         action="investigate_data_quality",
-        rationale=(
-            f"{'; '.join(reasons)}, so the arms differ in who they hold and the lift can "
-            "reflect that difference rather than the treatment."
-        ),
+        rationale=f"{'; '.join(reasons)}.",
         evidence=DecisionEvidence("rule", None),
         next_best_action=f"Before shipping, {'; '.join(audits)}.",
         risk_flags=flags,
