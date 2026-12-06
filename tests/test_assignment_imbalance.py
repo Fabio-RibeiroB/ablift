@@ -89,6 +89,7 @@ def test_stratum_srm_blocks_ship_recommendation(tmp_path: Path, method: str) -> 
     assert rec["action"] == "investigate_data_quality"
     assert "stratum_srm_detected" in rec["risk_flags"]
     assert "mobile" in rec["rationale"] and "desktop" in rec["rationale"]
+    assert rec["evidence"] == {"kind": "rule", "value": None}
     assert data["risk_flags"] == rec["risk_flags"]
 
 
@@ -128,6 +129,7 @@ def test_covariate_imbalance_blocks_ship_recommendation(tmp_path: Path, method: 
     rec = data["recommendation"]
     assert rec["action"] == "investigate_data_quality"
     assert rec["risk_flags"] == ["covariate_imbalance"]
+    assert rec["evidence"] == {"kind": "rule", "value": None}
     assert data["risk_flags"] == ["covariate_imbalance"]
 
 

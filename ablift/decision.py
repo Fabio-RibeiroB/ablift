@@ -438,6 +438,22 @@ def _assignment_imbalance(
     )
 
 
+# What each frequentist method's adjusted p-value is. A method missing here must fail rather
+# than borrow another's label: a group-sequential p-value is neither fixed-horizon nor always
+# valid.
+_FREQUENTIST_EVIDENCE_KIND = {"fixed": "p_value", "sequential": "always_valid_p_value"}
+
+
+def _frequentist_evidence_kind(method: str) -> str:
+    try:
+        return _FREQUENTIST_EVIDENCE_KIND[method]
+    except KeyError:
+        raise ValueError(
+            f"No recommendation evidence kind is defined for method {method!r}; add it to "
+            "_FREQUENTIST_EVIDENCE_KIND (and the DecisionEvidence schema) before recommending."
+        ) from None
+
+
 def recommend(
     inp: AnalysisInput,
     comparisons: list[ComparisonResult],
@@ -684,7 +700,7 @@ def recommend(
     # Fixed-horizon and sequential share the decision logic; only the evidence and the advice
     # differ, because a fixed-horizon test is valid for one planned look only.
     fixed = inp.method == "fixed"
-    p_kind = "p_value" if fixed else "always_valid_p_value"
+    p_kind = _frequentist_evidence_kind(inp.method)
 
     def e_evidence(c: ComparisonResult) -> str:
         decided = decision_e_values.get(c.treatment) if decision_e_values else None
@@ -744,7 +760,11 @@ def recommend(
             risk_flags=["guardrail_failure"] if excluded else [],
         )
 
-    best_p = min((c.p_value for c in eligible if c.p_value is not None), default=1.0)
+    # The leading comparison among treatments that are not significantly worse: there are no
+    # winners here, so its p-value stays above alpha. A significant loser's p-value would sit
+    # below alpha on an action that did not act on it.
+    not_losing = [c for c in eligible if not (c.significant and c.absolute_lift < 0)]
+    best_p = min((c.p_value for c in not_losing if c.p_value is not None), default=1.0)
     return Recommendation(
         action="do_not_ship" if fixed else "continue_collecting_data",
         rationale=(
@@ -755,7 +775,6 @@ def recommend(
             else "mSPRT significance threshold not reached yet; it is safe to keep looking."
         )
         + excluded_note,
-        # The leading comparison's p-value; it stays above alpha here.
         evidence=DecisionEvidence(p_kind, float(best_p)),
         next_best_action=(
             "Keep the control rather than peeking repeatedly; use --method sequential "

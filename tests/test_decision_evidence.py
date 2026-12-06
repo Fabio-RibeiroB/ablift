@@ -7,6 +7,7 @@ statistic, so a consumer can label the value without checking `method`.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from click.testing import CliRunner
 from test_schema import validate_json_schema
 
 from ablift.cli import cli
+from ablift.decision import recommend
 from ablift.engine import analyze, parse_payload
 from ablift.models import AnalysisResult
 from ablift.schemas import get_schema
@@ -87,6 +89,47 @@ def test_frequentist_evidence_is_the_adjusted_p_value_itself(
     res = run(method, control, treatment)
     assert res.recommendation is not None and res.recommendation.action == action
     assert evidence_of(res) == {"kind": kind, "value": res.comparisons[0].p_value}
+
+
+@pytest.mark.parametrize(
+    ("method", "action"),
+    [("sequential", "continue_collecting_data"), ("fixed", "do_not_ship")],
+)
+def test_inconclusive_evidence_skips_a_significant_loser(method, action):
+    # a is significantly worse and b is flat, so neither ships nor rolls back. The evidence is
+    # b's p-value, not a's 2.9e-6, which would read as decisive on an action that is not.
+    payload = {
+        "method": method,
+        "decision_policy": {"enabled": True},
+        "variants": [
+            {"name": "control", "is_control": True, "visitors": 100_000, "conversions": 4_400},
+            {"name": "a", "visitors": 100_000, "conversions": 3_900},
+            {"name": "b", "visitors": 100_000, "conversions": 4_400},
+        ],
+    }
+    inp = parse_payload(payload)
+    res = analyze(inp)
+    assert res.recommendation is not None and res.recommendation.action == action
+    a, b = res.comparisons
+    assert a.significant and a.absolute_lift < 0
+    assert b.p_value is not None and b.p_value > inp.alpha
+    assert evidence_of(res)["value"] == b.p_value
+
+
+def test_an_unlabelled_method_cannot_borrow_a_p_value_kind():
+    # A new frequentist method (group-sequential, #209) has to name its own kind.
+    payload = {
+        "method": "sequential",
+        "decision_policy": {"enabled": True},
+        "variants": [
+            {"name": "control", "is_control": True, "visitors": 100_000, "conversions": 4_000},
+            {"name": "v1", "visitors": 100_000, "conversions": 4_010},
+        ],
+    }
+    inp = parse_payload(payload)
+    res = analyze(inp)
+    with pytest.raises(ValueError, match="group_sequential"):
+        recommend(replace(inp, method="group_sequential"), res.comparisons, True, res.srm)
 
 
 @pytest.mark.parametrize("method", ["bayesian", "sequential", "fixed"])

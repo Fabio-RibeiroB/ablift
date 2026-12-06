@@ -133,11 +133,11 @@ How the Bayesian recommendation is chosen (when opted in):
 How the sequential recommendation is chosen (when opted in):
 - `ship_<variant>`: the best significantly positive eligible variant, even if others are not significant. `evidence` is the winner's `always_valid_p_value`. If another eligible variant is significantly worse, `other_variant_significantly_worse` is added to `risk_flags`.
 - `stop_and_rollback`: only if every eligible treatment is significantly worse. `evidence` is the largest `always_valid_p_value` among the losers.
-- `continue_collecting_data`: otherwise. `evidence` is the leading eligible comparison's `always_valid_p_value` (the smallest adjusted p-value), so lower means closer to significance; it stays above `alpha` until a decision is reached. `some_variants_significantly_worse` is added if at least one eligible variant is significantly worse.
+- `continue_collecting_data`: otherwise. `evidence` is the smallest `always_valid_p_value` among eligible treatments that are not significantly worse, so lower means closer to significance; it stays above `alpha` until a decision is reached. `some_variants_significantly_worse` is added if at least one eligible variant is significantly worse.
 
 How the fixed-horizon recommendation is chosen (when opted in):
 - `ship_<variant>`: the best significantly positive eligible variant (`p_value <= alpha`). `evidence` is the winner's `p_value`. Adds `other_variant_significantly_worse` if another eligible treatment is significantly worse.
-- `do_not_ship`: if every eligible treatment is significantly worse (`evidence` is the largest `p_value`), or if no eligible treatment reached significance at the planned look (`evidence` is the smallest `p_value`, reminding callers not to peek repeatedly with `--method fixed`).
+- `do_not_ship`: if every eligible treatment is significantly worse (`evidence` is the largest `p_value`), or if no eligible treatment reached significance at the planned look (`evidence` is the smallest `p_value` among treatments that are not significantly worse, reminding callers not to peek repeatedly with `--method fixed`).
 
 Applies to all methods when recommendations are opted in, checked first:
 - SRM failure gives `investigate_data_quality`, flag `srm_detected`, `evidence` is the `srm_p_value`.
