@@ -24,6 +24,7 @@ from .cli_config import (
     BAYES,
     FIXED_SEQ,
     GROUP_SEQ,
+    IMPLICIT_METHOD_WARNING,
     IO,
     METHOD,
     RECS,
@@ -883,6 +884,10 @@ def analyze(
     if state_path is not None and input_payload.get("strata"):
         raise click.UsageError("Stratified analysis cannot be combined with --state.")
 
+    # Tables carry the fallback method in their payload, so only JSON input's own counts.
+    json_method = input_payload.get("method") if table_source is None else None
+    if not (method or config_payload.get("method") or json_method):
+        click.echo(IMPLICIT_METHOD_WARNING, err=True)
     effective_method = str(input_payload.get("method") or "bayesian")
     _validate_analyze_method_flags(
         effective_method=effective_method,

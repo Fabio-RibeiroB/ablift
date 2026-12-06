@@ -167,7 +167,7 @@ def test_writable_file_in_read_only_directory_is_still_written(tmp_path: Path) -
 def test_stdout_output_is_unchanged() -> None:
     result = invoke([*POWER, "--output", "-"])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)
+    assert json.loads(result.stdout)
 
 
 @needs_dev_full

@@ -99,7 +99,7 @@ class CliMethodScopedSettingsTests(unittest.TestCase):
         # This repo's own pyproject sets samples and random_seed under [tool.ablift].
         res = self.invoke(["--input", "examples/checkout_test.csv", "--method", "sequential"], ROOT)
         self.assertEqual(res.exit_code, 0, res.output)
-        settings = json.loads(res.output)["analysis_settings"]
+        settings = json.loads(res.stdout)["analysis_settings"]
         self.assertIsNone(settings["samples"])
         self.assertIsNone(settings["random_seed"])
         self.assertEqual(settings["config_source"], str(ROOT / "pyproject.toml"))
@@ -122,7 +122,7 @@ class CliMethodScopedSettingsTests(unittest.TestCase):
                 with self.subTest(src=src, method=method):
                     res = self.invoke(["--input", src, "--method", method], self.dir)
                     self.assertEqual(res.exit_code, 0, res.output)
-                    settings = json.loads(res.output)["analysis_settings"]
+                    settings = json.loads(res.stdout)["analysis_settings"]
                     self.assertEqual(
                         (settings["samples"], settings["random_seed"], settings["sequential_tau"]),
                         (samples, seed, tau),
@@ -151,7 +151,7 @@ class CliMethodScopedSettingsTests(unittest.TestCase):
         )
         res = self.invoke(["--input", src, "--no-config", "--method", "sequential"], self.dir)
         self.assertEqual(res.exit_code, 0, res.output)
-        settings = json.loads(res.output)["analysis_settings"]
+        settings = json.loads(res.stdout)["analysis_settings"]
         self.assertEqual((settings["samples"], settings["random_seed"]), (None, None))
 
     def test_bootstrap_keeps_random_seed_for_non_bayesian(self):
@@ -174,7 +174,7 @@ class CliMethodScopedSettingsTests(unittest.TestCase):
             self.dir,
         )
         self.assertEqual(res.exit_code, 0, res.output)
-        settings = json.loads(res.output)["analysis_settings"]
+        settings = json.loads(res.stdout)["analysis_settings"]
         self.assertIsNone(settings["samples"])
         self.assertEqual(settings["random_seed"], 3)
 

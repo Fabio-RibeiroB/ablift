@@ -834,6 +834,15 @@ def example_payload() -> dict:
     }
 
 
+# Printed on stderr when analyze gets no method from --method, the input JSON or
+# [tool.ablift]: the caller chooses the method (AGENTS.md), and 1.0 makes it required.
+IMPLICIT_METHOD_WARNING = (
+    "Warning: no method given, so analyze falls back to --method bayesian. The fallback "
+    "will be removed in 1.0: pass --method (bayesian, sequential, group-sequential or fixed), "
+    'or set "method" in the input JSON or [tool.ablift].'
+)
+
+
 def _validate_analyze_method_flags(
     *,
     effective_method: str,

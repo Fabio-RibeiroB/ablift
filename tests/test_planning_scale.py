@@ -115,7 +115,7 @@ def _json(result) -> dict[str, Any]:
     import json
 
     assert result.exit_code == 0, result.output
-    return json.loads(result.output)
+    return json.loads(result.stdout)
 
 
 def test_tau_far_below_the_sd_is_undetectable_not_a_crash():

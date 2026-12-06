@@ -193,7 +193,7 @@ def test_unit_flags_are_a_rule_with_no_statistic():
         input="user_id,group,converted\n" + rows,
     )
     assert res.exit_code == 0, res.output
-    out = json.loads(res.output)
+    out = json.loads(res.stdout)
     assert validate_json_schema(out, get_schema("analyze-output")) == []
     assert "cross_arm_units" in out["recommendation"]["risk_flags"]
     assert out["recommendation"]["action"] == "investigate_data_quality"

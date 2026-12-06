@@ -391,7 +391,7 @@ def _check_history(inp: AnalysisInput, history: LookHistory | None) -> None:
     elif history is not None and inp.method != "sequential":
         raise ValueError("A sequential state file only applies when method is 'sequential'.")
     if history is not None and inp.strata:
-        raise ValueError("Stratified analysis cannot be combined with a sequential state file.")
+        raise ValueError("Stratified analysis cannot be combined with a state file.")
 
 
 def _is_repeated_bayesian_look(inp: AnalysisInput, history: LookHistory | None) -> bool:
@@ -456,7 +456,7 @@ def _analyze(
     aa_mode: bool = False,
 ) -> AnalysisResult:
     if aa_mode and history is not None:
-        raise ValueError("A/A mode cannot be combined with a sequential state file.")
+        raise ValueError("A/A mode cannot be combined with a state file.")
     if aa_mode and inp.decision_policy.enabled:
         inp = replace(
             inp, decision_policy=DecisionPolicy(enabled=False, thresholds=None, source="none")

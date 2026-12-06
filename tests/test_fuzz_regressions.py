@@ -163,7 +163,7 @@ def test_analyze_accepts_integral_float_sampling_settings(field, value):
     as_int = _analyze({**BASE, field: int(value)})
     assert as_float.exit_code == 0, as_float.output
     strip = ("run_at", "input_hash")
-    a, b = json.loads(as_float.output), json.loads(as_int.output)
+    a, b = json.loads(as_float.stdout), json.loads(as_int.stdout)
     for d in (a, b):
         for key in strip:
             d["analysis_settings"].pop(key)

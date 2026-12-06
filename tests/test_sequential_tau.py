@@ -287,7 +287,7 @@ def _msprt_power(
 def _cli_json(args: list[str]) -> dict:
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
-    return json.loads(result.output)
+    return json.loads(result.stdout)
 
 
 @pytest.mark.parametrize(("mean", "sd"), [("12.5", "25.0"), ("1.25e-08", "2.5e-08")])

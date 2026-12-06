@@ -239,7 +239,7 @@ def run_look(tmp_path: Path, data: Path | str, *extra: str) -> Result:
 
 def ok(result: Result) -> dict:
     assert result.exit_code == 0, result.output
-    return json.loads(result.output)
+    return json.loads(result.stdout)
 
 
 def fails(result: Result, code: int, *needles: str) -> None:

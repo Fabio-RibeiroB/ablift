@@ -165,7 +165,7 @@ class TestLookIdentity:
         assert res1.exit_code == 0, res1.output
         assert res2.exit_code == 0, res2.output
 
-        d1, d2 = json.loads(res1.output), json.loads(res2.output)
+        d1, d2 = json.loads(res1.stdout), json.loads(res2.stdout)
         s1, s2 = d1["analysis_settings"], d2["analysis_settings"]
         assert s1["input_hash"] == s2["input_hash"]
         assert SHA256_RE.match(s1["input_hash"])
@@ -189,7 +189,7 @@ class TestLookIdentity:
             cli, ["analyze", str(csv_path), "--method", "sequential", "--look-id", "week-1"]
         )
         assert res.exit_code == 0, res.output
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         assert data["analysis_settings"]["look_id"] == "week-1"
         assert SHA256_RE.match(data["analysis_settings"]["input_hash"])
         assert ISO_UTC_RE.match(data["analysis_settings"]["run_at"])
@@ -239,7 +239,7 @@ class TestFixedHorizonPeekingWarning:
             ["analyze", str(src), "--no-config", "--look-id", "day-2", "--recommend"],
         )
         assert res.exit_code == 0, res.output
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         assert "fixed_horizon_peeking" in data["risk_flags"]
         assert data["recommendation"] is not None
         assert "fixed_horizon_peeking" in data["recommendation"]["risk_flags"]
@@ -272,7 +272,7 @@ class TestBayesianRepeatedLooksWarning:
             ["analyze", str(src), "--no-config", "--look-id", "day-2", "--recommend"],
         )
         assert res.exit_code == 0, res.output
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         assert data["analysis_settings"]["look_id"] == "day-2"
         assert data["risk_flags"] == []
         rec = data["recommendation"]
@@ -337,7 +337,7 @@ class TestValidateOnlyMode:
         mocked_analyze.assert_not_called()
         mocked_rng.assert_not_called()
 
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         assert validate_json_schema(data, get_schema("validate-output")) == []
         assert data["valid"] is True
         assert data["experiment_name"] == "checkout_exp"
@@ -426,7 +426,7 @@ class TestValidateOnlyMode:
         runner = CliRunner()
         res = runner.invoke(cli, ["analyze", str(csv_path), "--validate-only"])
         assert res.exit_code == 0, res.output
-        assert validate_json_schema(json.loads(res.output), get_schema("validate-output")) == []
+        assert validate_json_schema(json.loads(res.stdout), get_schema("validate-output")) == []
 
         bad = tmp_path / "bad.json"
         bad.write_text(
@@ -593,7 +593,7 @@ class TestValidateOnlyMode:
             ],
         )
         assert res_forced.exit_code == 0, res_forced.output
-        assert "state_mismatch" in json.loads(res_forced.output)["risk_flags"]
+        assert "state_mismatch" in json.loads(res_forced.stdout)["risk_flags"]
         assert state_path.read_text(encoding="utf-8") == state_before
 
     def test_validate_only_rejects_report_and_aa(self, tmp_path: Path):
@@ -629,7 +629,7 @@ class TestAaValidationMode:
 
         res = CliRunner().invoke(cli, ["analyze", str(src), "--no-config", "--aa"])
         assert res.exit_code == 0, res.output
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         assert validate_json_schema(data, get_schema("analyze-output")) == []
         assert data["recommendation"] is None
         aa = data["aa_check"]
@@ -676,7 +676,7 @@ class TestAaValidationMode:
 
         res = CliRunner().invoke(cli, ["analyze", str(src), "--no-config", "--aa"])
         assert res.exit_code == 0, res.output
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         assert data["aa_check"]["srm_passed"] is False
         assert data["aa_check"]["null_preserved"] is True
         assert data["aa_check"]["passed"] is False
@@ -767,7 +767,7 @@ class TestAaValidationMode:
 
         res = CliRunner().invoke(cli, ["analyze", str(src), "--no-config", "--aa"])
         assert res.exit_code == 0, res.output
-        data = json.loads(res.output)
+        data = json.loads(res.stdout)
         assert data["recommendation"] is None
         assert data["analysis_settings"]["decision_policy"]["enabled"] is False
 
@@ -780,7 +780,7 @@ class TestAaValidationMode:
         monkeypatch.chdir(tmp_path)
         cfg_res = CliRunner().invoke(cli, ["analyze", str(plain_src), "--aa"])
         assert cfg_res.exit_code == 0, cfg_res.output
-        cfg_data = json.loads(cfg_res.output)
+        cfg_data = json.loads(cfg_res.stdout)
         assert cfg_data["recommendation"] is None
         assert cfg_data["analysis_settings"]["decision_policy"]["enabled"] is False
 

@@ -86,7 +86,7 @@ class StdinCliTests(unittest.TestCase):
             input=raw,
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertEqual(data["experiment_name"], "stdin_json_exp")
         self.assertEqual(data["method"], "sequential")
 
@@ -97,7 +97,7 @@ class StdinCliTests(unittest.TestCase):
             cli, ["analyze", "--input", "-", "--samples", "2000"], input=example.output
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertEqual(data["experiment_name"], "checkout_button_color")
         self.assertIsNone(data["recommendation"])
         self.assertIsInstance(data["risk_flags"], list)
@@ -138,7 +138,7 @@ class StdinCliTests(unittest.TestCase):
             input="\ufeff" + CSV_AGGREGATED,
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(json.loads(result.output)["experiment_name"], "checkout_slice")
+        self.assertEqual(json.loads(result.stdout)["experiment_name"], "checkout_slice")
 
     def test_analyze_stdin_csv_aggregated_arpu(self):
         result = self.runner.invoke(
@@ -147,7 +147,7 @@ class StdinCliTests(unittest.TestCase):
             input=CSV_AGGREGATED_ARPU,
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertEqual(data["experiment_name"], "stdin")
         self.assertEqual(data["analysis_settings"]["primary_metric"], "arpu")
         self.assertEqual(
@@ -161,7 +161,7 @@ class StdinCliTests(unittest.TestCase):
             input=CSV_ROW_LEVEL_CONVERSION,
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertEqual(data["experiment_name"], "stdin")
         self.assertEqual(data["analysis_settings"]["primary_metric"], "conversion_rate")
         self.assertEqual(
@@ -175,7 +175,7 @@ class StdinCliTests(unittest.TestCase):
             input=CSV_ROW_LEVEL_ARPU,
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertEqual(data["experiment_name"], "stdin")
         self.assertEqual(data["analysis_settings"]["primary_metric"], "arpu")
         self.assertEqual(
@@ -190,7 +190,7 @@ class StdinCliTests(unittest.TestCase):
                 cli, ["analyze", "--input", str(txt_json), "--input-format", "json"]
             )
             self.assertEqual(res_json.exit_code, 0, res_json.output)
-            self.assertEqual(json.loads(res_json.output)["experiment_name"], "stdin_json_exp")
+            self.assertEqual(json.loads(res_json.stdout)["experiment_name"], "stdin_json_exp")
 
             txt_csv = Path(tmp) / "table.dat"
             txt_csv.write_text(CSV_AGGREGATED, encoding="utf-8")
@@ -199,7 +199,7 @@ class StdinCliTests(unittest.TestCase):
                 ["analyze", "--input", str(txt_csv), "--input-format", "csv", "--samples", "2000"],
             )
             self.assertEqual(res_csv.exit_code, 0, res_csv.output)
-            self.assertEqual(json.loads(res_csv.output)["experiment_name"], "table")
+            self.assertEqual(json.loads(res_csv.stdout)["experiment_name"], "table")
 
     def test_duration_stdin_csv_and_json_match_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -222,7 +222,7 @@ class StdinCliTests(unittest.TestCase):
             input=json.dumps(DURATION_JSON),
         )
 
-        expected = json.loads(from_file.output)
+        expected = json.loads(from_file.stdout)
         for label, res in (
             ("csv_auto", from_csv_auto),
             ("csv_explicit", from_csv_explicit),
@@ -231,7 +231,7 @@ class StdinCliTests(unittest.TestCase):
         ):
             with self.subTest(case=label):
                 self.assertEqual(res.exit_code, 0, res.output)
-                self.assertEqual(json.loads(res.output), expected)
+                self.assertEqual(json.loads(res.stdout), expected)
 
     def test_duration_stdin_json_flag_override_and_unused_setting_validation(self):
         raw = json.dumps({**DURATION_JSON, "method": "fixed"})
@@ -241,7 +241,7 @@ class StdinCliTests(unittest.TestCase):
             input=raw,
         )
         self.assertEqual(overridden.exit_code, 0, overridden.output)
-        data = json.loads(overridden.output)
+        data = json.loads(overridden.stdout)
         self.assertEqual(data["method"], "sequential")
         self.assertEqual(data["assumptions"]["baseline_rate"], 0.1)
 
@@ -264,7 +264,7 @@ class StdinCliTests(unittest.TestCase):
             path.write_text(json.dumps(DURATION_JSON), encoding="utf-8")
             result = self.runner.invoke(cli, ["duration", "--input", str(path)])
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(json.loads(result.output)["method"], "sequential")
+        self.assertEqual(json.loads(result.stdout)["method"], "sequential")
 
     def test_empty_and_whitespace_stdin_clean_error(self):
         cases = [
@@ -405,12 +405,12 @@ class StdinCliTests(unittest.TestCase):
         json_raw = "\n  " + json.dumps(JSON_PAYLOAD) + "\n"
         res_json = self.runner.invoke(cli, ["analyze", "-"], input=json_raw)
         self.assertEqual(res_json.exit_code, 0, res_json.output)
-        self.assertEqual(json.loads(res_json.output)["experiment_name"], "stdin_json_exp")
+        self.assertEqual(json.loads(res_json.stdout)["experiment_name"], "stdin_json_exp")
 
         # A UTF-8 BOM must not hide the leading "{" from auto-detection.
         res_bom_json = self.runner.invoke(cli, ["analyze", "-"], input="\ufeff" + json_raw)
         self.assertEqual(res_bom_json.exit_code, 0, res_bom_json.output)
-        self.assertEqual(json.loads(res_bom_json.output)["experiment_name"], "stdin_json_exp")
+        self.assertEqual(json.loads(res_bom_json.stdout)["experiment_name"], "stdin_json_exp")
 
         res_csv = self.runner.invoke(
             cli, ["analyze", "-", "--samples", "2000"], input="\ufeff" + CSV_AGGREGATED
@@ -425,7 +425,7 @@ class StdinCliTests(unittest.TestCase):
         )
         self.assertEqual(res_dash_csv.exit_code, 0, res_dash_csv.output)
         self.assertEqual(
-            json.loads(res_dash_csv.output)["analysis_settings"]["input_interpretation"][
+            json.loads(res_dash_csv.stdout)["analysis_settings"]["input_interpretation"][
                 "source_type"
             ],
             "row_level",

@@ -329,7 +329,7 @@ def _invoke(*args: str):
 def _cli_thresholds(*args: str) -> dict:
     result = _invoke("analyze", *args)
     assert result.exit_code == 0, result.output
-    out = json.loads(result.output)
+    out = json.loads(result.stdout)
     return {**_thresholds(out), "action": out["recommendation"]["action"]}
 
 
@@ -528,7 +528,7 @@ def test_plan_and_analysis_report_the_same_cutoff(workdir):
         "20",
     )
     assert plan.exit_code == 0, plan.output
-    planned = json.loads(plan.output)["assumptions"]
+    planned = json.loads(plan.stdout)["assumptions"]
     analysed = _cli_thresholds("arpu.json", "--max-relative-expected-loss", "0.01")
     # The analysis data has a $120 control mean, the plan's baseline.
     assert planned["max_expected_loss"] == pytest.approx(analysed["max_expected_loss"])
@@ -590,7 +590,7 @@ def test_duration_flag_replaces_the_other_threshold_from_input_file(workdir):
     )
     result = _invoke("duration", "--input", "plan.json", "--max-relative-expected-loss", "0.01")
     assert result.exit_code == 0, result.output
-    assumptions = json.loads(result.output)["assumptions"]
+    assumptions = json.loads(result.stdout)["assumptions"]
     assert assumptions["expected_loss_threshold"] == "relative"
     assert assumptions["max_expected_loss"] == pytest.approx(0.0004)
 

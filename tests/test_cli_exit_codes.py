@@ -59,7 +59,7 @@ def assert_clean_failure(result: Result, code: int) -> None:
 def test_success_exits_zero_with_json_on_stdout(args: list[str]) -> None:
     result = invoke(args)
     assert result.exit_code == 0, result.output
-    assert isinstance(json.loads(result.output), dict)
+    assert isinstance(json.loads(result.stdout), dict)
 
 
 @pytest.mark.parametrize(

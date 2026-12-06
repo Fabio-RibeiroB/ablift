@@ -20,7 +20,7 @@ def _analyze(text: str, *args: str) -> dict:
         cli, ["analyze", "-", "--no-config", "--method", "fixed", *args], input=text
     )
     assert res.exit_code == 0, res.output
-    return json.loads(res.output)
+    return json.loads(res.stdout)
 
 
 @pytest.mark.parametrize("text", [AGGREGATED, ROW_LEVEL], ids=["aggregated", "row_level"])

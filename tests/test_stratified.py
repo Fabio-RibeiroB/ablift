@@ -855,7 +855,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
             input=agg_last,
         )
         self.assertEqual(r2.exit_code, 0, r2.output)
-        d1, d2 = json.loads(r1.output), json.loads(r2.output)
+        d1, d2 = json.loads(r1.stdout), json.loads(r2.stdout)
         self.assertEqual(d1["stratified"], d2["stratified"])
 
         # 2. Row-level CSV via --stratum-column and via --columns ...,stratum=...
@@ -880,7 +880,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
             input=row_csv,
         )
         self.assertEqual(r_col.exit_code, 0, r_col.output)
-        d_col = json.loads(r_col.output)
+        d_col = json.loads(r_col.stdout)
         self.assertEqual([s["name"] for s in d_col["stratified"]["strata"]], ["mobile", "desktop"])
         self.assertAlmostEqual(d_col["stratified"]["overall"][0]["absolute_lift"], 0.06, places=10)
 
@@ -897,7 +897,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
             input="\n".join(arpu_rows) + "\n",
         )
         self.assertEqual(r_arpu.exit_code, 0, r_arpu.output)
-        d_arpu = json.loads(r_arpu.output)
+        d_arpu = json.loads(r_arpu.stdout)
         self.assertAlmostEqual(d_arpu["stratified"]["overall"][0]["absolute_lift"], 1.5, places=10)
         self.assertTrue(d_arpu["stratified"]["interactions"][0]["contrasts"][0]["significant"])
 
@@ -922,7 +922,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
             input="\n".join(ratio_rows) + "\n",
         )
         self.assertEqual(r_ratio.exit_code, 0, r_ratio.output)
-        d_ratio = json.loads(r_ratio.output)
+        d_ratio = json.loads(r_ratio.stdout)
         self.assertEqual(d_ratio["analysis_settings"]["primary_metric"], "ratio")
         self.assertEqual(len(d_ratio["stratified"]["strata"]), 2)
 
@@ -952,7 +952,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(r_xlsx.exit_code, 0, r_xlsx.output)
-            self.assertEqual(json.loads(r_xlsx.output)["stratified"], d1["stratified"])
+            self.assertEqual(json.loads(r_xlsx.stdout)["stratified"], d1["stratified"])
 
     def test_incompatible_cli_flags_and_blank_stratum_and_duplicate_pairs(self) -> None:
         agg_csv = (
@@ -1110,7 +1110,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
             input=json.dumps(payload),
         )
         self.assertEqual(val.exit_code, 0, val.output)
-        val_doc = json.loads(val.output)
+        val_doc = json.loads(val.stdout)
         self.assertTrue(val_doc["valid"])
         self.assertTrue(val_doc["srm"]["passed"])
         self.assertIn("stratum_srm_detected", val_doc["risk_flags"])

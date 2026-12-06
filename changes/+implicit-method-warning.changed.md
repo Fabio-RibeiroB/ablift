@@ -1,0 +1,1 @@
+`ablift analyze` now prints a deprecation warning on stderr when no method is chosen (no `--method`, JSON `method` or `[tool.ablift] method`) and it falls back to `bayesian`. The fallback is removed in 1.0, so pass the method explicitly; JSON on stdout is unchanged.

@@ -18,7 +18,7 @@ DIRTY = (
 def _run(text: str, *args: str) -> dict:
     res = CliRunner().invoke(cli, ["analyze", "-", "--no-config", *args], input=text)
     assert res.exit_code == 0, res.output
-    return json.loads(res.output)
+    return json.loads(res.stdout)
 
 
 def test_unit_problems_turn_a_recommendation_into_investigate_data_quality():

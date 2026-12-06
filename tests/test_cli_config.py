@@ -49,7 +49,7 @@ class ProjectConfigTests(unittest.TestCase):
         with chdir(self.dir):
             result = CliRunner().invoke(cli, ["analyze", *map(str, args)])
         self.assertEqual(result.exit_code, 0, result.output)
-        return json.loads(result.output)
+        return json.loads(result.stdout)
 
     def test_config_source_reports_applied_pyproject_path(self):
         path = self.pyproject("[tool.ablift]\nalpha = 0.1\nsamples = 2000\n")

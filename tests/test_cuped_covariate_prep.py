@@ -38,7 +38,7 @@ def _run(path: Path, *args: str, metric: str = "arpu") -> tuple[int, Any]:
     )
     if result.exit_code != 0:
         return result.exit_code, result.output
-    return 0, json.loads(result.output)
+    return 0, json.loads(result.stdout)
 
 
 def _ok(path: Path, *args: str, metric: str = "arpu") -> dict[str, Any]:
@@ -249,7 +249,7 @@ def test_first_blank_keeps_a_sequential_look_valid(tmp_path: Path) -> None:
             path, state, "--covariate-column", "pre", "--cuped-missing", "indicator"
         )
         assert result.exit_code == 0, result.output
-        cuped = json.loads(result.output)["analysis_settings"]["input_interpretation"]["cuped"]
+        cuped = json.loads(result.stdout)["analysis_settings"]["input_interpretation"]["cuped"]
         names.append([c["name"] for c in cuped["covariates"]] if "covariates" in cuped else None)
     # One covariate reports no per-covariate list; two do.
     assert names == [None, ["pre", "pre_missing"], ["pre", "pre_missing"]]

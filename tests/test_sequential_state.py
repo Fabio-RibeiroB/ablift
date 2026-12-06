@@ -50,7 +50,7 @@ def run_look(
 
 def ok(result: Result) -> dict:
     assert result.exit_code == 0, result.output
-    return json.loads(result.output)
+    return json.loads(result.stdout)
 
 
 def assert_clean_failure(result: Result, code: int, *needles: str) -> None:

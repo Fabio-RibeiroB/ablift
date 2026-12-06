@@ -38,7 +38,7 @@ def _run(path: Path, *args: str, metric: str = "arpu") -> tuple[int, Any]:
     )
     if result.exit_code != 0:
         return result.exit_code, result.output
-    return 0, json.loads(result.output)
+    return 0, json.loads(result.stdout)
 
 
 def _ok(path: Path, *args: str, metric: str = "arpu") -> dict[str, Any]:
@@ -285,7 +285,7 @@ def test_winsorize_covariates_works_with_cuped_missing_indicator() -> None:
         input="\n".join(rows) + "\n",
     )
     assert res.exit_code == 0, res.output
-    data = json.loads(res.output)
+    data = json.loads(res.stdout)
     interp = data["analysis_settings"]["input_interpretation"]
     assert interp["cuped_missing"]["covariates"]["pre_spend"]["missing_count"] == 10
     assert list(interp["winsorization"]["covariates"].keys()) == ["pre_spend"]

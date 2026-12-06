@@ -448,7 +448,7 @@ class RatioConnectorsAndCliTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(res.exit_code, 0, res.output)
-            data = json.loads(res.output)
+            data = json.loads(res.stdout)
             self.assertEqual(data["analysis_settings"]["primary_metric"], "ratio")
             self.assertTrue(data["comparisons"][0]["significant"])
 

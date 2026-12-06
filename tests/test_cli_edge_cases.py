@@ -75,7 +75,7 @@ class OutputFileTests(TmpDirCase):
         report = self.dir / "deep" / "er" / "report.md"
         result = self.run_cli(["analyze", "--input", src, "--report", report, "--samples", 2000])
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(json.loads(result.output)["experiment_name"], "in")
+        self.assertEqual(json.loads(result.stdout)["experiment_name"], "in")
         text = report.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# A/B Analysis Report: in"))
         self.assertIn("## Variant Comparisons", text)
@@ -117,7 +117,7 @@ class OutputFileTests(TmpDirCase):
             dash_exists = dash_file.exists()
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertFalse(dash_exists, "must not create a literal '-' file")
-        self.assertEqual(result.output, report_file.read_text(encoding="utf-8"))
+        self.assertEqual(result.stdout, report_file.read_text(encoding="utf-8"))
         self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["experiment_name"], "in")
 
     def test_report_dash_without_output_exits_2_and_creates_no_file(self):
@@ -150,7 +150,7 @@ class OutputFileTests(TmpDirCase):
                 dash_exists = (self.dir / "-").exists()
             self.assertEqual(dashed.exit_code, 0, dashed.output)
             self.assertFalse(dash_exists, "must not create a literal '-' file")
-            got, want = json.loads(dashed.output), json.loads(plain.output)
+            got, want = json.loads(dashed.stdout), json.loads(plain.stdout)
             for payload in (got, want):
                 if isinstance(payload.get("analysis_settings"), dict):
                     payload["analysis_settings"].pop("run_at", None)
@@ -179,7 +179,7 @@ class PrecedenceTests(TmpDirCase):
         src = self.write_json("in.json", payload)
         self.pyproject("[tool.ablift]\nsamples = 5000\nrandom_seed = 5\nalpha = 0.1\n")
 
-        settings = json.loads(self.run_in_dir(["analyze", "--input", src.name]).output)[
+        settings = json.loads(self.run_in_dir(["analyze", "--input", src.name]).stdout)[
             "analysis_settings"
         ]
         self.assertEqual(settings["samples"], 3000)  # input file > pyproject
@@ -188,7 +188,7 @@ class PrecedenceTests(TmpDirCase):
         out = self.run_in_dir(
             ["analyze", "--input", src.name, "--samples", 2000, "--random-seed", 99]
         )
-        settings = json.loads(out.output)["analysis_settings"]
+        settings = json.loads(out.stdout)["analysis_settings"]
         self.assertEqual(settings["samples"], 2000)  # flag > input file
         self.assertEqual(settings["random_seed"], 99)
         self.assertEqual(settings["alpha"], 0.1)  # pyproject > default
@@ -196,13 +196,13 @@ class PrecedenceTests(TmpDirCase):
     def test_pyproject_beats_default_for_csv(self):
         src = self.write("in.csv", CSV_BASIC)
         self.pyproject("[tool.ablift]\nsamples = 2500\nrandom_seed = 5\n")
-        settings = json.loads(self.run_in_dir(["analyze", "--input", src.name]).output)[
+        settings = json.loads(self.run_in_dir(["analyze", "--input", src.name]).stdout)[
             "analysis_settings"
         ]
         self.assertEqual((settings["samples"], settings["random_seed"]), (2500, 5))
 
         settings = json.loads(
-            self.run_in_dir(["analyze", "--input", src.name, "--samples", 2000]).output
+            self.run_in_dir(["analyze", "--input", src.name, "--samples", 2000]).stdout
         )["analysis_settings"]
         self.assertEqual(settings["samples"], 2000)
         self.assertEqual(settings["random_seed"], 5)
@@ -210,7 +210,7 @@ class PrecedenceTests(TmpDirCase):
     def test_defaults_when_nothing_configured(self):
         src = self.write("in.csv", CSV_BASIC)
         data = json.loads(
-            self.run_in_dir(["analyze", "--input", src.name, "--samples", 2000]).output
+            self.run_in_dir(["analyze", "--input", src.name, "--samples", 2000]).stdout
         )
         self.assertEqual(data["method"], "bayesian")
         self.assertEqual(data["analysis_settings"]["random_seed"], 7)
@@ -219,21 +219,21 @@ class PrecedenceTests(TmpDirCase):
         src = self.write_json("in.json", dict(BASE_PAYLOAD, method="bayesian"))
         self.pyproject('[tool.ablift]\nmethod = "sequential"\n')
         self.assertEqual(
-            json.loads(self.run_in_dir(["analyze", "--input", src.name, "--samples", 2000]).output)[
+            json.loads(self.run_in_dir(["analyze", "--input", src.name, "--samples", 2000]).stdout)[
                 "method"
             ],
             "bayesian",
         )
         self.assertEqual(
             json.loads(
-                self.run_in_dir(["analyze", "--input", src.name, "--method", "sequential"]).output
+                self.run_in_dir(["analyze", "--input", src.name, "--method", "sequential"]).stdout
             )["method"],
             "sequential",
         )
         # pyproject alone beats the built-in default for a CSV
         csv = self.write("in.csv", CSV_BASIC)
         self.assertEqual(
-            json.loads(self.run_in_dir(["analyze", "--input", csv.name]).output)["method"],
+            json.loads(self.run_in_dir(["analyze", "--input", csv.name]).stdout)["method"],
             "sequential",
         )
 
@@ -243,14 +243,14 @@ class PrecedenceTests(TmpDirCase):
             "[tool.ablift]\nsamples = 2000\n\n[tool.ablift.decision_policy]\n"
             "enabled = true\nbayes_prob_beats_control = 0.8\nmax_expected_loss = 0.01\n"
         )
-        data = json.loads(self.run_in_dir(["analyze", "--input", src.name]).output)
+        data = json.loads(self.run_in_dir(["analyze", "--input", src.name]).stdout)
         self.assertIsNotNone(data["recommendation"])
         policy = data["analysis_settings"]["decision_policy"]
         self.assertEqual(policy["thresholds"]["bayes_prob_beats_control"], 0.8)
 
         # flag overrides a single threshold, the rest comes from pyproject
         data = json.loads(
-            self.run_in_dir(["analyze", "--input", src.name, "--prob-threshold", 0.7]).output
+            self.run_in_dir(["analyze", "--input", src.name, "--prob-threshold", 0.7]).stdout
         )
         policy = data["analysis_settings"]["decision_policy"]
         self.assertEqual(policy["thresholds"]["bayes_prob_beats_control"], 0.7)
@@ -264,7 +264,7 @@ class PrecedenceTests(TmpDirCase):
         )
         result = self.run_in_dir(["analyze", "--input", src.name, "--no-recommend"])
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertIsNone(data["recommendation"])
         self.assertFalse(data["analysis_settings"]["decision_policy"]["enabled"])
 
@@ -274,7 +274,7 @@ class PrecedenceTests(TmpDirCase):
             ["analyze", "--input", src, "--prob-threshold", 0.9, "--samples", 2000]
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertIsNotNone(data["recommendation"])
         self.assertTrue(data["analysis_settings"]["decision_policy"]["enabled"])
 
@@ -284,7 +284,7 @@ class PrecedenceTests(TmpDirCase):
             ["analyze", "--input", src, "--max-expected-loss", 0.01, "--samples", 2000]
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIsNotNone(json.loads(result.output)["recommendation"])
+        self.assertIsNotNone(json.loads(result.stdout)["recommendation"])
 
     def test_no_recommend_on_json_with_policy(self):
         payload = dict(
@@ -294,10 +294,10 @@ class PrecedenceTests(TmpDirCase):
         )
         src = self.write_json("in.json", payload)
         self.assertIsNotNone(
-            json.loads(self.run_cli(["analyze", "--input", src]).output)["recommendation"]
+            json.loads(self.run_cli(["analyze", "--input", src]).stdout)["recommendation"]
         )
         off = self.run_cli(["analyze", "--input", src, "--no-recommend"])
-        self.assertIsNone(json.loads(off.output)["recommendation"])
+        self.assertIsNone(json.loads(off.stdout)["recommendation"])
 
     def test_malformed_pyproject_is_clean_error(self):
         src = self.write("in.csv", CSV_BASIC)
@@ -323,7 +323,7 @@ class AnalyzeOptionTests(TmpDirCase):
             ]
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertEqual(data["method"], "sequential")
         self.assertEqual(data["analysis_settings"]["sequential_tau"], 0.02)
         self.assertEqual(data["analysis_settings"]["alpha"], 0.1)
@@ -335,7 +335,7 @@ class AnalyzeOptionTests(TmpDirCase):
             "variant,visitors,conversions,revenue,revenue_sq\n"
             "control,1000,100,5000,400000\nv1,1000,110,5600,450000\n",
         )
-        default = json.loads(self.run_cli(["analyze", "--input", src, "--samples", 2000]).output)
+        default = json.loads(self.run_cli(["analyze", "--input", src, "--samples", 2000]).stdout)
         self.assertEqual(default["analysis_settings"]["primary_metric"], "arpu")
         override = json.loads(
             self.run_cli(
@@ -355,7 +355,7 @@ class AnalyzeOptionTests(TmpDirCase):
 
     def test_experiment_name_override_vs_file_stem(self):
         src = self.write("my_experiment.csv", CSV_BASIC)
-        stem = json.loads(self.run_cli(["analyze", "--input", src, "--samples", 2000]).output)
+        stem = json.loads(self.run_cli(["analyze", "--input", src, "--samples", 2000]).stdout)
         self.assertEqual(stem["experiment_name"], "my_experiment")
         named = json.loads(
             self.run_cli(
@@ -375,7 +375,7 @@ class AnalyzeOptionTests(TmpDirCase):
         wb.save(path)
         result = self.run_cli(["analyze", "--input", path, "--sheet", "Results", "--samples", 2000])
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(json.loads(result.output)["experiment_name"], "book")
+        self.assertEqual(json.loads(result.stdout)["experiment_name"], "book")
 
 
 class AnalyzeErrorTests(TmpDirCase):
@@ -463,7 +463,7 @@ class DurationCliTests(TmpDirCase):
             extra = ["--max-days", 5] if method == "bayesian" else []
             result = self.run_cli(["duration", "--method", method, *DURATION_ARGS, *extra])
             self.assertEqual(result.exit_code, 0, f"{method}: {result.output}")
-            data = json.loads(result.output)
+            data = json.loads(result.stdout)
             self.assertEqual(data["schema_version"], "1")
             self.assertIn("method", data)
             self.assertIn("n_per_variant", data)
@@ -472,8 +472,8 @@ class DurationCliTests(TmpDirCase):
 
     def test_more_variants_take_longer(self):
         seq = ["duration", "--method", "sequential", *DURATION_ARGS]
-        two = json.loads(self.run_cli(seq).output)
-        four = json.loads(self.run_cli([*seq, "--n-variants", 4]).output)
+        two = json.loads(self.run_cli(seq).stdout)
+        four = json.loads(self.run_cli([*seq, "--n-variants", 4]).stdout)
         self.assertGreater(four["estimated_days"], two["estimated_days"])
 
     def test_csv_input_with_flag_override(self):
@@ -481,7 +481,7 @@ class DurationCliTests(TmpDirCase):
             "d.csv",
             "baseline_rate,relative_mde,daily_traffic,method\n0.04,0.05,50000,fixed\n",
         )
-        from_file = json.loads(self.run_cli(["duration", "--input", src]).output)
+        from_file = json.loads(self.run_cli(["duration", "--input", src]).stdout)
         self.assertEqual(from_file["method"], "fixed_horizon")
         flagged = json.loads(
             self.run_cli(["duration", "--input", src, "--method", "sequential"]).output
@@ -545,7 +545,7 @@ class DurationCliTests(TmpDirCase):
             ]
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIsNone(json.loads(result.output)["estimated_days"])
+        self.assertIsNone(json.loads(result.stdout)["estimated_days"])
 
 
 class MetaCommandTests(TmpDirCase):
@@ -615,12 +615,12 @@ class MetaCommandTests(TmpDirCase):
     def test_example_input_round_trips_through_analyze(self):
         example = self.run_cli(["example-input"])
         self.assertEqual(example.exit_code, 0, example.output)
-        payload = json.loads(example.output)
+        payload = json.loads(example.stdout)
         self.assertNotIn("decision_policy", payload)  # recommendations are opt-in
         src = self.write("example.json", example.output)
         result = self.run_cli(["analyze", "--input", src, "--samples", 2000])
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertEqual(data["experiment_name"], payload["experiment_name"])
         self.assertIsNone(data["recommendation"])
 
@@ -676,7 +676,7 @@ class AgentWorkflowTests(TmpDirCase):
                 ["analyze", "--input", src, "--method", "sequential", "--recommend"]
             )
             self.assertEqual(result.exit_code, 0, f"day {day}: {result.output}")
-            data = json.loads(result.output)
+            data = json.loads(result.stdout)
             self.assertEqual(data["schema_version"], "1")
             rec = data["recommendation"]
             self.assertIsNotNone(rec)

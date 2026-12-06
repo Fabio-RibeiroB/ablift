@@ -247,12 +247,12 @@ def _cli_analyze(args: list[str], payload: dict | None = None):
 def test_cli_repro_flips_with_the_per_guardrail_tau():
     before = _cli_analyze(["-"], _payload(guardrails=[_errors_guardrail(0, 15)]))
     assert before.exit_code == 0, before.output
-    assert json.loads(before.output)["guardrails_passed"] is True
+    assert json.loads(before.stdout)["guardrails_passed"] is True
     after = _cli_analyze(
         ["-"], _payload(guardrails=[_errors_guardrail(0, 15, sequential_tau=TUNED_TAU)])
     )
     assert after.exit_code == 0, after.output
-    data = json.loads(after.output)
+    data = json.loads(after.stdout)
     assert data["guardrails_passed"] is False
     assert data["guardrails"][0]["comparison"]["sequential_tau"] == TUNED_TAU
 
@@ -261,7 +261,7 @@ def test_cli_sequential_tau_flag_applies_only_to_the_primary():
     payload = _payload(guardrails=[_errors_guardrail()])
     res = _cli_analyze(["-", "--sequential-tau", "0.5"], payload)
     assert res.exit_code == 0, res.output
-    data = json.loads(res.output)
+    data = json.loads(res.stdout)
     assert data["comparisons"][0]["sequential_tau"] == 0.5
     assert data["guardrails"][0]["comparison"]["sequential_tau"] == pytest.approx(
         default_guardrail_sequential_tau("conversion_rate", 3 / N, 40 / N)
@@ -284,7 +284,7 @@ def test_method_flag_override_drops_sub_metric_taus(tmp_path: Path, method):
         args += ["--samples", "2000"]
     res = _cli_analyze(args)
     assert res.exit_code == 0, res.output
-    data = json.loads(res.output)
+    data = json.loads(res.stdout)
     assert data["method"] == method
     assert data["guardrails"][0]["comparison"]["sequential_tau"] is None
 

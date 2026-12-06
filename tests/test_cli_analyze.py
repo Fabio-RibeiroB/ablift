@@ -41,7 +41,7 @@ class AnalyzeCliTests(unittest.TestCase):
             result = runner.invoke(cli, ["analyze", "--input", str(input_path)])
 
         self.assertEqual(result.exit_code, 0, result.output)
-        payload = json.loads(result.output)
+        payload = json.loads(result.stdout)
         self.assertEqual(payload["control_variant"], "control")
         self.assertIsNone(payload["recommendation"])
         self.assertEqual(
@@ -55,7 +55,7 @@ class AnalyzeCliTests(unittest.TestCase):
             input_path.write_text("v,n,c\ncontrol,1000,40\nv1,1000,45\n", encoding="utf-8")
             result = runner.invoke(cli, ["analyze", "--input", str(input_path)])
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(json.loads(result.output)["schema_version"], "1")
+        self.assertEqual(json.loads(result.stdout)["schema_version"], "1")
 
     def test_invalid_json_gives_clean_error(self):
         runner = CliRunner()
@@ -80,7 +80,7 @@ class AnalyzeCliTests(unittest.TestCase):
             sampling = [] if "sequential" in extra else ["--samples", "2000"]
             result = runner.invoke(cli, ["analyze", "--input", str(root / name), *sampling, *extra])
             self.assertEqual(result.exit_code, 0, f"{name}: {result.output}")
-            payload = json.loads(result.output)
+            payload = json.loads(result.stdout)
             self.assertEqual(payload["analysis_settings"]["primary_metric"], metric, name)
 
 
@@ -97,7 +97,7 @@ class DurationCliTests(unittest.TestCase):
         fixed = CliRunner().invoke(cli, ["duration", "--method", "fixed", *args])
         self.assertEqual(seq.exit_code, 0, seq.output)
         self.assertEqual(fixed.exit_code, 0, fixed.output)
-        seq_plan, fixed_plan = json.loads(seq.output), json.loads(fixed.output)
+        seq_plan, fixed_plan = json.loads(seq.stdout), json.loads(fixed.stdout)
         self.assertEqual(seq_plan["method"], "sequential")
         self.assertGreater(seq_plan["n_per_variant"], fixed_plan["n_per_variant"])
 
@@ -110,7 +110,7 @@ class DurationCliTests(unittest.TestCase):
         ):
             result = CliRunner().invoke(cli, ["duration", *args])
             self.assertEqual(result.exit_code, 0, result.output)
-            self.assertIsNotNone(json.loads(result.output)["n_per_variant"])
+            self.assertIsNotNone(json.loads(result.stdout)["n_per_variant"])
 
 
 class AnalyzeConfigTests(unittest.TestCase):
@@ -197,7 +197,7 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
                         ],
                     )
                     self.assertEqual(result.exit_code, 0, result.output)
-                    data = json.loads(result.output)
+                    data = json.loads(result.stdout)
                     self.assertTrue(data["srm"]["passed"])
                     self.assertEqual(data["srm"]["expected_proportions"], [0.9, 0.1])
                     self.assertEqual(data["srm"]["expected"], [90000.0, 10000.0])
@@ -224,7 +224,7 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
                 ],
             )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertTrue(data["srm"]["passed"])
         self.assertEqual(data["srm"]["expected_proportions"], [0.8, 0.2])
         self.assertEqual(data["srm"]["expected"], [80000.0, 20000.0])
@@ -249,7 +249,7 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
                 ],
             )
         self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         self.assertTrue(data["srm"]["passed"])
         self.assertEqual(data["srm"]["expected_proportions"], [0.8, 0.2])
         self.assertEqual(data["srm"]["observed"], [80, 20])
@@ -303,7 +303,7 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
                     path.write_text(json.dumps(payload), encoding="utf-8")
                     result = runner.invoke(cli, ["analyze", "--input", str(path), "--recommend"])
                     self.assertEqual(result.exit_code, 0, result.output)
-                    data = json.loads(result.output)
+                    data = json.loads(result.stdout)
                     self.assertTrue(data["srm"]["passed"])
                     self.assertEqual(data["srm"]["expected_proportions"], [0.9, 0.1])
                     self.assertEqual(data["recommendation"]["action"], "ship_v1")
@@ -421,7 +421,7 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
 
         for res in (r1, r2, r3):
             self.assertEqual(res.exit_code, 0, res.output)
-            data = json.loads(res.output)
+            data = json.loads(res.stdout)
             self.assertTrue(data["srm"]["passed"])
             self.assertEqual(data["srm"]["expected_proportions"], [0.9, 0.1])
 

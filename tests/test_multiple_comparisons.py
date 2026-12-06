@@ -739,7 +739,7 @@ def invoke(*args: str) -> Any:
 def test_cli_fixed_correction(five_arm_json: Path, correction: str) -> None:
     result = invoke(str(five_arm_json), "--correction", correction)
     assert result.exit_code == 0, result.output
-    out = json.loads(result.output)
+    out = json.loads(result.stdout)
     mc = out["analysis_settings"]["multiple_comparisons"]
     assert mc["correction"] == correction and mc["n_comparisons"] == 4
     raw = [c["raw_p_value"] for c in out["comparisons"]]
@@ -752,7 +752,7 @@ def test_cli_fixed_correction(five_arm_json: Path, correction: str) -> None:
 def test_cli_sequential_correction(five_arm_json: Path, correction: str) -> None:
     result = invoke(str(five_arm_json), "--method", "sequential", "--correction", correction)
     assert result.exit_code == 0, result.output
-    out = json.loads(result.output)
+    out = json.loads(result.stdout)
     assert out["analysis_settings"]["multiple_comparisons"]["correction"] == correction
     for comp in out["comparisons"]:
         assert comp["significant"] == (comp["p_value"] <= ALPHA)
@@ -763,7 +763,7 @@ def test_cli_flag_overrides_the_input_field(tmp_path: Path) -> None:
     path.write_text(json.dumps(conversion_payload("fixed", FIVE_ARMS, "bh")), encoding="utf-8")
     result = invoke(str(path), "--correction", "holm")
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["analysis_settings"]["multiple_comparisons"]["correction"] == (
+    assert json.loads(result.stdout)["analysis_settings"]["multiple_comparisons"]["correction"] == (
         "holm"
     )
 
@@ -772,7 +772,7 @@ def test_cli_correction_on_csv_input() -> None:
     csv = Path(__file__).resolve().parents[1] / "examples" / "conversion_multivariant.csv"
     result = invoke(str(csv), "--method", "fixed", "--correction", "bh")
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["analysis_settings"]["multiple_comparisons"]["correction"] == (
+    assert json.loads(result.stdout)["analysis_settings"]["multiple_comparisons"]["correction"] == (
         "bh"
     )
 
@@ -802,7 +802,7 @@ def test_cli_bayesian_accepts_an_explicit_none(five_arm_json: Path) -> None:
         str(five_arm_json), "--method", "bayesian", "--samples", "2000", "--correction", "none"
     )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["analysis_settings"]["multiple_comparisons"] == {
+    assert json.loads(result.stdout)["analysis_settings"]["multiple_comparisons"] == {
         "correction": "none",
         "n_comparisons": 4,
         "credible_level": 0.95,
@@ -823,7 +823,7 @@ def test_cli_method_override_drops_the_files_ebh(tmp_path: Path) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
     fixed = invoke(str(path), "--method", "fixed")
     assert fixed.exit_code == 0, fixed.output
-    mc = json.loads(fixed.output)["analysis_settings"]["multiple_comparisons"]
+    mc = json.loads(fixed.stdout)["analysis_settings"]["multiple_comparisons"]
     assert mc["correction"] == "bonferroni"
     bayesian = invoke(str(path), "--method", "bayesian", "--samples", "2000")
     assert bayesian.exit_code == 0, bayesian.output
@@ -836,7 +836,7 @@ def test_project_config_correction(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     runner = CliRunner()
     fixed = runner.invoke(cli, ["analyze", "in.json"])
     assert fixed.exit_code == 0, fixed.output
-    mc = json.loads(fixed.output)["analysis_settings"]["multiple_comparisons"]
+    mc = json.loads(fixed.stdout)["analysis_settings"]["multiple_comparisons"]
     assert mc["correction"] == "holm"
     # A project default is not an explicit request, so a Bayesian run ignores it.
     bayesian = runner.invoke(

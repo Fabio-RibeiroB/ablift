@@ -91,7 +91,7 @@ class DurationIgnoredFlags(unittest.TestCase):
     def test_applicable_flags_still_accepted(self):
         res = self.invoke("--method", "sequential", "--alpha", "0.01", "--sequential-tau", "0.004")
         self.assertEqual(res.exit_code, 0, res.output)
-        self.assertEqual(json.loads(res.output)["assumptions"]["alpha"], 0.01)
+        self.assertEqual(json.loads(res.stdout)["assumptions"]["alpha"], 0.01)
 
 
 class MisplacedControlColumn(unittest.TestCase):
