@@ -855,15 +855,28 @@ def _validate_analyze_method_flags(
     spending: str | None = None,
     validate_only: bool = False,
     force: bool = False,
+    method_chosen: bool = True,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
             f"--sequential-tau only applies to --method sequential, not --method {effective_method}."
         )
-    if state_path is not None and effective_method not in {"sequential", "group-sequential"}:
+    if state_path is not None and not method_chosen:
         raise click.UsageError(
-            f"--state tracks the looks of a sequential test, so it only applies to --method "
-            f"sequential or group-sequential, not --method {effective_method}."
+            "--state needs an explicit method, because the state file records the looks of one "
+            "test: pass --method sequential, group-sequential or bayesian (or set method in the "
+            "input JSON or [tool.ablift])."
+        )
+    if state_path is not None and effective_method == "fixed":
+        raise click.UsageError(
+            "--state records the looks of one experiment, so it only applies to --method "
+            "sequential, group-sequential or bayesian, not --method fixed (valid for a single "
+            "planned look)."
+        )
+    if force and effective_method == "bayesian":
+        raise click.UsageError(
+            "--force does not apply to --method bayesian: its state file only records looks, "
+            "and has no check to override."
         )
     if effective_method == "group-sequential":
         if state_path is None and not validate_only:

@@ -106,7 +106,7 @@ Internal field meanings:
 
 Top-level fields:
 - `experiment_name` (str)
-- `look_id` (optional non-empty str; CLI `--look-id`): caller-supplied identifier for this look, echoed in `analysis_settings.look_id` and excluded from `analysis_settings.input_hash`. With `method: "fixed"`, adds `fixed_horizon_peeking` to `risk_flags`; with `method: "bayesian"`, adds `bayesian_repeated_looks` (see [Repeated Bayesian looks](methods.md#repeated-bayesian-looks))
+- `look_id` (optional non-empty str; CLI `--look-id`): caller-supplied identifier for this look, echoed in `analysis_settings.look_id` and excluded from `analysis_settings.input_hash`. With `method: "fixed"`, adds `fixed_horizon_peeking` to `risk_flags`. With `method: "bayesian"` it adds no flag: `bayesian_repeated_looks` comes from the looks recorded in `--state` (see [Repeated Bayesian looks](methods.md#repeated-bayesian-looks))
 - `method` (`"bayesian"`, `"sequential"`, `"fixed"`, or `"group-sequential"`)
 - `primary_metric` (`"conversion_rate"`, `"arpu"`, `"ratio"`, or `"quantile"`)
 - `quantile` (float in `(0, 1)`; CLI `--quantile`): the quantile level, required when `primary_metric` is `"quantile"` and rejected otherwise

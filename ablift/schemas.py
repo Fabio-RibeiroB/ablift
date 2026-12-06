@@ -21,6 +21,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "did-validate-output",
     "sequential-state",
     "group-sequential-state",
+    "bayesian-state",
 )
 
 
@@ -1091,8 +1092,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "description": (
                     "Optional caller-supplied identifier for this analysis look (e.g. 'day-2'). "
                     "Echoed in analysis_settings.look_id and excluded from input_hash. With "
-                    "method='fixed', adds 'fixed_horizon_peeking' to risk_flags; with "
-                    "method='bayesian', adds 'bayesian_repeated_looks'."
+                    "method='fixed', adds 'fixed_horizon_peeking' to risk_flags."
                 ),
             },
             "method": {
@@ -2969,6 +2969,64 @@ def build_group_sequential_state_schema() -> dict[str, Any]:
     }
 
 
+def build_bayesian_state_schema() -> dict[str, Any]:
+    """Return the JSON Schema for the ``ablift analyze --method bayesian --state`` file."""
+    sequential = build_sequential_state_schema()["properties"]
+    look = {
+        "type": "object",
+        "properties": {
+            "look_number": {"type": "integer", "minimum": 1},
+            "timestamp": {"type": "string", "description": "UTC time the look was recorded."},
+            "look_id": _nullable({"type": "string", "minLength": 1}),
+            "input_hash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "description": (
+                    "The look's analysis_settings.input_hash. A run whose hash is already "
+                    "recorded is a re-run, not a new look, and is not appended."
+                ),
+            },
+            "visitors": {
+                "type": "object",
+                "additionalProperties": {"type": "integer", "minimum": 0},
+                "description": "Visitors per variant at this look.",
+            },
+            "recommendation_action": _nullable({"type": "string"}),
+        },
+        "required": [
+            "look_number",
+            "timestamp",
+            "look_id",
+            "input_hash",
+            "visitors",
+            "recommendation_action",
+        ],
+        "additionalProperties": False,
+    }
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/state/v{STATE_SCHEMA_VERSION}/bayesian-state.json",
+        "title": "ablift Bayesian state file",
+        "description": (
+            "The file 'ablift analyze --method bayesian --state PATH' reads and rewrites: one "
+            "entry per distinct look at the experiment. A run is flagged "
+            "'bayesian_repeated_looks' once it holds a look with another input_hash. Versioned "
+            f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
+            "schema_version."
+        ),
+        "type": "object",
+        "properties": {
+            "state_schema_version": sequential["state_schema_version"],
+            "method": {"type": "string", "const": "bayesian"},
+            "experiment_name": sequential["experiment_name"],
+            "created_at": sequential["created_at"],
+            "looks": {"type": "array", "minItems": 1, "items": look},
+        },
+        "required": ["state_schema_version", "method", "experiment_name", "created_at", "looks"],
+        "additionalProperties": False,
+    }
+
+
 _SCHEMA_BUILDERS = {
     "analyze-input": build_analyze_input_schema,
     "analyze-output": build_analyze_output_schema,
@@ -2981,6 +3039,7 @@ _SCHEMA_BUILDERS = {
     "did-validate-output": build_did_validate_output_schema,
     "sequential-state": build_sequential_state_schema,
     "group-sequential-state": build_group_sequential_state_schema,
+    "bayesian-state": build_bayesian_state_schema,
 }
 
 

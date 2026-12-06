@@ -812,6 +812,11 @@ def _validate(data: Any, path: str) -> None:
 
     if not isinstance(data, dict):
         raise fail("it must hold a JSON object.")
+    if data.get("method") == "bayesian":
+        raise fail(
+            "it records a bayesian test; analyze it with --method bayesian, or start a new "
+            "state file."
+        )
     if data.get("method") != GROUP_SEQUENTIAL:
         raise fail(
             "it records a sequential (mSPRT) test; analyze it with --method sequential, or "

@@ -22,6 +22,7 @@
 - `ablift/planning.py`, `ablift/power.py` — Sample size, duration, achieved power, and minimum detectable effect planning
 - `ablift/stats.py`, `ablift/models.py` — Statistical primitives, multiple-comparison corrections, and typed data models
 - `ablift/state.py` — Sequential `--state` look tracking, monotonicity/config checks, and running confidence intervals
+- `ablift/bayesian_looks.py` — Bayesian `--state` look ledger behind the `bayesian_repeated_looks` flag
 - `ablift/did.py`, `ablift/did_schema.py` — `ablift did`: difference-in-differences on balanced geo and switchback panels
 - `ablift/connectors.py`, `ablift/table.py` — JSON/CSV/XLSX/stdin ingestion, `--columns` mapping, and row-level aggregation
 - `ablift/reporting.py`, `ablift/schemas.py` — Markdown report rendering and Draft 2020-12 JSON Schemas

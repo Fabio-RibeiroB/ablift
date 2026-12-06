@@ -176,7 +176,21 @@ Set one or neither. Both at once is an error: exit `2` for both CLI flags or bot
 
 The posterior is a correct summary of the data at every look, whenever you stop. What the decision thresholds (`bayes_prob_beats_control`, `max_expected_loss`) do not carry is a frequentist error rate across looks: they were set for one decision at a planned sample size, and a rule that ships at the first look where they hold ships null changes much more often. In an A/A simulation (5% conversion in both arms, 1,000 users per arm per day, a look every day for 28 days, default thresholds), deciding once on day 28 shipped 5.3% of experiments, and shipping at the first look that met the thresholds shipped 21.2%. Optional stopping leaves a Bayesian conclusion intact only when the prior matches the distribution true effects are drawn from (Rouder 2014; Deng, Lu & Chen 2016); the default `Beta(1, 1)` is not that distribution (de Heide & Grünwald 2021).
 
-So `--look-id` (or JSON `look_id`) with `--method bayesian` adds `bayesian_repeated_looks` to `risk_flags`, and the opt-in `continue_collecting_data` recommendation advises one decision at a sample size planned with `ablift duration --method bayesian` rather than collecting until the thresholds are met. For interim looks, use `--method sequential --state` (see [Sequential looks](#sequential-looks---state)), whose always-valid test keeps its error rate however often you look.
+So the opt-in `continue_collecting_data` recommendation advises one decision at a sample size planned with `ablift duration --method bayesian` rather than collecting until the thresholds are met. For interim looks, use `--method sequential --state` (see [Sequential looks](#sequential-looks---state)), whose always-valid test keeps its error rate however often you look.
+
+**The `bayesian_repeated_looks` flag.** One run cannot tell whether it is the experiment's only look, so the flag needs a record of the earlier ones. Pass `--state PATH` with an explicit `--method bayesian` (or `method: "bayesian"` in the input JSON or `[tool.ablift]`) on every look of the experiment:
+
+```bash
+ablift analyze examples/sequential_looks/day1.csv --method bayesian --experiment-name checkout --state checkout.bayes.json
+ablift analyze examples/sequential_looks/day2.csv --method bayesian --experiment-name checkout --state checkout.bayes.json
+```
+
+- **What is recorded.** The file holds one entry per look: its number, time, `look_id`, `input_hash`, visitors per variant and recommendation action. `ablift schema bayesian-state` prints its JSON Schema.
+- **When the flag fires.** A run adds `bayesian_repeated_looks` to `risk_flags` when the file already holds a look with a different `input_hash`: the first look is never flagged, and every look after a second distinct one is. A re-run of a recorded payload (the same data and settings, so the same hash) is not a new look and is not recorded again. New data, or a changed setting that enters the hash (thresholds, priors, `samples`, `random_seed`), is a new look.
+- **It informs, it never gates.** The flag changes no estimate and no `recommendation.action`; the report words a flagged ship decision as "Ship with caution". A single planned look, with or without `--look-id`, is not flagged.
+- **Without `--state` nothing is flagged.** ablift keeps no memory between runs, so repeated looks that are not recorded cannot be seen. `--look-id` alone is a label, not evidence of a second look.
+- **`--state` needs a chosen method.** With no `--method` anywhere (`analyze` then falls back to `bayesian`), `--state` exits `2` rather than start a Bayesian file for a test that was meant to be sequential. A Bayesian state file is rejected by `--method sequential` and `group-sequential` (exit `1`), and the other way round. `--force` does not apply, `--validate-only` reads the file without writing it, and as for sequential tests `--state` cannot be combined with `--aa` or strata.
+- **One file per experiment.** A look whose `experiment_name` differs from the file's exits `1`; CSV and XLSX inputs are named after the file, so pass `--experiment-name`.
 
 ## Bayesian priors and ROPE
 
