@@ -294,7 +294,8 @@ def _guardrail_error(mutate) -> str:
         ),
         (
             lambda g, p: g["variants"][1].update(values=_lognormal(3, 200, mu=4) + [400.0] * 1800),
-            r"Guardrail 'p95_latency_ms' \(v1\): the 0.95 quantile has no standard error",
+            r"Guardrail 'p95_latency_ms' \(v1\): .* needs at least 7 distinct values around "
+            r"it, but the \d+ values there take only 1 \(400.0\)",
         ),
     ],
 )
@@ -302,6 +303,25 @@ def test_guardrail_input_errors(mutate, message: str) -> None:
     import re
 
     assert re.search(message, _guardrail_error(mutate))
+
+
+def test_coarsely_rounded_values_are_rejected_not_overconfident() -> None:
+    """Review finding: integer-ms latency over a million users puts the p95 bracket inside
+    one or two distinct values, and the interval then rejects a true null about half the
+    time. Such data is an input error; the same data at a finer resolution is accepted."""
+    rng = np.random.default_rng(186)
+    raw = rng.exponential(33.547724, 1_000_000)  # p95 = 100.5 ms, on a rounding boundary
+    with pytest.raises(ValueError, match=r"needs at least 7 distinct values .* take only [12] "):
+        quantile_and_variance(np.floor(raw), 0.95, label="x")
+    q, var = quantile_and_variance(np.floor(raw * 100) / 100, 0.95, label="x")
+    assert q == pytest.approx(100.5, rel=0.01) and var > 0
+
+
+def test_values_too_small_to_square_are_rejected() -> None:
+    """Review finding: an underflowing variance turned a p of 0.51 into 0."""
+    tiny = [v * 1e-170 for v in _lognormal(1, 500)]
+    with pytest.raises(ValueError, match="too small to square without losing precision"):
+        quantile_and_variance(tiny, 0.5, label="x")
 
 
 def test_quantile_level_is_rejected_where_it_does_not_apply() -> None:
@@ -551,3 +571,28 @@ def test_inputs_without_quantiles_keep_their_input_hash() -> None:
     assert compute_input_hash(parse_payload(stratified)) == (
         "sha256:6409b64e53fd5b32c810f39712c977aaf90e59b089a8efc475bb73df2b028f43"
     )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("delta", [0.5, 0.67])
+def test_rounded_values_that_pass_validation_keep_the_false_positive_rate(delta: float) -> None:
+    """Values rounded down to a grid of ``delta`` with the true p95 (100) on a grid point,
+    the worst case. Brackets at these resolutions hold 5 to 9 distinct values; those
+    validation accepts must reject a true null about 5% of the time (Monte Carlo SE 0.5
+    percentage points at 2,000 accepted replications)."""
+    rng = np.random.default_rng(int(delta * 100))
+    scale = 100 / math.log(20)
+    accepted = rejected = 0
+    while accepted < 2000:
+        try:
+            (qc, vc), (qt, vt) = (
+                quantile_and_variance(
+                    delta * np.floor(rng.exponential(scale, 20_000) / delta), 0.95, label="x"
+                )
+                for _ in range(2)
+            )
+        except ValueError:
+            continue
+        accepted += 1
+        rejected += abs(qt - qc) > _Z(0.975) * math.sqrt(vc + vt)
+    assert rejected / accepted <= 0.065, rejected / accepted

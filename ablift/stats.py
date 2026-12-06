@@ -492,6 +492,8 @@ def aggregated_arpu_tail_diagnostics(
 # The bracketing order statistics of a sample quantile sit at the ranks of its 95% binomial
 # interval, whatever alpha the comparison uses: they estimate a standard error, not an interval.
 QUANTILE_BRACKET_Z = NormalDist().inv_cdf(0.975)
+# Fewest distinct values a tied bracket may hold (tie-free brackets always pass).
+QUANTILE_MIN_DISTINCT = 7
 
 
 def _quantile_bracket(n: int, p: float) -> tuple[int, int] | None:
@@ -526,7 +528,14 @@ def quantile_and_variance(values: Any, p: float, *, label: str) -> tuple[float, 
     order statistics at the ranks of the quantile's 95% binomial interval: the standard error
     is that interval's width over ``2 z`` (Deng, Knoblich & Lu 2018; Liu et al. 2019), a
     Siddiqui-type sparsity estimate that needs only a sort. Rows are taken as independent
-    observations, one per randomization unit.
+    observations, one per randomization unit, from a distribution with a positive density at
+    the quantile.
+
+    Rounded values break that assumption when the bracket spans only a few distinct values:
+    the estimate then jumps between neighbouring values while the bracket stays narrow, and
+    at n = 1e6 integer-ms latency gives false positives about half the time. With at least
+    ``QUANTILE_MIN_DISTINCT`` distinct values in each bracket, simulated false-positive rates
+    are back at the nominal 5%, so fewer, when ties cause it, is an input error.
     """
     arr = np.asarray(values, dtype=float)
     n = int(arr.size)
@@ -538,16 +547,26 @@ def quantile_and_variance(values: Any, p: float, *, label: str) -> tuple[float, 
         )
     ordered = np.sort(arr)
     lo, hi = bracket
-    width = float(ordered[hi - 1]) - float(ordered[lo - 1])
-    if width <= 0.0:
+    window = ordered[lo - 1 : hi]
+    distinct = int(np.count_nonzero(np.diff(window))) + 1
+    if distinct < min(QUANTILE_MIN_DISTINCT, window.size):
+        shown = ", ".join(repr(float(v)) for v in np.unique(window))
         raise ValueError(
-            f"{label}: the {p:g} quantile has no standard error because the "
-            f"{hi - lo + 1:,} values around it are all {float(ordered[lo - 1])!r}, so the "
-            "density there cannot be estimated. Values rounded coarsely (latency in whole "
-            "seconds, say) or mostly identical cause this; use finer-grained values."
+            f"{label}: the {p:g} quantile's standard error needs at least "
+            f"{QUANTILE_MIN_DISTINCT} distinct values around it, but the {window.size:,} values "
+            f"there take only {distinct} ({shown}). Values recorded too coarsely for this many "
+            "rows (latency in whole milliseconds over a million users, say) or a quantile in a "
+            "block of identical values cause this; record finer-grained values."
         )
-    se = width / (2.0 * QUANTILE_BRACKET_Z)
-    return float(np.quantile(ordered, p)), se * se
+    se = (float(window[-1]) - float(window[0])) / (2.0 * QUANTILE_BRACKET_Z)
+    var = se * se
+    if var < sys.float_info.min:
+        raise ValueError(
+            f"{label}: the values near the {p:g} quantile are too small to square without "
+            "losing precision. Rescale them (for example to a smaller unit); results do not "
+            "depend on the unit."
+        )
+    return float(np.quantile(ordered, p)), var
 
 
 # Resampled observations per bootstrap run (resamples x rows): about 10 s of CPU at the limit.
