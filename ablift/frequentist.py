@@ -186,10 +186,10 @@ def _frequentist_comparisons(
     # variance resid_var, and Y_bar_c = that part + theta_c' X_bar_c with Var(theta_c' X_bar_c)
     # = theta_x_se^2, so c_cov = (resid_var + denom_var - theta_x_se^2) / 2 with no assumption
     # about how the residual relates to the covariate within the control. The pooled mean adds
-    # (theta_t - theta_c)' Cov(X_bar_pool, Y_bar_c) = (a_t - a_c) . a_c per treatment. Of the
-    # slope-spread variance |a_t - a_c|^2 that the treatment's var carries, the control's rows
-    # contribute the share n_c / N: split by arm, the control part of D - r * Y_bar_c is then a
-    # variance, which Welch's degrees of freedom need.
+    # (theta_t - theta_c)' Cov(X_bar_pool, Y_bar_c), the treatment's control_cov. Of the
+    # slope-spread variance the treatment's var carries, its control_spread comes from the
+    # control's rows: split by arm, the control part of D - r * Y_bar_c is then a variance,
+    # which Welch's degrees of freedom need.
     if cuped_arms is None:
         if metric == "conversion_rate":
             c_mean_var = _agresti_caffo_var(control.conversions, c_n)
@@ -216,17 +216,14 @@ def _frequentist_comparisons(
         # Sample moments always give |c_cov| <= sqrt(resid_var * denom_var), up to rounding;
         # these do not, so there is no consistent interval: treat the control as unbounded.
         c_den_se = math.inf
-    n_total = sum(arm.n for arm in cuped_arms.values()) if cuped_arms is not None else 0
     out: list[ComparisonResult] = []
     for treatment in treatments:
         t_mean, t_var, t_n = moments(treatment)
         diff = t_mean - c_mean
         cov, c_spread = -c_cov, 0.0
         if cuped_arms is not None:
-            a_c = cuped_arms[control.name].pool_loading
-            a_t = cuped_arms[treatment.name].pool_loading
-            cov += sum((t - c) * c for t, c in zip(a_t, a_c, strict=True))
-            c_spread = sum((t - c) ** 2 for t, c in zip(a_t, a_c, strict=True)) * c_n / n_total
+            cov += cuped_arms[treatment.name].control_cov
+            c_spread = cuped_arms[treatment.name].control_spread
 
         if inp.method in {"sequential", "group-sequential"}:
             exact = False
@@ -357,8 +354,9 @@ def _frequentist_comparisons(
         if df is not None:
             # Welch's df changes with the candidate ratio. Its smallest value over all ratios
             # gives an interval holding every ratio a Welch test at its own df would accept.
+            # The pooled S_x behind t_part and the control's own behind c_spread can differ.
             rel_df = welch_fieller_df(
-                t_part - c_spread, t_n - 1, c_mean_var + c_spread, c_n - 1, denom_var, cov
+                max(t_part - c_spread, 0.0), t_n - 1, c_mean_var + c_spread, c_n - 1, denom_var, cov
             )
             rel_q = student_t_ppf(1.0 - alpha_adj / 2.0, rel_df)
         rel = fieller_interval(diff, c_den, math.sqrt(t_part + c_mean_var), c_den_se, cov, rel_q)

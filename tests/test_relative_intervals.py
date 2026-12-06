@@ -71,9 +71,7 @@ def _min_welch_df_by_grid(
     grid = np.concatenate([-np.logspace(-6, 8, 20_001), [0.0], np.logspace(-6, 8, 20_001)])
     centre = cov / den_var  # where the control part's variance is smallest
     grid = np.concatenate([grid, centre + np.linspace(-1.0, 1.0, 20_001) * (1.0 + abs(centre))])
-    # A variance. Under CUPED it mixes the pooled covariate covariance with the control's own,
-    # which can leave it slightly below 0 when the control part is almost all covariate.
-    v_c = np.maximum(c_var - 2.0 * grid * cov + grid * grid * den_var, 0.0)
+    v_c = c_var - 2.0 * grid * cov + grid * grid * den_var
     with np.errstate(divide="ignore", invalid="ignore"):
         dfs = (t_var + v_c) ** 2 / (t_var**2 / t_df + v_c**2 / c_df)
     return float(min(np.nanmin(dfs), c_df))
@@ -103,8 +101,9 @@ def _lin_cuped_reference(
     ``rows`` is ``[(y_control, x_control), (y_treatment, x_treatment)]``. Returns the adjusted
     difference ``D``, the variances of its treatment-row and control-row parts, ``Var(Y_bar_c)``
     and ``Cov(D, Y_bar_c)``. Each arm's residuals are about its own slope, at ``n - 1 - p`` df.
-    ``D`` holds ``d' X_bar_pool`` with ``d = theta_t - theta_c``, and arm ``k``'s rows put
-    ``d' S_x d n_k / N^2`` of its variance into that arm's part.
+    ``D`` holds ``d' X_bar_pool`` with ``d = theta_t - theta_c``, whose variance
+    ``d' S_x d / N`` (pooled within-arm ``S_x``) the absolute interval carries; of it, the
+    control's rows give ``d' (n_c / N) X_bar_c``, with the control's own covariate covariance.
     """
     arms = [(y, x.reshape(len(y), -1)) for y, x in rows]
     n_total = sum(len(y) for y, _ in arms)
@@ -120,14 +119,18 @@ def _lin_cuped_reference(
         fits.append((theta, resid, adj, len(y)))
     (th_c, r_c, adj_c, n_c), (th_t, r_t, adj_t, n_t) = fits
     d = th_t - th_c
-    spread = float(d @ s_x @ d) / n_total**2
-    c_var = float(r_c @ (r_c - r_c.mean())) / (n_c - 1 - p) / n_c + spread * n_c
-    t_var = float(r_t @ (r_t - r_t.mean())) / (n_t - 1 - p) / n_t + spread * n_t
-    y_c = arms[0][0]
+    y_c, x_c = arms[0]
+    # The control's rows in d' X_bar_pool: d' (n_c / N) X_bar_c.
+    c_share = float(np.var(x_c @ d, ddof=1)) * n_c / n_total**2
+    c_var = float(r_c @ (r_c - r_c.mean())) / (n_c - 1 - p) / n_c + c_share
+    t_var = float(r_t @ (r_t - r_t.mean())) / (n_t - 1 - p) / n_t + float(d @ s_x @ d) / n_total
     den_var = float(np.var(y_c, ddof=1)) / n_c
-    # Y_bar_c is the control's residual part plus theta_c' X_bar_c; the pooled mean enters D.
-    cov = -float(np.cov(r_c, y_c)[0, 1]) / n_c + float(d @ s_x @ th_c) / n_total
-    return adj_t - adj_c, t_var, c_var, den_var, cov
+    # Y_bar_c is the control's residual part plus theta_c' X_bar_c.
+    cov = (
+        -float(np.cov(r_c, y_c)[0, 1]) / n_c
+        + float(np.cov(x_c @ d, y_c)[0, 1]) * n_c / n_total / n_c
+    )
+    return adj_t - adj_c, t_var - c_share, c_var, den_var, cov
 
 
 class TestFiellerInterval:
@@ -381,6 +384,22 @@ class TestFixed:
         assert comp.absolute_lift == pytest.approx(diff, rel=1e-9)
         assert (comp.relative_ci_low, comp.relative_ci_high) == pytest.approx(expected, rel=1e-7)
 
+    def test_cuped_covariance_uses_the_controls_own_covariate_moments(self) -> None:
+        # The treatment's covariate is 4x as spread as the control's, so the pooled S_x is far
+        # from the control's own. Cov(D, Y_bar_c) must come from the control's rows: the pooled
+        # one implied a correlation beyond -1 and excluded the truth (#208 review).
+        rng = np.random.default_rng(3)
+        x_c, x_t = rng.normal(0.0, 0.5, size=20), rng.normal(0.0, 2.0, size=20)
+        y_c = 10.0 + 5.0 * x_c + rng.normal(0.0, 0.1, size=20)
+        y_t = 5.0 + rng.normal(0.0, 0.1, size=20)
+        comp = analyze(parse_payload(_cuped_payload(y_c, x_c, y_t, x_t))).comparisons[0]
+        diff, t_var, c_var, den_var, cov = _lin_cuped_reference([(y_c, x_c), (y_t, x_t)])
+        assert abs(cov) < math.sqrt((t_var + c_var) * den_var)
+        expected = _welch_fieller_by_root_finding(
+            diff, float(y_c.mean()), t_var, 19, c_var, 19, den_var, cov
+        )
+        assert (comp.relative_ci_low, comp.relative_ci_high) == pytest.approx(expected, rel=1e-7)
+
     def test_cuped_exact_difference_keeps_the_control_uncertainty(self) -> None:
         # Y = mean + 5 X exactly, so the adjusted difference is exactly 5, but the unadjusted
         # control mean 10 is still noisy: the relative interval is not the point 0.5.
@@ -608,6 +627,26 @@ def test_fixed_cuped_relative_interval_coverage(treatment_slope: float, n_c: int
         ((low, high),) = _rel_ci(_cuped_payload(y_c, x_c, y_t, x_t))
         covered += _covers(low, high, true_rel)
     assert 0.93 <= covered / trials <= 0.97
+
+
+@pytest.mark.slow
+def test_fixed_cuped_relative_interval_with_heavy_tailed_covariates() -> None:
+    """A Student-t(3) covariate in a 20-user treatment arm, 180 in the control (#208 review).
+
+    The pooled covariate covariance in Cov(D, Y_bar_c) covered 90.9% here: in small arms a
+    heavy-tailed covariate's sample variance differs between arms. The control's own covers.
+    """
+    rng = np.random.default_rng(209)
+    trials, true_rel = 2000, -0.9
+    covered = 0
+    for _ in range(trials):
+        x_c = rng.standard_t(3, size=180) / math.sqrt(3.0)
+        x_t = rng.standard_t(3, size=20) / math.sqrt(3.0)
+        y_c = 10.0 + 5.0 * x_c + rng.normal(0.0, 0.1, size=180)
+        y_t = 10.0 * (1 + true_rel) + rng.normal(0.0, 0.1, size=20)
+        ((low, high),) = _rel_ci(_cuped_payload(y_c, x_c, y_t, x_t))
+        covered += _covers(low, high, true_rel)
+    assert 0.93 <= covered / trials <= 0.975
 
 
 @pytest.mark.slow

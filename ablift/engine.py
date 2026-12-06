@@ -128,7 +128,27 @@ def _load_cross_fit_cuped(
             _require_finite_float(a, f"cuped[{variant.name}].pool_loading")
             for a in entry.get("pool_loading", ())
         )
-        arms[variant.name] = CupedArm(mean, var, ss, n_val, theta_x_se, loading)
+        control_cov = _require_finite_float(
+            entry.get("control_cov", 0.0), f"cuped[{variant.name}].control_cov"
+        )
+        control_spread = _require_finite_float(
+            entry.get("control_spread", 0.0), f"cuped[{variant.name}].control_spread"
+        )
+        if control_spread < 0.0:
+            raise ValueError(
+                f"Cross-fitted CUPED control_spread must be non-negative for variant "
+                f"{variant.name!r}."
+            )
+        arms[variant.name] = CupedArm(
+            mean,
+            var,
+            ss,
+            n_val,
+            theta_x_se,
+            loading,
+            control_cov=control_cov,
+            control_spread=control_spread,
+        )
     return arms, dict(raw_diag)
 
 
