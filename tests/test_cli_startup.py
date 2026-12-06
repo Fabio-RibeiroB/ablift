@@ -32,7 +32,12 @@ def test_xlsx_support_loads_openpyxl_only_when_reading_a_workbook():
     assert "openpyxl" not in loaded
 
 
-THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+THREAD_VARIABLES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
 
 
 def _blas_threads_seen(**user: str) -> dict[str, str | None]:

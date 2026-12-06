@@ -56,7 +56,12 @@ from .state import LookHistory
 # ablift's matrices are small, so a threaded BLAS spins every core for no speedup (issue #260).
 # BLAS reads these once when NumPy loads, and nothing imported above loads it
 # (tests/test_cli_startup.py). A count the user set wins.
-_BLAS_THREADS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+_BLAS_THREADS = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",  # macOS Accelerate
+)
 if not any(name in os.environ for name in _BLAS_THREADS):
     os.environ.update(dict.fromkeys(_BLAS_THREADS, "1"))
 

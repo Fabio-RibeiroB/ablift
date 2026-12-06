@@ -525,14 +525,16 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
     design.
 
     The design and its weights depend on the treatment alone, so they are built once per distinct
-    schedule of the dropped unit and reordered for each unit that shares it.
+    schedule of the dropped unit and reordered for each unit that shares it. Units are visited
+    one schedule at a time, so only one schedule's weights are held: a random switchback, where
+    nearly every unit has its own schedule, would otherwise keep one (N-1) x T matrix per unit.
     """
     n_units = len(panel.units)
     _, schedule = np.unique(panel.treated, axis=0, return_inverse=True)
-    weights_by_schedule: dict[int, tuple[int, _Weights | None]] = {}
-    refits: list[dict[str, Any]] = []
-    skipped: list[str] = []
-    for i, unit in enumerate(panel.units):
+    by_unit: list[dict[str, Any] | None] = [None] * n_units
+    current, first, built = -1, -1, None
+    for i in (int(i) for i in np.argsort(schedule, kind="stable")):
+        unit = panel.units[i]
         keep = np.arange(n_units) != i
         reduced = Panel(
             [name for j, name in enumerate(panel.units) if j != i],
@@ -540,26 +542,23 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
             panel.outcome[keep],
             panel.treated[keep],
         )
-        if int(schedule[i]) not in weights_by_schedule:
+        if int(schedule[i]) != current:
+            current, first = int(schedule[i]), i
             try:
                 _design(reduced)
-                built: _Weights | None = _design_weights(reduced)
+                built = _design_weights(reduced)
             except ValueError:
                 built = None
-            weights_by_schedule[int(schedule[i])] = (i, built)
-        first, weights = weights_by_schedule[int(schedule[i])]
-        if weights is None:
-            skipped.append(unit)
+        if built is None:
             continue
         # Unit ``first`` takes unit i's place among the rows built without ``first``.
         rows = np.where(np.arange(n_units) == first, i, np.arange(n_units))[keep]
         rows = rows - (rows > first)
-        weights = replace(weights, d=weights.d[rows], c=weights.c[rows])
+        weights = replace(built, d=built.d[rows], c=built.c[rows])
         try:
             reduced, scale = _normalise(reduced, alpha)
             inference = _inference(_fit(reduced, weights), alpha)
         except ValueError:
-            skipped.append(unit)
             continue
         names = ("estimate", "standard_error", "df", "p_value", "ci_low", "ci_high", "significant")
         refit: dict[str, Any] = {"unit": unit, **{name: inference[name] for name in names}}
@@ -567,9 +566,9 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
             if refit[name] is not None:
                 refit[name] *= scale
         if all(math.isfinite(v) for v in refit.values() if isinstance(v, float)):
-            refits.append(refit)
-        else:
-            skipped.append(unit)
+            by_unit[i] = refit
+    refits = [refit for refit in by_unit if refit is not None]
+    skipped = [unit for unit, refit in zip(panel.units, by_unit, strict=True) if refit is None]
 
     estimate, significant = effect["estimate"], effect["significant"]
     estimates = [refit["estimate"] for refit in refits]

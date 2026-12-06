@@ -31,7 +31,7 @@ Bayesian, sequential (mSPRT) and fixed-horizon analysis, geo and switchback test
 uv tool install ablift   # or: pip install ablift
 ```
 
-The CLI runs NumPy's linear algebra on one thread, since its matrices are small enough that extra threads only burn CPU. Set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` or `MKL_NUM_THREADS` yourself to override this.
+The CLI runs NumPy's linear algebra on one thread, since its matrices are small enough that extra threads only burn CPU. Set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` or `VECLIB_MAXIMUM_THREADS` yourself to override this.
 
 ## Quickstart
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -275,6 +276,20 @@ def test_each_refit_matches_statsmodels_on_the_reduced_panel(panel):
         change = reduced.outcome[:, start:].mean(axis=1) - reduced.outcome[:, :start].mean(axis=1)
         compare = CompareMeans.from_data(change[ever], change[~ever])
         assert refit["standard_error"] == pytest.approx(compare.std_meandiff_separatevar)
+
+
+def test_leave_one_out_memory_does_not_grow_with_the_number_of_schedules():
+    # A random switchback gives nearly every unit its own schedule. Holding the weights of every
+    # schedule kept one (N-1) x T matrix per unit, about 140 panels' worth here (PR #280 review).
+    panel = _switchback(np.random.default_rng(91), n=120, t=20)
+    assert len(np.unique(panel.treated, axis=0)) == len(panel.units)
+    tracemalloc.start()
+    try:
+        analyze_panel(panel)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 30 * panel.outcome.nbytes
 
 
 def test_leave_one_out_on_the_example_panel():
