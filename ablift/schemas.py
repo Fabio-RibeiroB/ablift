@@ -1245,10 +1245,11 @@ def build_analyze_input_schema() -> dict[str, Any]:
             },
             "samples": {
                 "type": ["integer", "null"],
-                "minimum": 1,
+                "minimum": 1000,
                 "default": 50000,
                 "description": (
-                    "Posterior Monte Carlo sample count. Only applies when method='bayesian'; "
+                    "Posterior Monte Carlo sample count, at least 1000. Only applies when "
+                    "method='bayesian'; "
                     "rejected for sequential and fixed."
                 ),
             },
@@ -1424,7 +1425,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "sequential_tau": {"type": ["number", "null"]},
                     "samples": {
                         "type": ["integer", "null"],
-                        "minimum": 1,
+                        "minimum": 1000,
                         "description": "Posterior sample count; null unless method is bayesian.",
                     },
                     "random_seed": {

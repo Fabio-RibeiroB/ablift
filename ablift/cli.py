@@ -573,7 +573,7 @@ cli.add_command(power)
     "--samples",
     type=int,
     default=None,
-    help="Bayesian posterior sample count override. [default: 50000]",
+    help="Bayesian posterior sample count override, at least 1000. [default: 50000]",
 )
 @_option(
     BAYES,
@@ -984,6 +984,8 @@ def analyze(
         result.analysis_settings.config_source = config_source
         result.analysis_settings.run_at = _utc_now_iso()
         _emit_analysis(result, output_path, report_path, state_write)
+    except UsageOptionError as exc:
+        raise click.UsageError(str(exc)) from exc
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     except MemoryError as exc:

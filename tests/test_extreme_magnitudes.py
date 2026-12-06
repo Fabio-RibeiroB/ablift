@@ -76,7 +76,7 @@ def payloads(draw: st.DrawFn, max_exponent: float = 308.25) -> dict:
         variants.append(row)
     payload: dict[str, Any] = {"method": method, "primary_metric": metric, "variants": variants}
     if method == "bayesian":
-        payload["samples"] = 500
+        payload["samples"] = 1_000
     return payload
 
 
