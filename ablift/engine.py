@@ -322,7 +322,10 @@ def _validate_analysis_input(
         primary_by_name = {v.name: v for v in inp.variants}
         for stratum in inp.strata:
             ordered = _ordered_stratum_variants(inp.variants, stratum, primary_by_name)
-            if not evaluate_srm(ordered, expected_split=inp.expected_split).passed:
+            stratum_srm = evaluate_srm(
+                ordered, expected_split=inp.expected_split, n_strata=len(inp.strata)
+            )
+            if not stratum_srm.passed:
                 risk_flags.append("stratum_srm_detected")
                 break
     if cuped_diag is not None and cuped_diag.get("covariate_imbalanced"):

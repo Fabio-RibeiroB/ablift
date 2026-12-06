@@ -1786,7 +1786,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "srm_failed_strata": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Strata whose within-stratum SRM check failed.",
+                        "description": (
+                            "Strata whose within-stratum SRM check failed, at p < 0.001 / S "
+                            "for S strata."
+                        ),
                     },
                     "covariate_balanced": {"type": ["boolean", "null"]},
                     "unit_checks_passed": {
@@ -1972,7 +1975,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
             },
             "StratumResult": {
                 "type": "object",
-                "description": "Within-stratum SRM check and inference summary.",
+                "description": (
+                    "Within-stratum SRM check and inference summary. 'srm.passed' is false "
+                    "when 'srm.p_value' < 0.001 / S for S strata."
+                ),
                 "properties": {
                     "name": {"type": "string", "minLength": 1},
                     "weight": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
