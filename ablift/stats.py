@@ -247,6 +247,104 @@ def delta_ratio_z_test(
     return float(raw_p), float(z_stat), float(se)
 
 
+def fieller_interval(
+    num: float, den: float, num_se: float, den_se: float, cov: float, q: float
+) -> tuple[float, float] | None:
+    """Fieller (1954) interval for ``E[num] / E[den]`` from jointly normal estimates.
+
+    The interval is ``{r : (num - r * den)^2 <= q^2 * Var(num - r * den)}``, the ratios that a
+    level-``q`` z-test of ``E[num] - r * E[den] = 0`` does not reject. It is bounded exactly when
+    ``|den| > q * den_se``, i.e. when the denominator's own interval excludes 0; otherwise the
+    set is unbounded and this returns ``None``. In the notation of Franz (2007), with
+    ``g = q^2 * den_se^2 / den^2`` and ``r = num / den``::
+
+        (r - g * cov / den_se^2 +/- (q / |den|) * sqrt(num_se^2 - 2 r cov + r^2 den_se^2
+                                                        - g * (num_se^2 - cov^2 / den_se^2)))
+        / (1 - g)
+
+    ``cov`` must be consistent with the standard errors (``|cov| <= num_se * den_se``); rounding
+    beyond that is clamped. The inputs are first rescaled by powers of two (exactly), so the
+    arithmetic neither overflows nor depends on the unit; ``None`` also when the bounds
+    themselves overflow.
+    """
+    if not all(math.isfinite(v) for v in (num, den, num_se, den_se, cov)):
+        return None
+    # Unbounded (or q invalid) unless q * den_se < |den|; checked before any rescaling.
+    if not (q >= 0.0 and q * den_se < abs(den)):
+        return None
+    e_num, e_den = math.frexp(max(abs(num), num_se))[1], math.frexp(den)[1]
+    try:
+        num, num_se = math.ldexp(num, -e_num), math.ldexp(num_se, -e_num)
+        den, den_se = math.ldexp(den, -e_den), math.ldexp(den_se, -e_den)
+        cov = math.ldexp(cov, -e_num - e_den)
+    except OverflowError:
+        return None
+    # Now |num|, num_se <= 1 and 0.5 <= |den| < 1: work in units of den.
+    r = num / den
+    a = abs(num_se / den)
+    b = abs(den_se / den)
+    s12 = cov / den / den
+    # |cov| <= num_se * den_se for any covariance matrix; clamp what rounding leaves beyond it.
+    s12 = math.copysign(min(abs(s12), a * b), s12)
+    qb = q * b
+    if not qb < 1.0:
+        return None
+    one_minus_g = (1.0 - qb) * (1.0 + qb)
+    # The quadratic (1 - g) x^2 - 2 m x + c <= 0, with m = r - q^2 s12 and c = r^2 - q^2 a^2.
+    # Its discriminant over q^2 is (1 - g) (a^2 - s12^2 / b^2) + b^2 (r - s12 / b^2)^2, a sum of
+    # two terms that are never negative (Cauchy-Schwarz), so nothing cancels.
+    if b > 0.0:
+        partial = max(a * a - (s12 / b) * (s12 / b), 0.0)
+        shift = r * b - s12 / b
+        disc = one_minus_g * partial + shift * shift
+    else:
+        disc = a * a
+    half = q * math.sqrt(disc)
+    m = r - q * q * s12
+    c = (r - q * a) * (r + q * a)
+    # The root on m's side, then the other from the product of roots (Vieta), which does not
+    # cancel when 1 - g is tiny.
+    far = m + math.copysign(half, m)
+    if far == 0.0:
+        low = high = 0.0
+    else:
+        low, high = sorted((far / one_minus_g, c / far))
+    try:
+        return math.ldexp(low, e_num - e_den), math.ldexp(high, e_num - e_den)
+    except OverflowError:
+        return None
+
+
+def welch_fieller_df(
+    t_var: float, t_df: float, c_var: float, c_df: float, den_var: float, cov: float
+) -> float:
+    """Smallest Welch-Satterthwaite degrees of freedom of ``num - r * den`` over every ``r``.
+
+    ``num`` is a treatment part minus a control part (variances ``t_var`` and ``c_var``, with
+    ``t_df`` and ``c_df`` degrees of freedom), ``den`` a control mean with variance ``den_var``
+    and ``Cov(num, den) = cov``. The control part of ``num - r * den`` has variance
+    ``v(r) = c_var - 2 r cov + r^2 den_var``, and the Welch df is ``1 / f(w)`` with
+    ``f(w) = (1 - w)^2 / t_df + w^2 / c_df`` and ``w = v(r) / (t_var + v(r))``. ``f`` is convex,
+    so over the range of ``w`` (from its value at the minimum of ``v`` up to 1, as ``r`` grows)
+    the df is smallest at one end. A Fieller interval at ``t`` for this df contains every ratio
+    that a Welch test at the ratio's own df accepts, which need not be an interval itself.
+    """
+
+    def welch_df(w: float) -> float:
+        return 1.0 / ((1.0 - w) * (1.0 - w) / t_df + w * w / c_df)
+
+    # v_min = c_var - cov^2 / den_var = c_var (1 - rho^2), without squaring the covariance (it
+    # underflows at small scales, while the variances themselves do not).
+    if den_var > 0.0 and c_var > 0.0:
+        rho = min(abs(cov) / (math.sqrt(c_var) * math.sqrt(den_var)), 1.0)
+        v_min = c_var * (1.0 - rho) * (1.0 + rho)
+    else:
+        v_min = c_var if den_var <= 0.0 else 0.0
+    total = t_var + v_min
+    w_min = v_min / total if total > 0.0 else 1.0
+    return min(welch_df(w_min), c_df) if den_var > 0.0 else welch_df(w_min)
+
+
 def winsorize_pooled(
     groups: dict[str, np.ndarray], quantile: float
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
@@ -458,6 +556,11 @@ class CupedArm(NamedTuple):
     pooled covariate mean, with ``L L' = S_x / N`` (see :func:`_slope_spread_vars`). A
     treatment's ``var`` and ``ss`` already include its share of the difference from the
     control's loading, ``|a_j - a_c|^2 n_j``; joint posterior draws need the loadings.
+    ``var`` and ``ss`` also include ``var_scale``, the degrees-of-freedom correction for the
+    arm's own slope (1 for none, and for cross-fitting); ``theta_x_se`` is the standard error
+    of the adjustment ``theta_k' X_bar_k``. For a treatment, ``control_cov`` and
+    ``control_spread`` are what the relative interval needs from the control's own rows (0 for
+    the control; see :func:`_control_terms`).
     """
 
     mean: float
@@ -466,6 +569,9 @@ class CupedArm(NamedTuple):
     n: int
     theta_x_se: float = 0.0
     pool_loading: tuple[float, ...] = ()
+    var_scale: float = 1.0
+    control_cov: float = 0.0
+    control_spread: float = 0.0
 
 
 def validate_cuped_aggregates(
@@ -612,6 +718,11 @@ def _check_slope_dof(arm: _CentredArm, rank: int, what: str = "the sample size")
     return dof
 
 
+def _dof_scale(arm: _CentredArm, rank: int) -> float:
+    """``(n - 1) / (n - 1 - rank)``, the factor :func:`_residual_ss` applies; 1 for rank 0."""
+    return 1.0 if rank == 0 else (arm.n - 1) / _check_slope_dof(arm, rank)
+
+
 def _residual_ss(arm: _CentredArm, adj_ss: float, rank: int) -> float:
     """``adj_ss`` rescaled to ``n - 1`` degrees of freedom from the ``n - 1 - rank`` left."""
     if rank == 0:
@@ -659,6 +770,36 @@ def _slope_spread_vars(arms: Sequence[_CentredArm], loadings: Sequence[np.ndarra
         0.0 if arm.is_control else float(np.sum((load - control) ** 2)) * arm.n
         for arm, load in zip(arms, loadings, strict=True)
     ]
+
+
+def _control_terms(
+    arms: Sequence[_CentredArm], thetas: Sequence[np.ndarray], n_total: int
+) -> list[tuple[float, float]]:
+    """Per treatment, the pooled covariate mean's part in ``Cov(D, Y_bar_c)`` and in ``D``.
+
+    ``D`` holds ``d' X_bar_pool`` with ``d = theta_t - theta_c``, and ``X_bar_pool`` holds the
+    control's ``(n_c / N) X_bar_c``. So ``Cov(d' X_bar_pool, Y_bar_c) = d' S_xy,c / ((n_c - 1) N)``
+    and that share of ``d' X_bar_pool`` has variance ``n_c d' S_x,c d / ((n_c - 1) N^2)``, both
+    from the control's own centred sums with no model. The pooled ``S_x`` of
+    :func:`_pool_loadings` can differ from the control's enough, with heavy-tailed covariates in
+    small arms, to imply a correlation beyond 1. ``(0, 0)`` for the control.
+    """
+    control = next(
+        ((arm, theta) for arm, theta in zip(arms, thetas, strict=True) if arm.is_control), None
+    )
+    if control is None or control[0].n < 2:
+        return [(0.0, 0.0)] * len(arms)
+    c_arm, c_theta = control
+    terms: list[tuple[float, float]] = []
+    for arm, theta in zip(arms, thetas, strict=True):
+        if arm.is_control:
+            terms.append((0.0, 0.0))
+            continue
+        d = np.asarray(theta, dtype=float) - np.asarray(c_theta, dtype=float)
+        cov = float(d @ c_arm.s_xy) / (c_arm.n - 1) / n_total
+        quad = max(float(d @ (c_arm.s_xx @ d)), 0.0)
+        terms.append((cov, quad / (c_arm.n - 1) * c_arm.n / n_total / n_total))
+    return terms
 
 
 def _variance_reduction_pct(arms: Sequence[_CentredArm], arm_stats: dict[str, CupedArm]) -> float:
@@ -930,14 +1071,15 @@ def _adjust_univariate(
         ranks.append(int(fitted))
     loadings = _pool_loadings(arms, thetas, pooled)
     spread = _slope_spread_vars(arms, loadings)
+    control_terms = _control_terms(arms, thetas, pooled.n)
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm, theta_k, rank, extra, loading in zip(
-        arms, thetas, ranks, spread, loadings, strict=True
+    for arm, theta_k, rank, extra, loading, (c_cov, c_spread) in zip(
+        arms, thetas, ranks, spread, loadings, control_terms, strict=True
     ):
         n = arm.n
         theta = float(theta_k[0])
@@ -955,6 +1097,9 @@ def _adjust_univariate(
             n,
             float(theta_x_se),
             tuple(float(a) for a in loading),
+            _dof_scale(arm, rank),
+            c_cov,
+            c_spread,
         )
         total_adj_ss += adj_ss_raw
 
@@ -1559,6 +1704,7 @@ def _adjust_multivariate(
     effective_rank = max(rank for _, rank in fits)
     loadings = _pool_loadings(arms, thetas, pooled)
     spread = _slope_spread_vars(arms, loadings)
+    control_terms = _control_terms(arms, thetas, total_n)
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss_raw = 0.0
@@ -1566,7 +1712,9 @@ def _adjust_multivariate(
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm, (theta, rank), extra, loading in zip(arms, fits, spread, loadings, strict=True):
+    for arm, (theta, rank), extra, loading, (c_cov, c_spread) in zip(
+        arms, fits, spread, loadings, control_terms, strict=True
+    ):
         n, s_yy, s_xx, s_xy = arm.n, arm.s_yy, arm.s_xx, arm.s_xy
         adj_mean = arm.y_mean - float(theta @ (arm.x_offset - pool_offset))
         adj_ss_raw = max(
@@ -1585,6 +1733,9 @@ def _adjust_multivariate(
             n,
             float(theta_x_se),
             tuple(float(a) for a in loading),
+            _dof_scale(arm, rank),
+            c_cov,
+            c_spread,
         )
         total_adj_ss_raw += adj_ss_raw
         total_adj_ss += residual_ss
@@ -1760,12 +1911,15 @@ def compute_cross_fitted_cuped(
     thetas = list(np.mean(fold_thetas, axis=0))
     loadings = _pool_loadings(arms, thetas, pooled)
     spread = _slope_spread_vars(arms, loadings)
+    control_terms = _control_terms(arms, thetas, total_n)
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm, extra, loading in zip(arms, spread, loadings, strict=True):
+    for arm, extra, loading, (c_cov, c_spread) in zip(
+        arms, spread, loadings, control_terms, strict=True
+    ):
         n_k = arm.n
         y_adj = y_adj_by_arm[arm.name]
         g_hat = g_hat_by_arm[arm.name]
@@ -1778,7 +1932,14 @@ def compute_cross_fitted_cuped(
         var_g = float(g_c @ g_c) / (n_k * (n_k - 1))
         theta_x_se = math.sqrt(var_g) if var_g > 0.0 else 0.0
         arm_stats[arm.name] = CupedArm(
-            adj_mean, adj_var, adj_ss, n_k, theta_x_se, tuple(float(a) for a in loading)
+            adj_mean,
+            adj_var,
+            adj_ss,
+            n_k,
+            theta_x_se,
+            tuple(float(a) for a in loading),
+            control_cov=c_cov,
+            control_spread=c_spread,
         )
         total_adj_ss += oof_ss
 

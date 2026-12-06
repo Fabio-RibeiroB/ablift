@@ -391,6 +391,17 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
     )
 
 
+def _interval_level(result: AnalysisResult) -> str:
+    """Level of every comparison interval, absolute and relative alike, such as '95%'.
+
+    ``1 - alpha`` for Bayesian, which applies no correction, else ``1 - alpha_per_comparison``.
+    Secondary metrics cover every arm, so they share the primary's level.
+    """
+    if result.method == "bayesian":
+        return _fmt_level(1.0 - result.analysis_settings.alpha)
+    return _fmt_level(1.0 - result.analysis_settings.multiple_comparisons["alpha_per_comparison"])
+
+
 def _exec_lift_bullet(
     result: AnalysisResult, focal: ComparisonResult | None, is_winner: bool
 ) -> str:
@@ -411,20 +422,21 @@ def _exec_lift_bullet(
     if focal.ci_low is not None and focal.ci_high is not None:
         lo = _fmt_exec_delta(focal.ci_low, metric)
         hi = _fmt_exec_delta(focal.ci_high, metric)
+        span = f"{lo} to {hi}"
+        # Under sequential, the relative range is this look's: running intervals are absolute.
+        if focal.relative_ci_low is not None and focal.relative_ci_high is not None:
+            rel_lo = _fmt_exec_rel(focal.relative_ci_low)
+            rel_hi = _fmt_exec_rel(focal.relative_ci_high)
+            span += f", {rel_lo} to {rel_hi} relative"
+        level = _interval_level(result)
         if result.method == "bayesian":
-            level = _fmt_level(1.0 - result.analysis_settings.alpha)
-            if focal.relative_ci_low is not None and focal.relative_ci_high is not None:
-                rel_lo = _fmt_exec_rel(focal.relative_ci_low)
-                rel_hi = _fmt_exec_rel(focal.relative_ci_high)
-                ci_part = f"{level} range: {lo} to {hi}, {rel_lo} to {rel_hi} relative"
-            else:
-                ci_part = f"{level} range: {lo} to {hi}"
+            ci_part = f"{level} range: {span}"
         elif result.method == "fixed":
-            ci_part = f"confidence interval: {lo} to {hi}"
+            ci_part = f"{level} confidence interval: {span}"
         elif result.method == "group-sequential":
             ci_part = f"repeated confidence interval: {lo} to {hi}"
         else:
-            ci_part = f"always-valid interval: {lo} to {hi}"
+            ci_part = f"{level} always-valid interval: {span}"
             seq = result.analysis_settings.sequential_state
             # Under current_look (bh, ebh with several treatments) the verdict is this look's,
             # so the summary quotes this look's interval only.
@@ -437,8 +449,8 @@ def _exec_lift_bullet(
                 run_lo = _fmt_exec_delta(running[0], metric)
                 run_hi = _fmt_exec_delta(running[1], metric)
                 ci_part = (
-                    f"always-valid interval across looks: {run_lo} to {run_hi}; "
-                    f"this look's: {lo} to {hi}"
+                    f"{level} always-valid interval across looks: "
+                    f"{run_lo} to {run_hi}; this look's: {span}"
                 )
     else:
         ci_part = "uncertainty interval unavailable"
@@ -760,7 +772,7 @@ def _executive_summary_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
-def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list[str]:
+def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[str]:
     if comp.metric == "conversion_rate":
         metric_label = "CR"
         control_display = _fmt_pct(comp.control_rate)
@@ -793,12 +805,12 @@ def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list
             )
     if method == "bayesian":
         lines.append(
-            f"  - {_fmt_level(1.0 - alpha)} credible interval (absolute lift): "
+            f"  - {level} credible interval (absolute lift): "
             f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
         )
         if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
             lines.append(
-                f"  - {_fmt_level(1.0 - alpha)} credible interval (relative lift): "
+                f"  - {level} credible interval (relative lift): "
                 f"[{_fmt_pct(comp.relative_ci_low)}, {_fmt_pct(comp.relative_ci_high)}]"
             )
     elif method == "fixed":
@@ -806,6 +818,11 @@ def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list
             f"  - Confidence interval (absolute lift): "
             f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
         )
+        if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
+            lines.append(
+                f"  - {level} confidence interval (relative lift): "
+                f"[{_fmt_pct(comp.relative_ci_low)}, {_fmt_pct(comp.relative_ci_high)}]"
+            )
     elif method == "group-sequential":
         lines.append(
             f"  - Repeated confidence interval (absolute lift): "
@@ -816,6 +833,11 @@ def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list
             f"  - Always-valid confidence interval (absolute lift): "
             f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
         )
+        if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
+            lines.append(
+                f"  - {level} always-valid confidence interval (relative lift): "
+                f"[{_fmt_pct(comp.relative_ci_low)}, {_fmt_pct(comp.relative_ci_high)}]"
+            )
 
     if method == "bayesian":
         lines.extend(
@@ -1288,8 +1310,9 @@ def build_markdown_report(result: AnalysisResult) -> str:
     lines.extend(["", "## Variant Comparisons"])
 
     bootstrap_ci = interp.get("bootstrap_ci")
+    interval_level = _interval_level(result)
     for comp in result.comparisons:
-        lines.extend(_comparison_lines(comp, result.method, result.analysis_settings.alpha))
+        lines.extend(_comparison_lines(comp, result.method, interval_level))
         lines.extend(_sequential_comparison_lines(result, comp))
         if isinstance(bootstrap_ci, dict) and isinstance(bootstrap_ci.get(comp.treatment), dict):
             bci = bootstrap_ci[comp.treatment]
@@ -1338,7 +1361,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         for sec in result.secondary_metrics:
             lines.extend(["", f"### {sec.name} (`{sec.metric}`)"])
             for comp in sec.comparisons:
-                lines.extend(_comparison_lines(comp, result.method, result.analysis_settings.alpha))
+                lines.extend(_comparison_lines(comp, result.method, interval_level))
 
     lines.append("")
 
