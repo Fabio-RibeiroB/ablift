@@ -577,12 +577,16 @@ def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, floa
     p2 = x2 / n2
 
     pooled = (x1 + x2) / (n1 + n2)
-    se = math.sqrt(max(pooled * (1 - pooled) * (1 / n1 + 1 / n2), 1e-18))
+    var = pooled * (1 - pooled) * (1 / n1 + 1 / n2)
+    if var == 0.0:
+        # Both arms at 0% or both at 100%: identical rates, no evidence of a difference.
+        return 1.0, 0.0, 0.0
+    se = math.sqrt(var)
 
     z = (p2 - p1) / se
     p_value = 2 * (1 - NormalDist().cdf(abs(z)))
 
-    unpooled_se = math.sqrt(max((p1 * (1 - p1) / n1) + (p2 * (1 - p2) / n2), 1e-18))
+    unpooled_se = math.sqrt((p1 * (1 - p1) / n1) + (p2 * (1 - p2) / n2))
 
     return p_value, z, unpooled_se
 
