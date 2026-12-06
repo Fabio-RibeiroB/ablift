@@ -836,7 +836,9 @@ def analyze(
         if aa_resamples is not None:
             from .aa_resampling import split_resample_seed
 
-            input_payload, aa_seed = split_resample_seed(input_payload)
+            input_payload, aa_seed = split_resample_seed(
+                input_payload, config_payload.get("random_seed")
+            )
         inp = parse_payload(input_payload)
         if validate_only:
             from .engine import validate_analysis_input, validate_input

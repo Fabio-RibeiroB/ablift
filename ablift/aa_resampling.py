@@ -4,7 +4,8 @@ One A/A run cannot show whether an analysis is calibrated on a dataset: a calibr
 flags ``alpha`` of them anyway, and a miscalibrated one passes most. This reassigns the rows
 to arms at random ``N`` times, reruns the configured analysis on each reassignment, and
 reports how often each comparison came out significant (with a binomial interval) and
-whether its p-values are smaller than uniform (Kohavi, Tang & Xu 2020, ch. 19).
+whether its p-values are smaller than uniform (Kohavi, Tang & Xu 2020, ch. 19). Each
+reassignment is one look, so this cannot validate a sequential stopping rule.
 """
 
 from __future__ import annotations
@@ -29,23 +30,33 @@ _Z = 1.959963984540054
 P_VALUE_QUANTILES = (0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9)
 # One-sided Kolmogorov-Smirnov level below which the p-values count as smaller than uniform.
 UNIFORMITY_LEVEL = 0.01
+# One-sided level of the exact binomial tests behind the calibration verdict (Holm across
+# treatments for "inflated"), matching each tail of the 95% interval.
+VERDICT_LEVEL = 0.025
 
 
-def split_resample_seed(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+def split_resample_seed(
+    payload: dict[str, Any], fallback: Any = None
+) -> tuple[dict[str, Any], int]:
     """The resampling seed, and the payload without it when only the resampling uses it.
 
-    ``random_seed`` (``--random-seed``, default 7) also seeds the reassignments. The engine
-    rejects a seed the analysis itself would not use (e.g. ``fixed`` without a bootstrap), so
-    such a seed is taken out of the payload here.
+    ``random_seed`` (``--random-seed``, else ``fallback``, the ``[tool.ablift]`` seed, which
+    method scoping drops from ``fixed`` and ``sequential`` payloads; default 7) also seeds the
+    reassignments. The engine rejects a seed the analysis itself would not use (e.g. ``fixed``
+    without a bootstrap), so such a seed is taken out of the payload here.
     """
     raw = payload.get("random_seed")
+    if raw is None:
+        raw = fallback
     if raw is None:
         return payload, DEFAULT_RANDOM_SEED
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
         raise ValueError(f"random_seed must be a non-negative integer, got {raw!r}.")
     interp = payload.get("input_interpretation") or {}
     method = str(payload.get("method") or "bayesian")
-    if _uses_random_seed(method, interp, cross_fit_cuped=interp.get("_cuped_cross_fit")):
+    if payload.get("random_seed") is None or _uses_random_seed(
+        method, interp, cross_fit_cuped=interp.get("_cuped_cross_fit")
+    ):
         return payload, raw
     return {**payload, "random_seed": None}, raw
 
@@ -94,8 +105,9 @@ def ks_below_uniform(p_values: np.ndarray) -> tuple[float, float]:
 
     Returns ``D+ = max(F_n(u) - u)`` and its p-value by the Maag & Dicaire (1971)
     approximation ``exp(-(6 n D+ + 1)^2 / (18 n))``. One-sided, because only p-values that
-    are too small produce false positives; a valid but discrete or conservative test (exact
-    conversion counts, always-valid p-values) has ``P(p <= u) <= u`` and so is not rejected.
+    are too small produce false positives. Valid but discrete or conservative p-values (exact
+    conversion counts, always-valid p-values) have ``P(p <= u) <= u``, so the test keeps its
+    false-rejection probability at or below its level for them.
     """
     x = np.sort(np.asarray(p_values, dtype=float))
     n = x.size
@@ -107,7 +119,9 @@ def null_p_value(comp: ComparisonResult) -> float:
     """The comparison's unadjusted p-value; for Bayesian ones, ``2 * min(P, 1 - P)``.
 
     With ``P`` the probability that the treatment beats control, ``2 * min(P, 1 - P) <= alpha``
-    is the rule single-run ``--aa`` flags a Bayesian comparison by.
+    is the rule single-run ``--aa`` flags a Bayesian comparison by. That posterior tail is not
+    a frequentist p-value in general (small or sparse arms can push it below uniform), which
+    is what resampling it measures.
     """
     prob = comp.probability_beats_control
     if prob is not None:
@@ -121,12 +135,31 @@ def null_p_value(comp: ComparisonResult) -> float:
     return p
 
 
-def _calibration(ci_low: float, ci_high: float, alpha: float) -> str:
-    if ci_low > alpha:
-        return "inflated"
-    if ci_high < alpha:
-        return "conservative"
-    return "consistent"
+def _binomial_tails(successes: int, trials: int, p: float) -> tuple[float, float]:
+    """Exact ``P(X >= successes)`` and ``P(X <= successes)`` for ``X ~ Binomial(trials, p)``."""
+    log_fact = np.fromiter((math.lgamma(j + 1.0) for j in range(trials + 1)), float, trials + 1)
+    k = np.arange(trials + 1)
+    log_pmf = (
+        log_fact[trials]
+        - log_fact
+        - log_fact[::-1]
+        + k * math.log(p)
+        + (trials - k) * math.log1p(-p)
+    )
+    pmf = np.exp(log_pmf)
+    upper = float(np.sum(pmf[successes:]))
+    lower = float(np.sum(pmf[: successes + 1]))
+    return min(1.0, upper), min(1.0, lower)
+
+
+def holm_rejections(p_values: Sequence[float], level: float) -> list[bool]:
+    """Holm's step-down rejections at family-wise ``level``."""
+    rejected = [False] * len(p_values)
+    for rank, j in enumerate(np.argsort(p_values, kind="stable")):
+        if p_values[j] > level / (len(p_values) - rank):
+            break
+        rejected[int(j)] = True
+    return rejected
 
 
 def _summarize_comparison(
@@ -135,6 +168,7 @@ def _summarize_comparison(
     n = int(p_values.size)
     hits = int(np.count_nonzero(p_values <= alpha))
     ci_low, ci_high = wilson_interval(hits, n)
+    upper, lower = _binomial_tails(hits, n, alpha)
     quantiles = np.quantile(p_values, P_VALUE_QUANTILES)
     ks_statistic, ks_p_value = ks_below_uniform(p_values)
     return {
@@ -144,7 +178,9 @@ def _summarize_comparison(
         "false_positive_rate": hits / n,
         "ci_low": ci_low,
         "ci_high": ci_high,
-        "calibration": _calibration(ci_low, ci_high, alpha),
+        "inflation_p_value": upper,
+        # Set across all treatments in resample_aa; "inflated" needs the Holm step.
+        "calibration": "conservative" if lower < VERDICT_LEVEL else "consistent",
         "p_value_quantiles": [
             {"quantile": q, "p_value": float(v)}
             for q, v in zip(P_VALUE_QUANTILES, quantiles, strict=True)
@@ -166,17 +202,21 @@ def _reason(comparisons: list[dict[str, Any]], resamples: int, alpha: float, met
     if inflated:
         reason = (
             f"A/A resampling failed: across {resamples} random reassignments the false-positive "
-            f"rate is above alpha = {alpha:g} for {'; '.join(map(describe, inflated))}. The "
-            "analysis flags differences that are not there more often than alpha on this data."
+            f"rate is above alpha = {alpha:g} for {'; '.join(map(describe, inflated))} (exact "
+            "binomial test, Holm across treatments). The analysis flags differences that are "
+            "not there more often than alpha on this data."
         )
     else:
         reason = (
             f"A/A resampling passed: across {resamples} random reassignments no comparison's "
-            f"false-positive rate is above alpha = {alpha:g} "
+            f"false-positive rate is detectably above alpha = {alpha:g} "
             f"({'; '.join(map(describe, comparisons))})."
         )
         if method == "sequential":
-            reason += " Always-valid p-values are conservative at a single look, as expected."
+            reason += (
+                " Always-valid p-values are conservative at a single look, as expected; this "
+                "checks one look, not a sequential stopping rule."
+            )
         elif any(c["calibration"] == "conservative" for c in comparisons):
             reason += " A rate below alpha means the test is conservative, so it loses power."
     too_small = [c["treatment"] for c in comparisons if c["p_values_too_small"]]
@@ -199,10 +239,11 @@ def resample_aa(
 ) -> dict[str, Any]:
     """Reassign ``rows`` to arms ``resamples`` times and summarize ``analyze_rows`` on each.
 
-    ``inp`` is the analysis of the real assignment. Each reassignment shuffles the rows into
-    arms of fixed sizes from the expected split (complete randomization), so every arm keeps
-    its name and control flag and only the outcomes move. ``analyze_rows`` must run the
-    configured analysis with ``aa_mode`` on.
+    ``inp`` is the analysis of the real assignment. Each reassignment shuffles the analyzed
+    rows into arms of fixed sizes from the expected split (complete randomization). The arm
+    labels stay in place, in the original arm order, and the outcome rows move, so every arm
+    keeps its name, order and control flag, and a control inferred from that order stays the
+    control. ``analyze_rows`` must run the configured analysis with ``aa_mode`` on.
     """
     check_resample_input(inp)
     table = Table.from_rows(rows)
@@ -210,10 +251,14 @@ def resample_aa(
     variant_col = roles["variant"]
     control_col = roles.get("is_control")
     names, codes = _column_codes(table, variant_col)
-    named = np.flatnonzero(codes < len(names))
-    if named.size < table.n_rows:
-        table = table.subset(named)
-        codes = codes[named]
+    keep = codes < len(names)
+    if inp.primary_metric == "arpu":
+        # Rows with a blank outcome are not analyzed, so they are not reassigned either.
+        keep &= table.columns[roles["outcome"]].present()
+    kept = np.flatnonzero(keep)
+    if kept.size < table.n_rows:
+        table = table.subset(kept)
+        codes = codes[kept]
     flags = table.columns[control_col].flags() if control_col is not None else None
 
     # One row per arm carries its variant name (and control flag) into the reassigned rows.
@@ -232,6 +277,7 @@ def resample_aa(
         )
     labels = np.repeat(np.asarray(carriers, dtype=np.int64), sizes)
     arm_cols = {variant_col} | ({control_col} if control_col is not None else set())
+    arm_columns = {key: table.columns[key].subset(labels) for key in arm_cols}
 
     rng = np.random.default_rng(seed)
     control = next(v.name for v in inp.variants if v.is_control)
@@ -239,9 +285,9 @@ def resample_aa(
     p_values = np.empty((resamples, len(treatments)))
     flagged = 0
     for i in range(resamples):
-        assigned = rng.permutation(labels)
+        order = rng.permutation(table.n_rows)
         columns = {
-            key: col.subset(assigned) if key in arm_cols else col
+            key: arm_columns[key] if key in arm_columns else col.subset(order)
             for key, col in table.columns.items()
         }
         result = analyze_rows(Table(columns, table.n_rows, table.roles))
@@ -254,6 +300,10 @@ def resample_aa(
         _summarize_comparison(t, control, p_values[:, j], inp.alpha)
         for j, t in enumerate(treatments)
     ]
+    inflated = holm_rejections([c["inflation_p_value"] for c in comparisons], VERDICT_LEVEL)
+    for comp, is_inflated in zip(comparisons, inflated, strict=True):
+        if is_inflated:
+            comp["calibration"] = "inflated"
     return {
         "resamples": resamples,
         "random_seed": seed,
@@ -269,7 +319,7 @@ def resample_aa(
         "flagged_resamples": flagged,
         "flagged_resample_rate": flagged / resamples,
         "comparisons": comparisons,
-        "passed": all(c["calibration"] != "inflated" for c in comparisons),
+        "passed": not any(inflated),
         "reason": _reason(comparisons, resamples, inp.alpha, inp.method),
     }
 

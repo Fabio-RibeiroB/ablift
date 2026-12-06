@@ -1486,8 +1486,9 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "Repeated A/A resampling ('analyze --aa --aa-resamples N', row-level input "
                     "only): the rows reassigned to arms at random N times and the configured "
                     "analysis rerun on each. 'passed' is false, and risk_flags gains "
-                    "'aa_resampling_failed', when a comparison's false-positive rate is above "
-                    "alpha beyond its binomial interval."
+                    "'aa_resampling_failed', when a comparison's calibration is 'inflated'. "
+                    "Each resample is one look, so this cannot validate a sequential stopping "
+                    "rule."
                 ),
                 "properties": {
                     "resamples": {"type": "integer", "minimum": 100},
@@ -1511,7 +1512,8 @@ def build_analyze_output_schema() -> dict[str, Any]:
                             "What each resample's p-value is: the unadjusted p-value (fixed), "
                             "the unadjusted always-valid p-value (sequential), or "
                             "2 * min(P, 1 - P) for P the probability of beating control "
-                            "(bayesian), the quantity single-run --aa flags at alpha."
+                            "(bayesian): a posterior tail measure, not a frequentist p-value, "
+                            "which single-run --aa flags at alpha."
                         ),
                     },
                     "interval_method": {"const": "wilson"},
@@ -1564,11 +1566,22 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "false_positive_rate": {"type": "number", "minimum": 0, "maximum": 1},
                     "ci_low": {"type": "number", "minimum": 0, "maximum": 1},
                     "ci_high": {"type": "number", "minimum": 0, "maximum": 1},
+                    "inflation_p_value": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": (
+                            "Exact binomial P(X >= false_positives) for X ~ Binomial(resamples, "
+                            "alpha): small when the rate is above alpha."
+                        ),
+                    },
                     "calibration": {
                         "enum": ["consistent", "inflated", "conservative"],
                         "description": (
-                            "'inflated' when the interval lies above alpha, 'conservative' when "
-                            "it lies below, else 'consistent'."
+                            "'inflated' when the exact binomial test rejects a rate of at most "
+                            "alpha (one-sided 0.025, Holm across treatments); 'conservative' "
+                            "when the exact lower-tail test at 0.025 rejects a rate of at least "
+                            "alpha; else 'consistent' (no detected departure from alpha)."
                         ),
                     },
                     "p_value_quantiles": {
@@ -1598,8 +1611,9 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "type": "boolean",
                         "description": (
                             "True when the one-sided Kolmogorov-Smirnov test finds the p-values "
-                            "smaller than uniform at the 0.01 level. One-sided, so discrete or "
-                            "conservative p-values (exact counts, always-valid) are not flagged."
+                            "smaller than uniform at the 0.01 level (approximate p-value). "
+                            "One-sided, so valid discrete or conservative p-values (exact "
+                            "counts, always-valid) are flagged at most 1% of the time."
                         ),
                     },
                 },
@@ -1610,6 +1624,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "false_positive_rate",
                     "ci_low",
                     "ci_high",
+                    "inflation_p_value",
                     "calibration",
                     "p_value_quantiles",
                     "ks_statistic",

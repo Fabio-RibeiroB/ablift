@@ -20,7 +20,10 @@ from statsmodels.stats.proportion import proportion_confint
 from test_schema import validate_json_schema
 
 from ablift.aa_resampling import (
+    VERDICT_LEVEL,
+    _binomial_tails,
     allocate,
+    holm_rejections,
     ks_below_uniform,
     resample_aa,
     split_resample_seed,
@@ -96,6 +99,30 @@ def test_ks_below_uniform_matches_scipy(n, shape):
     assert p == pytest.approx(ref.pvalue, abs=0.002)
 
 
+@pytest.mark.parametrize(
+    ("k", "n", "p"),
+    [(0, 100, 0.05), (9, 100, 0.05), (60, 1000, 0.05), (3, 400, 0.001), (5000, 100000, 0.05)],
+)
+def test_binomial_tails_match_scipy(k, n, p):
+    upper, lower = _binomial_tails(k, n, p)
+    assert upper == pytest.approx(stats.binom.sf(k - 1, n, p), rel=1e-9, abs=1e-300)
+    assert lower == pytest.approx(stats.binom.cdf(k, n, p), rel=1e-9, abs=1e-300)
+
+
+@pytest.mark.parametrize(("n", "alpha"), [(100, 0.01), (100, 0.001), (400, 0.05), (1000, 0.05)])
+def test_inflated_verdict_false_alarm_rate_is_at_most_its_level(n, alpha):
+    """With the true rate exactly alpha, "inflated" is called at most 2.5% of the time."""
+    k = np.arange(n + 1)
+    flagged = [_binomial_tails(int(j), n, alpha)[0] <= VERDICT_LEVEL for j in k]
+    assert stats.binom.pmf(k, n, alpha)[flagged].sum() <= VERDICT_LEVEL
+
+
+def test_holm_rejections():
+    assert holm_rejections([0.01, 0.04, 0.03], 0.05) == [True, False, False]
+    assert holm_rejections([0.01, 0.02, 0.03], 0.05) == [True, True, True]
+    assert holm_rejections([0.2, 0.001], 0.025) == [False, True]
+
+
 def test_allocate_uses_expected_split():
     assert allocate(1001, [0.5, 0.5]) == [501, 500]
     assert allocate(1000, [0.9, 0.1]) == [900, 100]
@@ -158,6 +185,7 @@ def test_miscalibrated_analysis_is_caught(tmp_path):
     [comp] = summary["comparisons"]
     # True rate: P(|Z| > 1.96 / 1.5) = 19%.
     assert comp["calibration"] == "inflated"
+    assert comp["inflation_p_value"] < 1e-6
     assert comp["ci_low"] > 0.1
     assert comp["p_values_too_small"] is True
     # The p-values sit below their uniform quantiles: the direction of the miscalibration.
@@ -334,3 +362,32 @@ def test_rejects_repeated_units(tmp_path):
     )
     assert res.exit_code == 1
     assert "more than one row" in res.output
+
+
+def test_control_inferred_from_arm_order_stays_the_control(tmp_path):
+    """No control column and no arm named control: the first arm is control in every resample."""
+    rng = np.random.default_rng(5)
+    rows = [f"{'A' if i % 2 else 'B'},{v:.3f}" for i, v in enumerate(rng.normal(5.0, 1.0, 400))]
+    path = _write_rows(tmp_path / "ab.csv", "variant,spend", rows)
+    data = _run([path, "--method", "fixed", "--aa", "--aa-resamples", "100"])
+    assert data["control_variant"] == "B"
+    [comp] = data["aa_check"]["resampling"]["comparisons"]
+    assert (comp["treatment"], comp["control"]) == ("A", "B")
+
+
+def test_blank_arpu_outcomes_are_not_reassigned(tmp_path):
+    rows = [f"{'control' if i % 2 else 'treatment'},{'' if i >= 40 else i % 7}" for i in range(400)]
+    path = _write_rows(tmp_path / "blanks.csv", "variant,revenue", rows)
+    data = _run([path, "--method", "fixed", "--aa", "--aa-resamples", "100"])
+    assert data["aa_check"]["resampling"]["arm_sizes"] == {"treatment": 20, "control": 20}
+
+
+def test_project_config_seed_seeds_fixed_resampling(tmp_path, monkeypatch):
+    path = _revenue_csv(tmp_path, n=400)
+    (tmp_path / "pyproject.toml").write_text("[tool.ablift]\nrandom_seed = 123\n")
+    monkeypatch.chdir(tmp_path)
+    res = CliRunner().invoke(
+        cli, ["analyze", path, "--method", "fixed", "--aa", "--aa-resamples", "100"]
+    )
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output)["aa_check"]["resampling"]["random_seed"] == 123
