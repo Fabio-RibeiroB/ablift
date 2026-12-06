@@ -258,8 +258,9 @@ Notes:
 |-------|-------|-----------------|
 | variant name | outcome | is_control (boolean) |
 
-- If outcomes are all 0/1 the analysis is `conversion_rate` (the tool counts visitors and conversions per variant).
-- If outcomes are continuous the analysis is `arpu`, computed exactly from the rows (`revenue_sum` and `revenue_sum_squares` per variant).
+- Without `--primary-metric`, outcomes that are all 0/1 are analysed as `conversion_rate` (the tool counts visitors and conversions per variant), and any other numbers as `arpu`, computed exactly from the rows (`revenue_sum` and `revenue_sum_squares` per variant).
+- A requested `--primary-metric` (or `primary_metric` in `[tool.ablift]`) is always honoured, so `--primary-metric arpu` analyses a count such as orders per user as a mean even on an early look where every value is 0 or 1. Pin it this way with `--state`, whose state file rejects a later switch of metric.
+- `--primary-metric conversion_rate` on outcomes other than 0/1 is a usage error (exit code 2).
 - Rows are detected as row-level when the first column has repeated values.
 - Unless a boolean control column is present, the variant named `control` (any case) is the control, or the first variant to appear when no variant has that name.
 
