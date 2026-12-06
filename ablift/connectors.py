@@ -1256,7 +1256,7 @@ def _build_payload_from_row_level(
                 alpha = 0.05 if raw_alpha is None else float(raw_alpha)
                 # Match the comparison intervals: 1 - alpha_per_comparison, or the Bayesian
                 # credible level 1 - alpha (Bayesian mode applies no correction).
-                if method in {"fixed", "sequential"}:
+                if method in {"fixed", "sequential", "group-sequential"}:
                     correction = defaults.get("correction") or "bonferroni"
                     alpha_boot = interval_alpha(alpha, len(treatment_names), correction)
                 else:

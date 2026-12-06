@@ -1297,7 +1297,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
             level_text = f"{_fmt_level(level)}, " if isinstance(level, (int, float)) else ""
             single_look = (
                 "; single-look, not valid across repeated looks"
-                if result.method == "sequential"
+                if result.method in {"sequential", "group-sequential"}
                 else ""
             )
             lines.append(

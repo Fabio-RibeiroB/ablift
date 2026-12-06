@@ -349,6 +349,23 @@ def test_treatments_share_a_bonferroni_boundary(tmp_path: Path) -> None:
     assert out["analysis_settings"]["multiple_comparisons"]["alpha_per_comparison"] == 0.025
 
 
+def test_the_bootstrap_cross_check_uses_the_per_comparison_level(tmp_path: Path) -> None:
+    rng = np.random.default_rng(5)
+    rows = [f"{arm},{v:.4f}" for arm in ("control", "B", "C") for v in rng.normal(10, 3, 40)]
+    data = tmp_path / "rows.csv"
+    data.write_text("\n".join(["arm,revenue", *rows]), encoding="utf-8")
+    report = tmp_path / "r.md"
+    flags = [
+        "--max-n-total", "1000", "--primary-metric", "arpu",
+        "--columns", "variant=arm,outcome=revenue", "--bootstrap-samples", "400",
+        "--report", str(report),
+    ]  # fmt: skip
+    out = ok(run_look(tmp_path, data, *flags))
+    boot = out["analysis_settings"]["input_interpretation"]["bootstrap_ci"]
+    assert {b["confidence_level"] for b in boot.values()} == {0.975}
+    assert "single-look, not valid across repeated looks" in report.read_text(encoding="utf-8")
+
+
 def test_pocock_spending_is_recorded_and_fixed(tmp_path: Path) -> None:
     out = ok(run_look(tmp_path, DAYS[0], "--max-n-total", "72000", "--spending", "pocock"))
     assert out["analysis_settings"]["group_sequential"]["spending"] == "pocock"
