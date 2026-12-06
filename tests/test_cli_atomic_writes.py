@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -123,6 +124,9 @@ def test_successful_writes_leave_no_temp_files(tmp_path: Path) -> None:
     assert [p.name for p in report.parent.iterdir()] == ["report.md"]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows has no POSIX mode bits; chmod only sets read-only"
+)
 def test_existing_file_keeps_its_permissions(tmp_path: Path) -> None:
     target = existing(tmp_path / "out.json")
     target.chmod(0o640)
