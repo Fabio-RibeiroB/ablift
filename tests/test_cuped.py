@@ -79,7 +79,7 @@ def _arm_aggregates_conversion(
 
 
 class TestCupedMathAndValidation:
-    def test_pooled_within_arm_theta_matches_exact_formula_and_is_shift_invariant(self) -> None:
+    def test_per_arm_theta_matches_exact_formula_and_is_shift_invariant(self) -> None:
         rng = np.random.default_rng(101)
         n = 500
         x_c = rng.normal(10.0, 3.0, size=n)
@@ -94,17 +94,19 @@ class TestCupedMathAndValidation:
             ]
         )
 
-        # Exact manual within-arm pooled theta
-        s_xx = float(np.sum((x_c - x_c.mean()) ** 2) + np.sum((x_t - x_t.mean()) ** 2))
-        s_xy = float(
-            np.sum((x_c - x_c.mean()) * (y_c - y_c.mean()))
-            + np.sum((x_t - x_t.mean()) * (y_t - y_t.mean()))
-        )
-        expected_theta = s_xy / s_xx
-        assert math.isclose(diag_1["theta"], expected_theta, rel_tol=1e-12)
+        # Exact manual within-arm theta of each arm; `theta` reports the control's.
+        def slope(x: np.ndarray, y: np.ndarray) -> float:
+            return float(np.sum((x - x.mean()) * (y - y.mean())) / np.sum((x - x.mean()) ** 2))
+
+        assert math.isclose(diag_1["theta_by_arm"]["control"], slope(x_c, y_c), rel_tol=1e-12)
+        assert math.isclose(diag_1["theta_by_arm"]["treatment"], slope(x_t, y_t), rel_tol=1e-12)
+        assert diag_1["theta"] == diag_1["theta_by_arm"]["control"]
         assert diag_1["r_squared"] > 0.85
+        # The realised fall in the variance of the difference, not the within-arm R^2.
+        unadjusted = float(np.var(y_c, ddof=1) / n + np.var(y_t, ddof=1) / n)
+        adjusted = arms_1["control"].var / n + arms_1["treatment"].var / n
         assert math.isclose(
-            diag_1["variance_reduction_pct"], diag_1["r_squared"] * 100.0, rel_tol=1e-9
+            diag_1["variance_reduction_pct"], 100.0 * (1.0 - adjusted / unadjusted), rel_tol=1e-9
         )
 
         # Adding a huge constant shift to treatment Y must NOT alter theta or adjusted variances
@@ -115,7 +117,7 @@ class TestCupedMathAndValidation:
                 _sums("treatment", False, y_t_shifted, x_t),
             ]
         )
-        assert math.isclose(diag_2["theta"], diag_1["theta"], rel_tol=1e-10)
+        assert diag_2["theta_by_arm"] == pytest.approx(diag_1["theta_by_arm"], rel=1e-10)
         assert math.isclose(arms_2["treatment"].mean - arms_1["treatment"].mean, 50.0, abs_tol=1e-9)
         assert math.isclose(arms_2["treatment"].var, arms_1["treatment"].var, rel_tol=1e-9)
 
@@ -340,7 +342,8 @@ class TestCupedMathAndValidation:
 
 class TestCupedStatisticalProperties:
     def test_lifts_match_ols_ancova_for_every_method(self) -> None:
-        """Independent reference: CUPED lifts equal the arm coefficients of OLS Y ~ arm + X."""
+        """Independent reference: CUPED lifts equal the arm coefficients of the interacted OLS
+        ``Y ~ arm * (X - X_bar)`` (Lin 2013), and ``theta`` the control's slope."""
         rng = np.random.default_rng(3)
         xs = [rng.normal(50.0, 15.0, size=n) for n in (800, 900, 700)]
         ys = [
@@ -348,9 +351,9 @@ class TestCupedStatisticalProperties:
             for x, d in zip(xs, (0.0, 1.5, -0.5), strict=True)
         ]
         arm = np.repeat([0, 1, 2], [x.size for x in xs])
-        design = np.column_stack(
-            [np.ones(arm.size), arm == 1, arm == 2, np.concatenate(xs)]
-        ).astype(float)
+        x_c = np.concatenate(xs) - np.concatenate(xs).mean()
+        b, c = (arm == 1).astype(float), (arm == 2).astype(float)
+        design = np.column_stack([np.ones(arm.size), b, c, x_c, b * x_c, c * x_c])
         ols = np.linalg.lstsq(design, np.concatenate(ys), rcond=None)[0]
         variants = [
             _arm_aggregates_arpu(name, i == 0, y, x)

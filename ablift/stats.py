@@ -583,6 +583,73 @@ def _pool_arms(arms: Sequence[_CentredArm]) -> _PooledArms:
     return _PooledArms(total_n, total_x / max(total_n, 1), s_yy, s_xx, s_xy, y_tol, x_tol)
 
 
+def _check_slope_dof(arm: _CentredArm, rank: int, what: str = "the sample size") -> int:
+    """Residual degrees of freedom ``n - 1 - rank`` an arm's own slope leaves; must be positive."""
+    dof = arm.n - 1 - rank
+    if rank > 0 and dof <= 0:
+        raise ValueError(
+            f"CUPED with effective rank {rank} in variant {arm.name!r} has too many covariates "
+            f"for {what} (each arm fits its own slope, so its n - 1 = {arm.n - 1} must "
+            f"exceed {rank})."
+        )
+    return dof
+
+
+def _residual_ss(arm: _CentredArm, adj_ss: float, rank: int) -> float:
+    """``adj_ss`` rescaled to ``n - 1`` degrees of freedom from the ``n - 1 - rank`` left."""
+    if rank == 0:
+        return adj_ss
+    return adj_ss * (arm.n - 1) / _check_slope_dof(arm, rank)
+
+
+def _slope_spread_vars(
+    arms: Sequence[_CentredArm], thetas: Sequence[np.ndarray], pooled: _PooledArms
+) -> list[float]:
+    """Variance each arm takes on because its slope differs from the control's (Lin 2013).
+
+    With a slope ``theta_k`` per arm and every arm centred on the pooled covariate mean,
+    treatment ``j`` minus control has variance ``v_j / n_j + v_c / n_c + d' S_x d / N``:
+    ``v_k`` is arm ``k``'s residual variance about its own slope, ``d = theta_j - theta_c``,
+    ``S_x`` the pooled within-arm covariate covariance, and the last term the chance shift of
+    the pooled mean. Adding ``d' S_x d n_j / N`` to treatment ``j``'s variance, and nothing to
+    the control's, keeps each comparison's variance the sum of its two arms'.
+    """
+    control = next((theta for arm, theta in zip(arms, thetas, strict=True) if arm.is_control), None)
+    dof = pooled.n - len(arms)
+    if control is None or dof <= 0:
+        return [0.0] * len(arms)
+    s_x = pooled.s_xx / dof
+    spread: list[float] = []
+    for arm, theta in zip(arms, thetas, strict=True):
+        d = theta - control
+        spread.append(0.0 if arm.is_control else max(float(d @ (s_x @ d)), 0.0) * arm.n / pooled.n)
+    return spread
+
+
+def _variance_reduction_pct(arms: Sequence[_CentredArm], arm_stats: dict[str, CupedArm]) -> float:
+    """Percentage fall in the variance of the treatment-minus-control differences.
+
+    Adjusted against unadjusted, summed over the treatments (with two arms, the variance of
+    the one difference). Negative when adjusting added variance.
+    """
+    n_treat = sum(not arm.is_control for arm in arms)
+    unadjusted = 0.0
+    adjusted = 0.0
+    for arm in arms:
+        times = n_treat if arm.is_control else 1
+        unadjusted += times * (arm.s_yy / (arm.n - 1)) / arm.n
+        adjusted += times * arm_stats[arm.name].var / arm.n
+    if unadjusted <= 0.0:
+        return 0.0
+    return min((1.0 - adjusted / unadjusted) * 100.0, 100.0)
+
+
+def _control_theta(arms: Sequence[_CentredArm], thetas: Sequence[np.ndarray]) -> np.ndarray:
+    return next(
+        (theta for arm, theta in zip(arms, thetas, strict=True) if arm.is_control), thetas[0]
+    )
+
+
 def _row_arm(
     name: str,
     is_control: bool,
@@ -756,12 +823,15 @@ def compute_row_level_cuped(
 def compute_cuped_adjustment(
     variants: list[CupedSums],
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
-    """Compute within-arm pooled CUPED-adjusted arm moments and diagnostics.
+    """Compute CUPED-adjusted arm moments and diagnostics, with a slope per arm.
 
-    Uses within-arm pooled covariance (Deng et al. 2013):
-        theta_hat = sum_k S_{xy,k} / sum_k S_{xx,k}
-    so ``theta_hat`` is invariant to treatment-effect shifts in Y. The adjusted treatment
-    effects equal the treatment coefficients of an OLS fit ``Y ~ arm + X`` (ANCOVA).
+    Each arm ``k`` is adjusted by its own within-arm slope (Lin 2013):
+        theta_k = S_{xy,k} / S_{xx,k},   Y_adj_k = Y_bar_k - theta_k (X_bar_k - X_bar_pool)
+    so the slopes are invariant to treatment-effect shifts in Y. The adjusted treatment effects
+    equal the treatment coefficients of the interacted OLS fit ``Y ~ arm * (X - X_bar_pool)``,
+    which, unlike one pooled slope (Deng et al. 2013; Freedman 2008), is asymptotically never
+    less precise than the unadjusted difference, whatever the split. See
+    :func:`_slope_spread_vars` for the variance.
     """
     arms: list[_CentredArm] = []
     for name, is_ctrl, n, y_sum, y_sum_sq, x_sum, x_sum_sq, xy_sum in variants:
@@ -813,46 +883,48 @@ def _adjust_univariate(
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
     pooled = _pool_arms(arms)
     pooled_s_yy = pooled.s_yy
-    pooled_s_xx = float(pooled.s_xx[0, 0])
-    pooled_s_xy = float(pooled.s_xy[0])
-    x_has_var = pooled_s_xx > float(pooled.x_tol[0])
     y_has_var = pooled_s_yy > pooled.y_tol
     pool_offset = float(pooled.x_offset[0])
-    theta = pooled_s_xy / pooled_s_xx if (x_has_var and y_has_var) else 0.0
 
-    if x_has_var and y_has_var:
-        # The correlation, divided one factor at a time: s_xx * s_yy can underflow to 0.
-        r = pooled_s_xy / math.sqrt(pooled_s_xx) / math.sqrt(pooled_s_yy)
-        r_squared = min(r * r, 1.0)
-    else:
-        r_squared = 0.0
+    thetas: list[np.ndarray] = []
+    ranks: list[int] = []
+    for arm in arms:
+        s_xx = float(arm.s_xx[0, 0])
+        fitted = s_xx > float(arm.x_tol[0]) and arm.s_yy > arm.y_tol
+        thetas.append(np.array([float(arm.s_xy[0]) / s_xx if fitted else 0.0]))
+        ranks.append(int(fitted))
+    spread = _slope_spread_vars(arms, thetas, pooled)
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm in arms:
+    for arm, theta_k, rank, extra in zip(arms, thetas, ranks, spread, strict=True):
         n = arm.n
+        theta = float(theta_k[0])
         s_yy, s_xx, s_xy = arm.s_yy, float(arm.s_xx[0, 0]), float(arm.s_xy[0])
         adj_mean = arm.y_mean - theta * (float(arm.x_offset[0]) - pool_offset)
-        adj_ss = max(s_yy - 2.0 * theta * s_xy + (theta * theta) * s_xx, 0.0)
+        adj_ss_raw = max(s_yy - 2.0 * theta * s_xy + (theta * theta) * s_xx, 0.0)
+        adj_ss = _residual_ss(arm, adj_ss_raw, rank) + extra * (n - 1)
         adj_var = adj_ss / (n - 1)
         x_var = s_xx / (n - 1)
         theta_x_se = abs(theta) * math.sqrt(x_var / n) if theta != 0.0 and x_var > 0.0 else 0.0
         arm_stats[arm.name] = CupedArm(
             float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
         )
-        total_adj_ss += adj_ss
+        total_adj_ss += adj_ss_raw
 
         if arm.is_control:
             control = arm
         else:
             treatments.append(arm)
 
-    if y_has_var:
-        var_red_pct = min(max((1.0 - total_adj_ss / pooled_s_yy) * 100.0, 0.0), 100.0)
+    if y_has_var and any(ranks):
+        r_squared = min(max(1.0 - total_adj_ss / pooled_s_yy, 0.0), 1.0)
+        var_red_pct = _variance_reduction_pct(arms, arm_stats)
     else:
+        r_squared = 0.0
         var_red_pct = 0.0
 
     # Pre-experiment covariate balance check (Bonferroni-adjusted across treatments).
@@ -881,7 +953,8 @@ def _adjust_univariate(
 
     diagnostics: dict[str, Any] = {
         "enabled": True,
-        "theta": float(theta),
+        "theta": float(_control_theta(arms, thetas)[0]),
+        "theta_by_arm": {arm.name: float(t[0]) for arm, t in zip(arms, thetas, strict=True)},
         "r_squared": float(r_squared),
         "variance_reduction_pct": float(var_red_pct),
         "pooled_covariate_mean": float(origin[0] + pool_offset),
@@ -1361,13 +1434,14 @@ def compute_multivariate_cuped_adjustment(
     *,
     covariate_names: Sequence[str] | None = None,
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
-    """Compute within-arm pooled multivariate CUPED-adjusted arm moments and diagnostics.
+    """Compute multivariate CUPED-adjusted arm moments and diagnostics, with a slope per arm.
 
-    Solves the pooled within-arm OLS problem ``S_XX theta = S_XY`` in standardized coordinates
-    via eigendecomposition/SVD pseudoinverse so collinear or differently scaled covariates
-    are handled cleanly. For ``p == 1`` this reproduces :func:`compute_cuped_adjustment` to
-    machine precision; for ``p >= 2`` it applies the finite-sample ANCOVA residual
-    degrees-of-freedom factor ``(N - K) / (N - K - r)`` so adjusted variances remain unbiased.
+    Solves each arm's within-arm OLS problem ``S_XX,k theta_k = S_XY,k`` in standardized
+    coordinates via eigendecomposition/SVD pseudoinverse so collinear or differently scaled
+    covariates are handled cleanly (see :func:`compute_cuped_adjustment` for why per arm). For
+    ``p == 1`` this reproduces :func:`compute_cuped_adjustment` to machine precision. Each
+    arm's residual sum of squares is scaled by ``(n_k - 1) / (n_k - 1 - r_k)`` for the
+    ``r_k`` slopes fitted on it, so adjusted variances remain unbiased.
     """
     if not variants:
         raise ValueError("Multivariate CUPED requires at least 2 variants.")
@@ -1431,24 +1505,16 @@ def _adjust_multivariate(
     arms: Sequence[_CentredArm], origin: np.ndarray, names: list[str]
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
     p = origin.size
-    total_n, pool_offset, pooled_s_yy, pooled_s_xx, pooled_s_xy, y_tol, x_tol = _pool_arms(arms)
+    pooled = _pool_arms(arms)
+    total_n, pool_offset, pooled_s_yy, pooled_s_xx, pooled_s_xy, y_tol, x_tol = pooled
     pooled_dof = total_n - len(arms)
     x_pool = origin + pool_offset
     y_has_var = pooled_s_yy > y_tol
 
-    theta, effective_rank = _solve_scaled_ols(pooled_s_xx, pooled_s_xy, pooled_s_yy, y_tol, x_tol)
-    if effective_rank > 0 and pooled_dof <= effective_rank:
-        raise ValueError(
-            f"CUPED with {p} covariates (effective rank {effective_rank}) has too many covariates "
-            f"for the sample size (pooled within-arm degrees of freedom N - K = {pooled_dof} must "
-            f"exceed {effective_rank})."
-        )
-
-    df_scale = (
-        float(pooled_dof) / float(pooled_dof - effective_rank)
-        if (p >= 2 and effective_rank > 0)
-        else 1.0
-    )
+    fits = [_solve_scaled_ols(arm.s_xx, arm.s_xy, arm.s_yy, arm.y_tol, arm.x_tol) for arm in arms]
+    thetas = [theta for theta, _ in fits]
+    effective_rank = max(rank for _, rank in fits)
+    spread = _slope_spread_vars(arms, thetas, pooled)
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss_raw = 0.0
@@ -1456,14 +1522,15 @@ def _adjust_multivariate(
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm in arms:
+    for arm, (theta, rank), extra in zip(arms, fits, spread, strict=True):
         n, s_yy, s_xx, s_xy = arm.n, arm.s_yy, arm.s_xx, arm.s_xy
         adj_mean = arm.y_mean - float(theta @ (arm.x_offset - pool_offset))
         adj_ss_raw = max(
             s_yy - 2.0 * float(theta @ s_xy) + float(theta @ (s_xx @ theta)),
             0.0,
         )
-        adj_ss = adj_ss_raw * df_scale
+        residual_ss = _residual_ss(arm, adj_ss_raw, rank)
+        adj_ss = residual_ss + extra * (n - 1)
         adj_var = adj_ss / (n - 1)
         var_theta_x = max(float(theta @ (s_xx @ theta)), 0.0) / (n * (n - 1))
         theta_x_se = math.sqrt(var_theta_x) if var_theta_x > 0.0 else 0.0
@@ -1471,7 +1538,7 @@ def _adjust_multivariate(
             float(adj_mean), float(adj_var), float(adj_ss), n, float(theta_x_se)
         )
         total_adj_ss_raw += adj_ss_raw
-        total_adj_ss += adj_ss
+        total_adj_ss += residual_ss
 
         if arm.is_control:
             control = arm
@@ -1481,7 +1548,7 @@ def _adjust_multivariate(
     if y_has_var and effective_rank > 0:
         r_squared = min(max(1.0 - total_adj_ss_raw / pooled_s_yy, 0.0), 1.0)
         adjusted_r_squared = 1.0 - total_adj_ss / pooled_s_yy
-        var_red_pct = min(max(adjusted_r_squared * 100.0, 0.0), 100.0)
+        var_red_pct = _variance_reduction_pct(arms, arm_stats)
     else:
         r_squared = 0.0
         adjusted_r_squared = 0.0
@@ -1490,9 +1557,10 @@ def _adjust_multivariate(
     min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
         control, treatments, pooled_s_xx, pooled_dof
     )
+    control_theta = _control_theta(arms, thetas)
     per_cov_diag = _per_covariate_diagnostics(
         names,
-        theta,
+        control_theta,
         x_pool,
         pooled_s_yy,
         pooled_s_xx,
@@ -1508,7 +1576,10 @@ def _adjust_multivariate(
         "effective_rank": effective_rank,
         "cross_fitted": False,
         "folds": None,
-        "theta": [float(t) for t in theta],
+        "theta": [float(t) for t in control_theta],
+        "theta_by_arm": {
+            arm.name: [float(t) for t in theta] for arm, theta in zip(arms, thetas, strict=True)
+        },
         "r_squared": float(r_squared),
         "adjusted_r_squared": float(adjusted_r_squared),
         "variance_reduction_pct": float(var_red_pct),
@@ -1531,11 +1602,11 @@ def compute_cross_fitted_cuped(
 ) -> tuple[dict[str, CupedArm], dict[str, Any]]:
     """Compute K-fold cross-fitted CUPED-adjusted arm moments and diagnostics on row-level data.
 
-    Stratifies fold assignment by arm using ``np.random.default_rng(seed)``, fits pooled
-    within-arm OLS ``theta^{(-f)}`` and pooled mean ``x_pool^{(-f)}`` strictly on the
-    ``K - 1`` training folds, and evaluates adjusted outcomes out-of-fold. Prevents
-    in-sample variance-reduction optimism and preserves Type I error even with many noisy
-    covariates.
+    Stratifies fold assignment by arm using ``np.random.default_rng(seed)``, fits each arm's
+    own OLS slope ``theta_k^{(-f)}`` (see :func:`compute_cuped_adjustment`) and the pooled
+    mean ``x_pool^{(-f)}`` strictly on the ``K - 1`` training folds, and evaluates adjusted
+    outcomes out-of-fold. Prevents in-sample variance-reduction optimism and preserves Type I
+    error even with many noisy covariates.
     """
     if isinstance(n_folds, bool) or not isinstance(n_folds, int) or n_folds < 2:
         raise ValueError(f"cuped_folds must be an integer >= 2, got {n_folds!r}.")
@@ -1593,7 +1664,7 @@ def compute_cross_fitted_cuped(
         name: np.empty(y_arr.size, dtype=float) for name, _, y_arr, _ in parsed_arms
     }
 
-    fold_thetas: list[np.ndarray] = []
+    fold_thetas: list[list[np.ndarray]] = []
     fold_ranks: list[int] = []
 
     for f in range(n_folds):
@@ -1602,33 +1673,28 @@ def compute_cross_fitted_cuped(
             np.vstack([x_arr[fold_ids[name] != f] for name, _, _, x_arr in parsed_arms]),
             axis=0,
         )
-        train = _pool_arms(
-            [
-                _centre_rows(
-                    name,
-                    is_ctrl,
-                    y_arr[fold_ids[name] != f],
-                    x_arr[fold_ids[name] != f],
-                    x_origin_f,
-                )
-                for name, is_ctrl, y_arr, x_arr in parsed_arms
-            ]
-        )
-
-        tr_dof = train.n - n_arms
-        theta_f, rank_f = _solve_scaled_ols(
-            train.s_xx, train.s_xy, train.s_yy, train.y_tol, train.x_tol
-        )
-        if rank_f > 0 and tr_dof <= rank_f:
-            raise ValueError(
-                f"Cross-fitted CUPED with {p} covariates (rank {rank_f}) and {n_folds} folds "
-                f"has too many covariates for the training-fold sample size "
-                f"(pooled training degrees of freedom {tr_dof} must exceed {rank_f})."
+        train_arms = [
+            _centre_rows(
+                name,
+                is_ctrl,
+                y_arr[fold_ids[name] != f],
+                x_arr[fold_ids[name] != f],
+                x_origin_f,
             )
-        fold_thetas.append(theta_f)
+            for name, is_ctrl, y_arr, x_arr in parsed_arms
+        ]
+        train = _pool_arms(train_arms)
+        thetas_f: list[np.ndarray] = []
+        rank_f = 0
+        for arm in train_arms:
+            theta_k, rank_k = _solve_scaled_ols(arm.s_xx, arm.s_xy, arm.s_yy, arm.y_tol, arm.x_tol)
+            _check_slope_dof(arm, rank_k, f"the training folds of {n_folds}-fold cross-fitting")
+            thetas_f.append(theta_k)
+            rank_f = max(rank_f, rank_k)
+        fold_thetas.append(thetas_f)
         fold_ranks.append(rank_f)
 
-        for name, _, y_arr, x_arr in parsed_arms:
+        for (name, _, y_arr, x_arr), theta_f in zip(parsed_arms, thetas_f, strict=True):
             val_mask = fold_ids[name] == f
             g_val = ((x_arr[val_mask] - x_origin_f) - train.x_offset) @ theta_f
             g_hat_by_arm[name][val_mask] = g_val
@@ -1640,25 +1706,29 @@ def compute_cross_fitted_cuped(
         _centre_rows(name, is_ctrl, y_arr, x_arr, x_origin_all)
         for name, is_ctrl, y_arr, x_arr in parsed_arms
     ]
-    total_n, pool_offset, pooled_s_yy, pooled_s_xx, pooled_s_xy, y_tol, x_tol = _pool_arms(arms)
+    pooled = _pool_arms(arms)
+    total_n, pool_offset, pooled_s_yy, pooled_s_xx, pooled_s_xy, y_tol, x_tol = pooled
+    thetas = list(np.mean(fold_thetas, axis=0))
+    spread = _slope_spread_vars(arms, thetas, pooled)
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
-    for arm in arms:
+    for arm, extra in zip(arms, spread, strict=True):
         n_k = arm.n
         y_adj = y_adj_by_arm[arm.name]
         g_hat = g_hat_by_arm[arm.name]
         # Centred like the outcomes, so an unadjusted arm's two sums of squares agree.
         adj_mean, adj_c = _centre_values(y_adj)
-        adj_ss = float(adj_c @ adj_c)
+        oof_ss = float(adj_c @ adj_c)
+        adj_ss = oof_ss + extra * (n_k - 1)
         adj_var = adj_ss / (n_k - 1)
         _, g_c = _centre_values(g_hat)
         var_g = float(g_c @ g_c) / (n_k * (n_k - 1))
         theta_x_se = math.sqrt(var_g) if var_g > 0.0 else 0.0
         arm_stats[arm.name] = CupedArm(adj_mean, adj_var, adj_ss, n_k, theta_x_se)
-        total_adj_ss += adj_ss
+        total_adj_ss += oof_ss
 
         if arm.is_control:
             control = arm
@@ -1666,13 +1736,13 @@ def compute_cross_fitted_cuped(
             treatments.append(arm)
 
     x_pool = x_origin_all + pool_offset
-    theta_avg = np.mean(fold_thetas, axis=0)
+    theta_avg = _control_theta(arms, thetas)
     effective_rank = int(round(float(np.mean(fold_ranks))))
     # With no usable covariate in any fold the outcomes are unadjusted: exactly no reduction.
     if pooled_s_yy > y_tol and any(fold_ranks):
         oof_r2 = 1.0 - total_adj_ss / pooled_s_yy
         r_squared = min(max(oof_r2, 0.0), 1.0)
-        var_red_pct = min(max(oof_r2 * 100.0, 0.0), 100.0)
+        var_red_pct = _variance_reduction_pct(arms, arm_stats)
     else:
         oof_r2 = 0.0
         r_squared = 0.0
@@ -1700,6 +1770,10 @@ def compute_cross_fitted_cuped(
         "cross_fitted": True,
         "folds": int(n_folds),
         "theta": float(theta_avg[0]) if p == 1 else [float(t) for t in theta_avg],
+        "theta_by_arm": {
+            arm.name: float(theta[0]) if p == 1 else [float(t) for t in theta]
+            for arm, theta in zip(arms, thetas, strict=True)
+        },
         "r_squared": float(r_squared),
         "adjusted_r_squared": float(oof_r2),
         "variance_reduction_pct": float(var_red_pct),

@@ -29,6 +29,9 @@ from ablift.reporting import build_markdown_report
 from ablift.stats import (
     CupedSums,
     MultiCupedSums,
+    _centre_rows,
+    _multivariate_balance_diagnostics,
+    _pool_arms,
     compute_cross_fitted_cuped,
     compute_cuped_adjustment,
     compute_multivariate_cuped_adjustment,
@@ -276,30 +279,32 @@ class TestMultivariateOlsReferenceAndRobustness:
             noise_sd=0.8,
             seed=19,
         )
-        # Independent within-arm OLS reference
+        # Independent within-arm OLS reference, a slope per arm (Lin 2013)
         yc_c = y_by_arm["control"] - np.mean(y_by_arm["control"])
         yc_t = y_by_arm["treatment"] - np.mean(y_by_arm["treatment"])
         xc_c = x_by_arm["control"] - np.mean(x_by_arm["control"], axis=0)
         xc_t = x_by_arm["treatment"] - np.mean(x_by_arm["treatment"], axis=0)
 
-        xc_pool = np.vstack([xc_c, xc_t])
+        theta_ref, *_ = np.linalg.lstsq(xc_c, yc_c, rcond=None)
+        theta_t_ref, *_ = np.linalg.lstsq(xc_t, yc_t, rcond=None)
         yc_pool = np.concatenate([yc_c, yc_t])
-        theta_ref, *_ = np.linalg.lstsq(xc_pool, yc_pool, rcond=None)
         x_all = np.vstack([x_by_arm["control"], x_by_arm["treatment"]])
         x_pool_ref = np.mean(x_all, axis=0)
 
-        n_total = y_by_arm["control"].size + y_by_arm["treatment"].size
-        dof = n_total - 2
         p = 3
-        df_scale = dof / (dof - p)
+        n_c, n_t = y_by_arm["control"].size, y_by_arm["treatment"].size
 
         adj_c = y_by_arm["control"] - (x_by_arm["control"] - x_pool_ref) @ theta_ref
-        adj_t = y_by_arm["treatment"] - (x_by_arm["treatment"] - x_pool_ref) @ theta_ref
+        adj_t = y_by_arm["treatment"] - (x_by_arm["treatment"] - x_pool_ref) @ theta_t_ref
         s_yy_pool = float(yc_pool @ yc_pool)
         ss_raw_c = float(np.sum((adj_c - np.mean(adj_c)) ** 2))
         ss_raw_t = float(np.sum((adj_t - np.mean(adj_t)) ** 2))
         r2_ref = 1.0 - (ss_raw_c + ss_raw_t) / s_yy_pool
-        adj_r2_ref = 1.0 - (ss_raw_c + ss_raw_t) * df_scale / s_yy_pool
+        adj_r2_ref = (
+            1.0
+            - (ss_raw_c * (n_c - 1) / (n_c - 1 - p) + ss_raw_t * (n_t - 1) / (n_t - 1 - p))
+            / s_yy_pool
+        )
 
         # Hotelling T^2 / F joint balance reference
         d_mean = np.mean(x_by_arm["treatment"], axis=0) - np.mean(x_by_arm["control"], axis=0)
@@ -339,6 +344,7 @@ class TestMultivariateOlsReferenceAndRobustness:
         assert cuped["cross_fitted"] is False
         assert cuped["folds"] is None
         assert np.allclose(cuped["theta"], theta_ref, rtol=1e-10, atol=1e-10)
+        assert np.allclose(cuped["theta_by_arm"]["treatment"], theta_t_ref, rtol=1e-10, atol=1e-10)
         assert cuped["r_squared"] == pytest.approx(r2_ref, abs=1e-10)
         assert cuped["adjusted_r_squared"] == pytest.approx(adj_r2_ref, abs=1e-10)
         assert cuped["covariate_balance_p_value"] == pytest.approx(bal_p_ref, abs=1e-10)
@@ -1666,6 +1672,8 @@ class TestBalanceRobustness:
     def test_joint_balance_holds_when_an_arm_has_no_more_rows_than_covariates(
         self, sizes: tuple[int, ...], p: int
     ) -> None:
+        # Such an arm cannot fit its own CUPED slope, so the adjustment refuses it (below), but
+        # the balance check alone must still hold its level.
         rng = np.random.default_rng(4)
         reps, rejected = 1000, 0
         for _ in range(reps):
@@ -1673,9 +1681,24 @@ class TestBalanceRobustness:
                 ("control" if i == 0 else f"t{i}"): rng.standard_normal((n, p))
                 for i, n in enumerate(sizes)
             }
-            rejected += self._diag(x, folds=None)["covariate_balance_p_value"] < 0.05
+            origin = np.mean(np.vstack(list(x.values())), axis=0)
+            arms = [
+                _centre_rows(a, a == "control", np.zeros(len(v)), v, origin) for a, v in x.items()
+            ]
+            pooled = _pool_arms(arms)
+            balance_p, _ = _multivariate_balance_diagnostics(
+                arms[0], arms[1:], pooled.s_xx, pooled.n - len(arms)
+            )
+            rejected += balance_p < 0.05
         # Nominal at most 50 (Bonferroni); the unpooled covariance rejected 180 to 800.
         assert rejected <= 80, rejected
+
+    @pytest.mark.parametrize("folds", [None, 2])
+    def test_an_arm_too_small_for_its_own_slope_is_rejected(self, folds: int | None) -> None:
+        rng = np.random.default_rng(4)
+        x = {"control": rng.standard_normal((100, 3)), "t1": rng.standard_normal((4, 3))}
+        with pytest.raises(ValueError, match="variant 't1' has too many covariates"):
+            self._diag(x, folds=folds)
 
     def test_f_survival_matches_scipy(self) -> None:
         from ablift.stats import f_survival

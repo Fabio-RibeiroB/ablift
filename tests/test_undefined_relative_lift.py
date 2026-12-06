@@ -741,9 +741,12 @@ class CupedRelativeLiftBaselineTests(unittest.TestCase):
         rng = np.random.default_rng(7)
         n = 200
         # Control has slightly higher covariate mean so theta > 0 shifts adjusted control negative.
+        # Its outcomes are refunds and charges summing to exactly 0 that track the covariate: each
+        # arm has its own slope, so an all-zero control would not be adjusted at all.
         x_c = rng.normal(10.5, 2.0, size=n)
         x_t = rng.normal(10.0, 2.0, size=n)
-        y_c = np.zeros(n)
+        y_c = np.where(x_c > np.median(x_c), 1.0, -1.0)
+        assert y_c.sum() == 0.0
         y_t = 0.5 * x_t + rng.normal(0.0, 1.0, size=n)
 
         for method in METHODS:
@@ -787,7 +790,8 @@ class CupedRelativeLiftBaselineTests(unittest.TestCase):
                 if method == "bayesian":
                     payload["random_seed"] = 7
                 comp = _run_cli(payload)["comparisons"][0]
-                self.assertNotEqual(comp["control_rate"], 0.0)
+                # A control with no conversions has no slope of its own, so it stays at 0.
+                self.assertEqual(comp["control_rate"], 0.0)
                 for field in REL_FIELDS:
                     self.assertIsNone(comp[field], f"{method}: {field}={comp[field]!r}")
 
