@@ -12,8 +12,10 @@
 - [x] **W6:** Release v0.7.0 once this statistical wave lands
 - [x] **W7:** Input and numerical hardening — clean CLI errors on malformed workbooks/inputs, exact centered moments on high-offset row-level CUPED covariates, and dogfooding fixes from real messy exports
 - [x] **W8:** Sleek modular codebase — decompose the engine.py and cli.py monoliths into focused internal modules while preserving the 0.13s cold-start guard and schema_version 1
-- [ ] **W9:** High-leverage practitioner scale and planning workflows — promote deferred capabilities (such as ratio duration planning #40, warehouse-scale centered moments #35, or streaming ingestion #41) when validated by real experimentation demand and clean design
-- [ ] **W10:** Release v1.0.0 contract freeze — remove 0.x deprecation shims (doctor --json-output), lock the schema_version 1 agent contract, and graduate PyPI status to Production/Stable
+- [x] **W9:** Core statistical hardening & honest agent reporting — per-arm CUPED slopes & missing/winsorized covariates (#201, #207, #217), unified one-sided & non-inferiority guardrails (#210, #216), Fieller relative-lift intervals (#208), `--alpha`-driven Bayesian intervals (#198), labelled `recommendation.evidence` (#199), secondary-metric FDR & ratio components (#195, #200), and aligned data-quality gating (#215)
+- [x] **W10:** Practitioner planning, diagnostics & expanded designs — `--absolute-mde` & whole-week duration plans (#202, #214), cluster-randomized analysis & planning (#205), quantile metrics (#206), group-sequential Lan-DeMets alpha spending (#209), repeated A/A resampling (#203), and DiD leave-one-unit-out sensitivity (#204)
+- [ ] **W11:** Pre-1.0 statistical & decision polish — close remaining real-world edge cases (per-stratum SRM multiplicity #212, `bayesian_repeated_looks` #213, post-treatment CUPED covariate check #156, ROPE / minimum-meaningful-lift gating #157, and any high-value follow-ups from new designs)
+- [ ] **W12:** Release v1.0.0 contract freeze — remove 0.x deprecation shims (`doctor --json-output`, implicit `analyze` default), lock the `schema_version` 1 agent contract and PyPI/docs parity, and graduate PyPI status to Production/Stable once confident `ablift` is the most robust A/B testing CLI for agents and practitioners
 
 ## Reefs (Non-Goals & Drift Guardrails)
 
@@ -21,7 +23,7 @@
 - **R2:** Keep runtime dependencies lean and fast to start (`click`, `numpy`, lazy `openpyxl`). `scipy`, `statsmodels`, and `pandas` stay out of runtime (`scipy` and `statsmodels` remain independent test references).
 - **R3:** No web UI, hosted dashboard, warehouse connectors, or experiment assignment / feature flagging.
 - **R4:** Automated ship/wait/rollback recommendations stay opt-in.
-- **R5:** Deferred issues (#35, #40, #41) stay parked until deliberately promoted for a real workflow — completing a release wave does not auto-promote them.
+- **R5:** Deferred issues (#35, #40, #41, #145) stay parked until deliberately promoted for a real workflow — completing a release wave does not auto-promote them.
 - **R6:** No speculative library migrations or rewrites unless they preserve `schema_version` 1, cold-start speed, and install weight.
 - **R7:** Do not pile new subsystems into `engine.py` or `cli.py`, or add eager top-level imports that slow CLI cold start.
 - **R8:** Never silently degrade a requested adjustment or check into a no-op due to float cancellation or scale offsets, and never leak raw Python tracebacks on malformed user inputs.
