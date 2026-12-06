@@ -477,6 +477,24 @@ def test_cli_rejects_aggregated_table_and_default_method() -> None:
     assert code == 1 and "method 'fixed' only, got 'bayesian'" in out
 
 
+def test_cli_rejects_group_sequential(tmp_path: Path) -> None:
+    code, out = _cli(
+        str(EXAMPLES / "latency_rows.csv"),
+        "--method",
+        "group-sequential",
+        "--state",
+        str(tmp_path / "state.json"),
+        "--max-n-total",
+        "6000",
+        "--primary-metric",
+        "quantile",
+        "--quantile",
+        "0.95",
+    )
+    assert code == 1 and "method 'fixed' only, got 'group-sequential'" in out, out
+    assert not (tmp_path / "state.json").exists()
+
+
 def test_guardrail_example_matches_the_schemas() -> None:
     payload = json.loads((EXAMPLES / "latency_guardrail.json").read_text())
     assert not validate_json_schema(payload, get_schema("analyze-input"))
