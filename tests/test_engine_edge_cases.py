@@ -1204,8 +1204,8 @@ class PlanningEdgeCases(unittest.TestCase):
         self.assertGreaterEqual(plan.diagnostics["assurance_at_selected_day"], 0.8)
 
     def test_bayesian_zero_max_days(self):
-        plan = bayesian_duration_conversion(0.04, 0.1, 1000, max_days=0, sims=5)
-        self.assertIsNone(plan.estimated_days)
+        with self.assertRaisesRegex(ValueError, "max_days must be at least 1"):
+            bayesian_duration_conversion(0.04, 0.1, 1000, max_days=0, sims=5)
 
     def test_zero_mde_rejected(self):
         for fn in (fixed_horizon_duration_conversion, sequential_duration_conversion):

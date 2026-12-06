@@ -167,7 +167,7 @@ def test_duration_with_near_perfect_cuped_never_plans_below_power_minimum(method
         ]
     )
     assert result.exit_code == 0, result.output
-    n = json.loads(result.output)["n_per_variant"]
+    n = json.loads(result.stdout)["n_per_variant"]
     assert n >= 2
     power = _run(
         [

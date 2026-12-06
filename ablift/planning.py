@@ -352,6 +352,15 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
         raise ValueError("power must be in (0, 1).")
 
 
+def _validate_bayesian_targets(prob_threshold: float, assurance_target: float, max_days: int):
+    """Reject Bayesian plan knobs no plan can honour, with ``analyze``'s message and exit code."""
+    for name, value in (("prob_threshold", prob_threshold), ("assurance_target", assurance_target)):
+        if isinstance(value, bool) or not math.isfinite(value) or not 0 < value < 1:
+            raise ValueError(f"{name} must be in (0, 1).")
+    if isinstance(max_days, bool) or max_days < 1:
+        raise ValueError("max_days must be at least 1.")
+
+
 def _validate_cuped_r_squared(cuped_r_squared: float) -> float:
     if isinstance(cuped_r_squared, bool) or not isinstance(cuped_r_squared, (int, float)):
         raise ValueError(f"cuped_r_squared must be a number in [0, 1), got {cuped_r_squared!r}.")
@@ -491,7 +500,8 @@ def fixed_horizon_duration_conversion(
         ) ** 2
         if scaled:
             numerator *= vf
-        n_per_variant = int(math.ceil(numerator / (delta**2)))
+        # ablift power needs at least 2 per arm; a near-perfect CUPED R² can plan fewer.
+        n_per_variant = max(2, int(math.ceil(numerator / (delta**2))))
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
@@ -772,6 +782,7 @@ def bayesian_duration_conversion(
     absolute_mde: float | None = None,
     cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
+    _validate_bayesian_targets(prob_threshold, assurance_target, max_days)
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     vf, scaled = _variance_factor(r2, cluster_design)
@@ -1102,6 +1113,7 @@ def bayesian_duration_arpu(
     cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Simulation-based Bayesian assurance for ARPU using the Normal-Inverse-Gamma posterior."""
+    _validate_bayesian_targets(prob_threshold, assurance_target, max_days)
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     mu_control, mu_treatment, _, sd = _arpu_effect(
