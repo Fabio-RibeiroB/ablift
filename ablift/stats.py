@@ -900,6 +900,23 @@ def _variance_reduction_pct(arms: Sequence[_CentredArm], arm_stats: dict[str, Cu
     return min((1.0 - adjusted / unadjusted) * 100.0, 100.0)
 
 
+# Share of the outcome's within-arm variance that CUPED covariates may remove before they look
+# like the outcome itself or a value measured after assignment (issue #156). Pre-experiment
+# covariates remove about half (Deng, Xu, Kohavi & Walker 2013); at 0.99 the residual standard
+# deviation is a tenth of the outcome's, a correlation of 0.995 for one covariate.
+COVARIATE_LEAKAGE_R_SQUARED = 0.99
+
+
+def _covariate_leakage_suspected(residual_ss: float, pooled_s_yy: float) -> bool:
+    """Whether the covariates leave at most 1% of the outcome's within-arm variance.
+
+    ``residual_ss`` sums the arms' adjusted sums of squares on ``n - 1`` degrees of freedom
+    (see :func:`_residual_ss`; out-of-fold when cross-fitted), so slopes fitted on few rows do
+    not count as explained variance. ``pooled_s_yy`` must be above its rounding bound.
+    """
+    return bool(residual_ss <= (1.0 - COVARIATE_LEAKAGE_R_SQUARED) * pooled_s_yy)
+
+
 def _control_theta(arms: Sequence[_CentredArm], thetas: Sequence[np.ndarray]) -> np.ndarray:
     return next(
         (theta for arm, theta in zip(arms, thetas, strict=True) if arm.is_control), thetas[0]
@@ -1155,6 +1172,7 @@ def _adjust_univariate(
 
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
+    total_residual_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
@@ -1166,7 +1184,8 @@ def _adjust_univariate(
         s_yy, s_xx, s_xy = arm.s_yy, float(arm.s_xx[0, 0]), float(arm.s_xy[0])
         adj_mean = arm.y_mean - theta * (float(arm.x_offset[0]) - pool_offset)
         adj_ss_raw = max(s_yy - 2.0 * theta * s_xy + (theta * theta) * s_xx, 0.0)
-        adj_ss = _residual_ss(arm, adj_ss_raw, rank) + extra * (n - 1)
+        residual_ss = _residual_ss(arm, adj_ss_raw, rank)
+        adj_ss = residual_ss + extra * (n - 1)
         adj_var = adj_ss / (n - 1)
         x_var = s_xx / (n - 1)
         theta_x_se = abs(theta) * math.sqrt(x_var / n) if theta != 0.0 and x_var > 0.0 else 0.0
@@ -1182,6 +1201,7 @@ def _adjust_univariate(
             c_spread,
         )
         total_adj_ss += adj_ss_raw
+        total_residual_ss += residual_ss
 
         if arm.is_control:
             control = arm
@@ -1191,9 +1211,11 @@ def _adjust_univariate(
     if y_has_var and any(ranks):
         r_squared = min(max(1.0 - total_adj_ss / pooled_s_yy, 0.0), 1.0)
         var_red_pct = _variance_reduction_pct(arms, arm_stats)
+        leakage = _covariate_leakage_suspected(total_residual_ss, pooled_s_yy)
     else:
         r_squared = 0.0
         var_red_pct = 0.0
+        leakage = False
 
     # Pre-experiment covariate balance check (Bonferroni-adjusted across treatments).
     min_balance_p = 1.0
@@ -1228,6 +1250,7 @@ def _adjust_univariate(
         "pooled_covariate_mean": float(origin[0] + pool_offset),
         "covariate_balance_p_value": float(min_balance_p),
         "covariate_imbalanced": bool(min_balance_p < 0.001),
+        "covariate_leakage_suspected": leakage,
     }
     return arm_stats, diagnostics
 
@@ -1829,10 +1852,12 @@ def _adjust_multivariate(
         r_squared = min(max(1.0 - total_adj_ss_raw / pooled_s_yy, 0.0), 1.0)
         adjusted_r_squared = 1.0 - total_adj_ss / pooled_s_yy
         var_red_pct = _variance_reduction_pct(arms, arm_stats)
+        leakage = _covariate_leakage_suspected(total_adj_ss, pooled_s_yy)
     else:
         r_squared = 0.0
         adjusted_r_squared = 0.0
         var_red_pct = 0.0
+        leakage = False
 
     min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
         control, treatments, pooled_s_xx, pooled_dof
@@ -1866,6 +1891,7 @@ def _adjust_multivariate(
         "pooled_covariate_mean": [float(m) for m in x_pool],
         "covariate_balance_p_value": float(min_balance_p),
         "covariate_imbalanced": bool(min_balance_p < 0.001),
+        "covariate_leakage_suspected": leakage,
         "covariates": per_cov_diag,
     }
     return arm_stats, diagnostics
@@ -1994,6 +2020,10 @@ def compute_cross_fitted_cuped(
     control_terms = _control_terms(arms, thetas, total_n)
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
+    # Each fold adjusts about its own training means, which shifts every residual in that fold
+    # by the same constant. That shift is cross-fitting noise, not outcome the covariates
+    # missed, so the leakage check sums residuals centred within each validation fold.
+    total_within_fold_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
@@ -2022,6 +2052,16 @@ def compute_cross_fitted_cuped(
             control_spread=c_spread,
         )
         total_adj_ss += oof_ss
+        if n_k > n_folds:
+            within_ss = 0.0
+            for f in range(n_folds):
+                _, fold_c = _centre_values(y_adj[fold_ids[arm.name] == f])
+                within_ss += float(fold_c @ fold_c)
+            # Centring each fold spends one degree of freedom per fold; rescale to n - 1
+            # like the pooled outcome sum of squares it is compared with.
+            total_within_fold_ss += within_ss * (n_k - 1) / (n_k - n_folds)
+        else:
+            total_within_fold_ss += oof_ss
 
         if arm.is_control:
             control = arm
@@ -2036,10 +2076,12 @@ def compute_cross_fitted_cuped(
         oof_r2 = 1.0 - total_adj_ss / pooled_s_yy
         r_squared = min(max(oof_r2, 0.0), 1.0)
         var_red_pct = _variance_reduction_pct(arms, arm_stats)
+        leakage = _covariate_leakage_suspected(total_within_fold_ss, pooled_s_yy)
     else:
         oof_r2 = 0.0
         r_squared = 0.0
         var_red_pct = 0.0
+        leakage = False
 
     min_balance_p, per_cov_balance_p = _multivariate_balance_diagnostics(
         control, treatments, pooled_s_xx, total_n - n_arms
@@ -2073,6 +2115,7 @@ def compute_cross_fitted_cuped(
         "pooled_covariate_mean": float(x_pool[0]) if p == 1 else [float(m) for m in x_pool],
         "covariate_balance_p_value": float(min_balance_p),
         "covariate_imbalanced": bool(min_balance_p < 0.001),
+        "covariate_leakage_suspected": leakage,
         "covariates": per_cov_diag,
     }
     return arm_stats, diagnostics

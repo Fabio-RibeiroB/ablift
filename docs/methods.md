@@ -312,7 +312,7 @@ printf 'variant,visitors,conversions\ncontrol,20000,800\ntreatment,20000,805\n' 
   - `aa_check.unit_checks_passed`: `true` when `--columns ...,unit=` checks find no `duplicate_units` or `cross_arm_units`, `false` when either fires, and `null` when no `unit=` column was provided (`blank_unit_ids` alone does not fail `--aa`).
   - `aa_check.flagged_variants`: treatments showing an unexpected difference from control. For `fixed` and `sequential`, this lists variants with `significant: true`. For `bayesian`, it lists variants where `probability_beats_control >= 1 - alpha/2` or `<= alpha/2` (at default `alpha = 0.05`, `>= 0.975` or `<= 0.025`), that is, whose `(1 - alpha)` credible interval excludes 0 (up to Monte Carlo resolution), without flagging exact zero-difference zero-width intervals (`absolute_lift == 0`, `ci_low == 0`, `ci_high == 0`).
   - `aa_check.null_preserved`: `true` when `flagged_variants` is empty.
-  - `aa_check.passed`: `true` when `srm_passed`, `srm_failed_strata` is empty, `null_preserved`, `covariate_balanced` is not `false`, and `unit_checks_passed` is not `false`.
+  - `aa_check.passed`: `true` when `srm_passed`, `srm_failed_strata` is empty, `null_preserved`, `covariate_balanced` is not `false`, `unit_checks_passed` is not `false`, and `covariate_leakage_suspected` is not in `risk_flags` (see [Covariate leakage check](#covariate-leakage-check)).
 - **Failure handling:** when `aa_check.passed` is `false`, `aa_validation_failed` is added to `risk_flags`. The command still exits `0` on valid input (consistent with `ablift srm`), so inspect `aa_check.passed`.
 - **Disabled recommendations and incompatible flags:** `--aa` forces `recommendation` to `null` (even if the input JSON or `pyproject.toml` enabled `decision_policy`), and exits `2` if combined with `--validate-only`, `--state`, `--force`, `--recommend` / `--no-recommend`, `--prob-threshold`, `--max-expected-loss`, or `--max-relative-expected-loss`.
 
@@ -409,4 +409,18 @@ $$\bar{Y}^{\text{adj}}_k = \bar{Y}_k - \hat{\theta}_k^\top \bigl(\bar{X}_k - \ba
 printf 'variant,outcome,pre_spend,pre_sessions\ncontrol,12.0,10.0,3\ncontrol,20.0,18.0,6\ncontrol,8.0,7.0,2\ncontrol,15.0,14.0,5\ncontrol,11.0,9.5,3\ncontrol,19.0,17.0,5\ntreatment,14.0,10.5,3\ntreatment,22.0,17.5,6\ntreatment,10.0,7.5,2\ntreatment,17.0,13.5,5\ntreatment,13.0,10.0,3\ntreatment,21.0,17.0,5\n' \
   | ablift analyze - --method fixed --covariate-column pre_spend,pre_sessions --cuped-folds 3
 ```
+
+### Covariate leakage check
+
+CUPED only leaves the treatment effect alone when every covariate was fixed before assignment. A covariate measured afterwards (the outcome column itself, the same metric over a window that overlaps the experiment, anything the treatment can move) carries the effect, so adjusting for it removes the effect along with the noise: the lift moves toward 0 inside an interval that is far too narrow.
+
+`ablift` cannot see when a column was measured, but a copy of the outcome shows in how much it explains. Pre-experiment covariates typically remove up to about half of the outcome's variance (Deng et al., 2013). When the covariates leave at most 1% of the pooled within-arm outcome variance,
+
+$$\sum_k \mathrm{RSS}_k \, \frac{n_k - 1}{n_k - 1 - r_k} \le 0.01 \sum_k S_{YY,k}$$
+
+(with each arm's degrees-of-freedom correction, so slopes fitted on a few rows do not count as explained variance; out-of-fold residuals with `--cuped-folds`), `ablift` sets `cuped.covariate_leakage_suspected: true` and adds `covariate_leakage_suspected` to `risk_flags`. Like `covariate_imbalance`, the flag makes an opted-in recommendation `investigate_data_quality` and fails `--aa`. The estimates are still reported, and the Markdown report carries a warning.
+
+- **What the threshold means:** an $R^2$ of 0.99 is a residual standard deviation one tenth of the outcome's, or a within-arm correlation of about 0.995 for one covariate.
+- **What it misses:** it measures explained variance, not timing. A post-assignment covariate that explains less than 99% passes this check (the balance check above still catches one that differs between arms), so the flag's absence does not show the covariate is safe.
+- **When a genuine covariate trips it:** the pre-period value of a slow-moving stock metric (account balance, lifetime spend) can explain more than 99% of its later value. Analyse the change from the pre-period value as the outcome, without the covariate, which is nearly as precise at that correlation.
 
