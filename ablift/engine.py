@@ -22,6 +22,7 @@ from .decision import (
     evaluate_guardrails,
     evaluate_secondary_metrics,
     expected_loss_cutoff,
+    guardrail_is_inconclusive,
     recommend,
 )
 from .frequentist import _apply_correction as _apply_correction
@@ -464,12 +465,19 @@ def _analyze(
         data_risk_flags.append("srm_detected")
     if not guardrails_passed:
         global_failed = any(g.variant is None and not g.passed for g in guardrail_results)
-        blocked = {g.variant for g in guardrail_results if g.variant is not None and not g.passed}
+        inconclusive = any(guardrail_is_inconclusive(g) for g in guardrail_results)
+        blocked = {
+            g.variant
+            for g in guardrail_results
+            if g.variant is not None and not g.passed and not guardrail_is_inconclusive(g)
+        }
         all_blocked = len(blocked) >= len(comparisons)
-        if global_failed or all_blocked or not blocked:
+        if global_failed or all_blocked or not (blocked or inconclusive):
             data_risk_flags.append("guardrail_failure")
-        else:
+        elif blocked:
             data_risk_flags.append("some_variants_guardrail_failure")
+        if inconclusive:
+            data_risk_flags.append("guardrail_inconclusive")
 
     if cuped_diag is not None:
         input_interpretation["cuped"] = cuped_diag

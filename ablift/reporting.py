@@ -252,6 +252,12 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
                 f"- **Decision**: Stop and roll back — {subject} performed significantly "
                 f"worse than `{result.control_variant}`."
             )
+        if "guardrail_inconclusive" in rec.risk_flags:
+            held = "Keep running" if action == "continue_collecting_data" else "Do not ship yet"
+            return (
+                f"- **Decision**: {held} — the leading treatment's non-inferiority "
+                "guardrail is inconclusive."
+            )
         if action == "continue_collecting_data":
             return "- **Decision**: Keep running — not enough evidence yet to call a winner."
         if action == "do_not_ship":
@@ -650,12 +656,22 @@ def _exec_data_quality_bullet(result: AnalysisResult) -> str:
         failed = [
             f"`{g.name}` (`{g.variant}`)" if g.variant is not None else f"`{g.name}`"
             for g in result.guardrails
-            if not g.passed
+            if not g.passed and g.outcome != "inconclusive"
+        ]
+        inconclusive = [
+            f"`{g.name}` (`{g.variant}`)"
+            for g in result.guardrails
+            if not g.passed and g.outcome == "inconclusive"
         ]
         noun = "guardrail" if total_guardrails == 1 else "guardrails"
         if failed:
             parts.append(f"{len(failed)} of {total_guardrails} {noun} failed ({', '.join(failed)})")
-        else:
+        if inconclusive:
+            parts.append(
+                f"{len(inconclusive)} of {total_guardrails} {noun} inconclusive "
+                f"({', '.join(inconclusive)})"
+            )
+        if not failed and not inconclusive:
             parts.append("guardrail check failed")
 
     if result.risk_flags:
@@ -809,6 +825,8 @@ def _guardrail_lines(guardrails: list[GuardrailResult], method: str) -> list[str
         entry = [header]
         if g.mode != "threshold":
             entry.append(f"  - mode: `{g.mode}`")
+        if g.test is not None:
+            entry.append(f"  - test: `{g.test}`, outcome: `{g.outcome}`")
         entry.extend(
             [
                 f"  - direction: `{g.direction}`",

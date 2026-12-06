@@ -38,6 +38,12 @@ class GuardrailInput:
     # mSPRT mixing scale for this statistical guardrail, in its metric's unit; None means the
     # default for its own data. Never the primary metric's sequential_tau.
     sequential_tau: float | None = None
+    # Statistical guardrails only: "harm" (the default when None) fails on a proven
+    # regression; "non_inferiority" passes only when the data rule one out (issue #172).
+    test: str | None = None
+
+
+GUARDRAIL_TESTS = ("harm", "non_inferiority")
 
 
 @dataclass
@@ -258,6 +264,10 @@ class GuardrailResult:
     variant: str | None = None
     mode: str = "threshold"
     comparison: ComparisonResult | None = None
+    # Statistical guardrails only: the test that set ``passed`` and what the data showed,
+    # "regressed", "non_inferior" or "inconclusive" (issue #172).
+    test: str | None = None
+    outcome: str | None = None
 
 
 @dataclass

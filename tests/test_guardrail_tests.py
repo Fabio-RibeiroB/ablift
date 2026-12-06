@@ -1,18 +1,25 @@
-"""Statistical guardrail tests: one harm-test level for every method (issue #173), checked
-against statsmodels, scipy and closed forms."""
+"""Statistical guardrail tests: the opt-in non-inferiority test (issue #172) and one harm-test
+level for every method (issue #173), checked against statsmodels, scipy and closed forms."""
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from typing import Any
 
+import numpy as np
 import pytest
-from scipy import stats
+from click.testing import CliRunner
+from scipy import integrate, stats
+from statsmodels.stats.proportion import confint_proportions_2indep
 
+from ablift.cli import cli
 from ablift.decision import guardrail_test_level
-from ablift.engine import analyze, parse_payload
+from ablift.engine import analyze, compute_input_hash, parse_payload
 from ablift.models import AnalysisResult
+from ablift.reporting import build_markdown_report
+from ablift.schemas import build_analyze_input_schema, build_analyze_output_schema
 
 METHODS = ["fixed", "sequential", "bayesian"]
 
@@ -113,6 +120,266 @@ def two_arm_payload(
     }
 
 
+# --- Issue #172: non-inferiority ---------------------------------------------------------
+
+
+def test_issue_172_example_still_passes_the_default_harm_test() -> None:
+    """Existing guardrails keep their behaviour: no proven regression, so it passes."""
+    result = run(issue_172_payload())
+    (g,) = result.guardrails
+    assert g.passed and g.test == "harm"
+    # The harm test passes, but the data do not rule out the 20% rise either.
+    assert g.outcome == "inconclusive"
+    assert g.reason.startswith("No statistically significant regression beyond 5.00%")
+    assert result.recommendation is not None
+    assert result.recommendation.action == "ship_treatment"
+
+
+@pytest.mark.parametrize(
+    ("method", "action"),
+    [
+        ("fixed", "do_not_ship"),
+        ("sequential", "continue_collecting_data"),
+        ("bayesian", "continue_collecting_data"),
+    ],
+)
+def test_issue_172_example_is_inconclusive_under_non_inferiority(method: str, action: str) -> None:
+    payload = issue_172_payload(method, test="non_inferiority")
+    if method == "bayesian":
+        payload["decision_policy"] = {"enabled": True, "bayes_prob_beats_control": 0.95}
+    result = run(payload)
+    (g,) = result.guardrails
+    assert not g.passed and g.test == "non_inferiority" and g.outcome == "inconclusive"
+    assert g.reason.startswith("Inconclusive: no statistically significant regression")
+    assert not result.guardrails_passed
+    # Inconclusive holds the ship decision instead of reading as a failed guardrail.
+    assert "guardrail_inconclusive" in result.risk_flags
+    assert "guardrail_failure" not in result.risk_flags
+    rec = result.recommendation
+    assert rec is not None and rec.action == action
+    assert "guardrail_inconclusive" in rec.risk_flags
+    assert "crash_rate" in rec.rationale
+    report = build_markdown_report(result)
+    assert "non-inferiority guardrail is inconclusive" in report
+    assert "1 of 1 guardrail inconclusive" in report
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("direction", ["decrease", "increase"])
+def test_non_inferiority_passes_when_the_data_rule_out_the_margin(
+    method: str, direction: str
+) -> None:
+    # 200,000 users per arm and equal rates: the margin of 20% of 2% is ~9 standard errors.
+    payload = two_arm_payload(
+        method,
+        (4000, 200_000),
+        (4000, 200_000),
+        direction=direction,
+        max_relative_change=0.2,
+        test="non_inferiority",
+    )
+    payload["decision_policy"] = {"enabled": True}
+    result = run(payload)
+    (g,) = result.guardrails
+    assert g.passed and g.outcome == "non_inferior", g.reason
+    assert g.reason.startswith("Non-inferior within 20.00%")
+    assert "guardrail_inconclusive" not in result.risk_flags
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_non_inferiority_fails_on_a_proven_regression(method: str) -> None:
+    payload = two_arm_payload(method, (4000, 200_000), (5000, 200_000), test="non_inferiority")
+    result = run(payload)
+    (g,) = result.guardrails
+    assert not g.passed and g.outcome == "regressed"
+    assert g.reason.startswith("Statistically significant regression")
+    assert "guardrail_failure" in result.risk_flags
+    assert "guardrail_inconclusive" not in result.risk_flags
+
+
+@pytest.mark.parametrize("direction", ["decrease", "increase"])
+@pytest.mark.parametrize("treatment", [3900, 3960, 4000, 4040, 4100, 4300])
+def test_fixed_non_inferiority_matches_the_statsmodels_newcombe_bound(
+    direction: str, treatment: int
+) -> None:
+    """Non-inferiority at one-sided alpha is the 1 - 2 alpha two-sided interval (Schuirmann)."""
+    n, alpha, limit = 100_000, 0.05, 0.05
+    payload = two_arm_payload(
+        "fixed",
+        (4000, n),
+        (treatment, n),
+        direction=direction,
+        max_relative_change=limit,
+        alpha=alpha,
+        test="non_inferiority",
+    )
+    (g,) = run(payload).guardrails
+    low, high = confint_proportions_2indep(
+        treatment, n, 4000, n, method="newcomb", compare="diff", alpha=2 * alpha
+    )
+    assert g.comparison is not None
+    assert (g.comparison.ci_low, g.comparison.ci_high) == pytest.approx((low, high), rel=1e-9)
+    margin = limit * 4000 / n
+    safe = high < margin if direction == "decrease" else low > -margin
+    regressed = low > margin if direction == "decrease" else high < -margin
+    assert g.passed == safe
+    assert g.outcome == ("regressed" if regressed else "non_inferior" if safe else "inconclusive")
+
+
+def test_fixed_arpu_non_inferiority_matches_the_one_sided_welch_bound() -> None:
+    n, mean, sd = 4000, 10.0, 8.0
+    rng = np.random.default_rng(7)
+    control, treatment = rng.normal(mean, sd, n), rng.normal(mean + 0.1, sd, n)
+
+    def arm(name: str, x: np.ndarray) -> dict[str, Any]:
+        return {"name": name, "visitors": n, "revenue_sum": x.sum(), "revenue_sum_squares": x @ x}
+
+    payload = {
+        "method": "fixed",
+        "variants": [
+            {"name": "control", "is_control": True, "visitors": n, "conversions": 100},
+            {"name": "treatment", "visitors": n, "conversions": 100},
+        ],
+        "guardrails": [
+            {
+                "name": "latency",
+                "metric": "arpu",
+                "direction": "decrease",
+                "max_relative_change": 0.05,
+                "test": "non_inferiority",
+                "variants": [arm("control", control), arm("treatment", treatment)],
+            }
+        ],
+    }
+    (g,) = run(payload).guardrails
+    welch = stats.ttest_ind(treatment, control, equal_var=False)
+    upper = welch.confidence_interval(confidence_level=0.95).high
+    one_sided = stats.ttest_ind(treatment, control, equal_var=False, alternative="less")
+    upper_one_sided = one_sided.confidence_interval(confidence_level=0.95).high
+    assert g.comparison is not None
+    assert g.comparison.ci_high == pytest.approx(upper_one_sided, rel=1e-9)
+    assert g.comparison.ci_high < upper  # tighter than the two-sided 95% bound
+    margin = 0.05 * control.mean()
+    assert g.passed == (upper_one_sided < margin)
+
+
+def _beta_prob_diff_above(a: tuple[int, int], b: tuple[int, int], margin: float) -> float:
+    """P(p_t - p_c > margin) under Beta(1 + x, 1 + n - x) posteriors, by quadrature."""
+    post_c = stats.beta(1 + a[0], 1 + a[1] - a[0])
+    post_t = stats.beta(1 + b[0], 1 + b[1] - b[0])
+    lo, hi = post_c.ppf(1e-12), post_c.ppf(1 - 1e-12)
+    value, _ = integrate.quad(lambda p: post_c.pdf(p) * post_t.sf(p + margin), lo, hi, limit=200)
+    return value
+
+
+def test_bayesian_non_inferiority_reads_the_posterior_probability() -> None:
+    control, treatment = (100, 5000), (120, 5000)
+    (g,) = run(issue_172_payload("bayesian", test="non_inferiority")).guardrails
+    shown = re.search(r"P\(regressed > 5\.00%\)=([0-9.]+)", g.reason)
+    assert shown is not None
+    margin = 0.05 * (control[0] / control[1])
+    # The margin uses the posterior mean of the control, close to the observed rate.
+    assert float(shown.group(1)) == pytest.approx(
+        _beta_prob_diff_above(control, treatment, margin), abs=0.02
+    )
+
+
+@pytest.mark.parametrize("method", ["fixed", "sequential"])
+def test_inconclusive_loser_does_not_hold_a_safe_winner(method: str) -> None:
+    payload = {
+        "method": method,
+        "variants": [
+            {"name": "control", "is_control": True, "visitors": 200_000, "conversions": 8000},
+            {"name": "v1", "visitors": 200_000, "conversions": 8000},
+            {"name": "v2", "visitors": 200_000, "conversions": 9000},
+        ],
+        "guardrails": [
+            {
+                "name": "errors",
+                "metric": "conversion_rate",
+                "direction": "decrease",
+                "max_relative_change": 0.2,
+                "test": "non_inferiority",
+                "variants": [
+                    {"name": "control", "conversions": 4000},
+                    {"name": "v1", "visitors": 2000, "conversions": 40},
+                    {"name": "v2", "conversions": 4000},
+                ],
+            }
+        ],
+        "decision_policy": {"enabled": True},
+    }
+    result = run(payload)
+    outcomes = {g.variant: g.outcome for g in result.guardrails}
+    assert outcomes == {"v1": "inconclusive", "v2": "non_inferior"}
+    assert result.recommendation is not None
+    assert result.recommendation.action == "ship_v2"
+    assert "guardrail_inconclusive" in result.risk_flags
+
+
+def test_srm_stop_labels_an_inconclusive_guardrail_as_inconclusive() -> None:
+    payload = issue_172_payload(test="non_inferiority")
+    payload["variants"][1]["visitors"] = 6000
+    payload["guardrails"][0]["variants"][1]["visitors"] = 6000
+    rec = run(payload).recommendation
+    assert rec is not None and rec.action == "investigate_data_quality"
+    assert rec.risk_flags == ["srm_detected", "guardrail_inconclusive"]
+
+
+def test_test_is_rejected_on_a_threshold_guardrail() -> None:
+    payload = issue_172_payload()
+    payload["guardrails"] = [
+        {
+            "name": "latency",
+            "control": 1.0,
+            "treatment": 1.0,
+            "direction": "decrease",
+            "max_relative_change": 0.05,
+            "test": "non_inferiority",
+        }
+    ]
+    with pytest.raises(ValueError, match="'test' requires 'variants'"):
+        run(payload)
+
+
+def test_unknown_test_exits_1(tmp_path) -> None:
+    path = tmp_path / "in.json"
+    path.write_text(json.dumps(issue_172_payload(test="equivalence")))
+    result = CliRunner().invoke(cli, ["analyze", str(path), "--no-config"])
+    assert result.exit_code == 1
+    assert "test" in result.output
+
+
+def test_schema_documents_the_test_and_outcome() -> None:
+    defs = build_analyze_input_schema()["$defs"]
+    test = defs["StatisticalGuardrailInput"]["properties"]["test"]
+    assert test["enum"] == ["harm", "non_inferiority", None]
+    assert "test" not in defs["ThresholdGuardrailInput"]["properties"]
+    output = build_analyze_output_schema()["$defs"]["GuardrailResult"]["properties"]
+    assert output["outcome"]["enum"] == ["regressed", "non_inferior", "inconclusive", None]
+
+
+def test_input_hash_ignores_an_unset_test() -> None:
+    plain = compute_input_hash(parse_payload(issue_172_payload()))
+    assert plain == compute_input_hash(parse_payload(issue_172_payload(test=None)))
+    assert plain != compute_input_hash(parse_payload(issue_172_payload(test="non_inferiority")))
+
+
+def test_threshold_guardrails_have_no_test_or_outcome() -> None:
+    payload = issue_172_payload()
+    payload["guardrails"] = [
+        {
+            "name": "latency",
+            "control": 1.0,
+            "treatment": 1.0,
+            "direction": "decrease",
+            "max_relative_change": 0.05,
+        }
+    ]
+    (g,) = run(payload).guardrails
+    assert g.test is None and g.outcome is None
+
+
 # --- Issue #173: one harm-test level -----------------------------------------------------
 
 
@@ -205,5 +472,7 @@ def test_guardrail_level_is_alpha_capped_at_one_half(alpha: float) -> None:
     assert guardrail_test_level(alpha) == min(alpha, 0.5)
     for method in METHODS:
         payload = two_arm_payload(method, (4000, 100_000), (4100, 100_000), alpha=alpha)
+        payload["guardrails"][0]["test"] = "non_inferiority"
         (g,) = run(payload).guardrails
-        assert g.comparison is not None
+        # Harm and non-inferiority can never both be shown.
+        assert g.outcome in {"regressed", "non_inferior", "inconclusive"}

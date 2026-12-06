@@ -42,23 +42,27 @@ ablift analyze examples/conversion_multivariant.csv --method sequential --correc
 
 ## Statistical guardrails
 
-A statistical guardrail compares each treatment arm with control on its own metric and fails when the data show that the metric moved beyond the margin, `max_relative_change * |control|`, in the bad direction (up for `direction: "decrease"`, down for `"increase"`). Every method tests at the same level: one-sided `alpha` for each arm, with no correction across the guardrail's arms or across guardrails. `alpha` above 0.5 is capped at 0.5, where the one-sided bound reaches the point estimate.
+A statistical guardrail compares each treatment arm with control on its own metric and asks whether the metric moved beyond the margin, `max_relative_change * |control|`, in the bad direction (up for `direction: "decrease"`, down for `"increase"`). Every method tests at the same level: one-sided `alpha` for each arm, with no correction across the guardrail's arms or across guardrails. `alpha` above 0.5 is capped at 0.5, where the one-sided bound reaches the point estimate.
 
-For `direction: "decrease"` (mirror the signs for `"increase"`), a guardrail fails when:
+Each guardrail result carries an `outcome`, whatever its `test`. For `direction: "decrease"` (mirror the signs for `"increase"`):
 
-| method | the guardrail fails when |
-|---|---|
-| `fixed`, `sequential` | the interval's lower bound is above the margin |
-| `bayesian` | `P(treatment - control > margin) >= 1 - alpha` |
+| method | `regressed` | `non_inferior` |
+|---|---|---|
+| `fixed`, `sequential` | the interval's lower bound is above the margin | the interval's upper bound is below the margin |
+| `bayesian` | `P(treatment - control > margin) >= 1 - alpha` | `P(treatment - control > margin) <= alpha` |
 
-Too little data to prove a regression passes, so noisy small samples do not block shipping, but "passed" does not mean "shown not to be worse".
+Anything else is `inconclusive`. The guardrail's `test` sets `passed`:
+
+- `"harm"` (the default) passes unless the outcome is `regressed`. Too little data to prove a regression passes, so noisy small samples do not block shipping, but "passed" does not mean "shown not to be worse".
+- `"non_inferiority"` passes only when the outcome is `non_inferior`, the standard non-inferiority test (FDA 2016). An `inconclusive` guardrail is not passed, but it does not block its variant like a regression: it adds `guardrail_inconclusive` to `risk_flags` and, with `--recommend`, holds the decision when that variant would have shipped (`continue_collecting_data` for `sequential` and `bayesian`, which can collect more data; `do_not_ship` for `fixed`, which has had its one look). An inconclusive guardrail on another arm does not hold a winner whose own guardrails passed.
 
 Details:
 
-- **The interval:** for `fixed` and `sequential`, the guardrail's `comparison` is the uncorrected two-sided interval at `1 - 2 * alpha` (90% at the default `alpha`), so each bound is the one-sided bound at `alpha`. Its `p_value` is the uncorrected two-sided p-value. When the margin is 0 the guardrail reads that p-value against `2 * alpha` in the harm direction, which is the one-sided test at `alpha` because the z, t and mSPRT tests are symmetric, and its `reason` says so. Fisher's exact test (sparse `fixed` conversion tables) is not symmetric, so it uses the one-sided Fisher p-value against `alpha` instead.
+- **The interval:** for `fixed` and `sequential`, the guardrail's `comparison` is the uncorrected two-sided interval at `1 - 2 * alpha` (90% at the default `alpha`), so each bound is the one-sided bound at `alpha`: the harm test reads one, non-inferiority the other. This is the two one-sided tests (TOST) correspondence of Schuirmann (1987). Its `p_value` is the uncorrected two-sided p-value. When the margin is 0 the harm test reads that p-value against `2 * alpha` in the harm direction, which is the one-sided test at `alpha` because the z, t and mSPRT tests are symmetric, and its `reason` says so. Fisher's exact test (sparse `fixed` conversion tables) is not symmetric, so it uses the one-sided Fisher p-value against `alpha` instead.
 - **Sequential:** the bounds are those of the two-sided mSPRT confidence sequence at `2 * alpha`. Splitting the normal mixture into its two half-normal mixtures and applying Ville's inequality bounds each one-sided error, over all looks, by `alpha / (1 - alpha)` (0.053 at `alpha = 0.05`), for a normal statistic with known variance. That bound is asymptotic here, since the variance is estimated. Under discrete looks the error was below `alpha` in simulation at `alpha = 0.05`: 0.001 to 0.034 over 2,000 looks at a margin of 0, depending on `sequential_tau`.
 - **Bayesian:** the verdict reads the posterior probability above, not the interval in `comparison`, which is the two-sided `1 - alpha` credible interval. The decision policy's `bayes_prob_beats_control` is a ship threshold and does not move the guardrail.
 - **Why per arm and uncorrected:** a guardrail's verdict on an arm only blocks or holds that arm, and for a guardrail the costly error is the missed regression. Correcting across arms (the Bonferroni rule ablift used before) made each arm's check less sensitive as arms were added, and put fixed and sequential runs at `alpha / (2m)` in the harm direction against `alpha` for Bayesian runs. Schultzberg, Ankargren & Frånberg (2024) argue the same for guardrails across metrics: leave their false-positive rate uncorrected and correct their power. The price is that, with `m` treatments, the chance that at least one arm falsely fails grows towards `m * alpha`.
+- **Planning a non-inferiority guardrail:** non-inferiority only works when the guardrail is powered for its margin. With no true difference, the one-sided test at `alpha` has about the power of a two-sided test at `2 * alpha` to detect the margin, so `ablift power --method fixed --alpha <2 * alpha> --relative-mde <max_relative_change> --baseline-rate <guardrail control rate> --n-per-variant <n>` gives its power (or, without `--relative-mde`, the smallest margin it can rule out). Keep `--n-variants 2`, since guardrail tests are not corrected across arms; use `--method sequential` with the guardrail's `sequential_tau` for sequential runs.
 
 ## Sequential looks (`--state`)
 
