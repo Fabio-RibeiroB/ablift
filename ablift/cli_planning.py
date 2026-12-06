@@ -561,6 +561,8 @@ def duration(
             "schema_version": SCHEMA_VERSION,
             "method": plan.method,
             "estimated_days": plan.estimated_days,
+            "recommended_weeks": plan.recommended_weeks,
+            "recommended_days": plan.recommended_days,
             "n_per_variant": plan.n_per_variant,
             "n_by_variant": plan.n_by_variant,
             "n_total": plan.n_total,
