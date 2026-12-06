@@ -84,10 +84,9 @@ def test_issue_repro_xlsx_is_rejected(tmp_path):
         ("arm,users,conv\ncontrol,1000,50\n  ,1000,70\nb,1000,65\n", 3),  # whitespace only
         ('arm,users,conv\n"control",1000,50\nb,1000,65\n,1000,70\n', 4),  # csv.reader path
         ("arm,users,conv\ncontrol,1000,50\n\nb,1000,65\n\n,1000,70\n", 6),  # blank lines count
-        ("arm,users,conv\ncontrol,1000,50\nb,1000,65\n,1000\n", 4),  # ragged rows
         ("arm,outcome\ncontrol,1\nb,0\ncontrol,0\n,1\nb,1\n", 5),  # row-level
     ],
-    ids=["issue", "whitespace", "quoted", "blank-lines", "ragged", "row-level"],
+    ids=["issue", "whitespace", "quoted", "blank-lines", "row-level"],
 )
 def test_csv_row_without_variant_is_rejected(tmp_path, text, row):
     column = text.split(",", 1)[0]

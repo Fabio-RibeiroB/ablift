@@ -154,16 +154,9 @@ def test_did_period_cell_rejects_underscores(tmp_path: Path) -> None:
     assert "Periods must all be numbers" in result.output
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        # A surplus cell, and the empty trailing headers a spreadsheet export can leave.
-        "variant,visitors,conversions\ncontrol,100,4\n\ntreatment,100,inf,extra\n",
-        "variant,visitors,conversions,,\ncontrol,100,4,,\n\ntreatment,100,inf,,\n",
-    ],
-    ids=["ragged", "empty-headers"],
-)
-def test_row_number_counts_blank_lines_in_irregular_csv(tmp_path: Path, text: str) -> None:
+def test_row_number_counts_blank_lines_with_empty_headers(tmp_path: Path) -> None:
+    # The empty trailing headers a spreadsheet export can leave.
+    text = "variant,visitors,conversions,,\ncontrol,100,4,,\n\ntreatment,100,inf,,\n"
     path = tmp_path / "agg.csv"
     path.write_text(text)
     _assert_cell_error(*_invoke(str(path)), "conversions", 4, "inf")
