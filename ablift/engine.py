@@ -321,6 +321,8 @@ def _validate_analysis_input(
         risk_flags.append("insufficient_arpu_variance")
     if inp.method == "fixed" and inp.look_id is not None:
         risk_flags.append("fixed_horizon_peeking")
+    if inp.method == "bayesian" and inp.look_id is not None:
+        risk_flags.append("bayesian_repeated_looks")
     if history is not None and history.compromised:
         risk_flags.append("state_mismatch")
 
@@ -493,6 +495,8 @@ def _analyze(
 
     if inp.method == "fixed" and inp.look_id is not None:
         data_risk_flags.append("fixed_horizon_peeking")
+    if inp.method == "bayesian" and inp.look_id is not None:
+        data_risk_flags.append("bayesian_repeated_looks")
 
     if history is not None and history.compromised:
         data_risk_flags.append("state_mismatch")

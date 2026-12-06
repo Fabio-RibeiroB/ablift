@@ -784,7 +784,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "description": (
                     "Optional caller-supplied identifier for this analysis look (e.g. 'day-2'). "
                     "Echoed in analysis_settings.look_id and excluded from input_hash. With "
-                    "method='fixed', adds 'fixed_horizon_peeking' to risk_flags."
+                    "method='fixed', adds 'fixed_horizon_peeking' to risk_flags; with "
+                    "method='bayesian', adds 'bayesian_repeated_looks'."
                 ),
             },
             "method": {
