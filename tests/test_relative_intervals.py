@@ -499,8 +499,16 @@ class TestFixed:
     def test_report_shows_the_relative_range(self) -> None:
         payload = _conversion_payload("fixed", [(10_000, 500), (10_000, 560)])
         report = build_markdown_report(analyze(parse_payload(payload)))
-        assert "relative" in report.split("confidence interval:", 1)[1].split("\n", 1)[0]
-        assert "Confidence interval (relative lift)" in report
+        assert "relative" in report.split("95% confidence interval:", 1)[1].split("\n", 1)[0]
+        assert "  - 95% confidence interval (relative lift): [" in report
+
+    def test_report_states_the_bonferroni_level(self) -> None:
+        arms = [(20_000, 1000), (20_000, 1100), (20_000, 1050), (20_000, 990)]
+        payload = _conversion_payload("fixed", arms, alpha=0.06, correction="bonferroni")
+        report = build_markdown_report(analyze(parse_payload(payload)))
+        # 1 - 0.06 / 3 for each of three treatments, in the summary and on every relative line.
+        assert "98% confidence interval:" in report
+        assert report.count("  - 98% confidence interval (relative lift): [") == 3
 
 
 class TestSequential:
@@ -546,8 +554,8 @@ class TestSequential:
     def test_report_shows_the_relative_range(self) -> None:
         payload = _conversion_payload("sequential", [(40_000, 2000), (40_000, 2200)])
         report = build_markdown_report(analyze(parse_payload(payload)))
-        assert "relative" in report.split("always-valid interval:", 1)[1].split("\n", 1)[0]
-        assert "Always-valid confidence interval (relative lift)" in report
+        assert "relative" in report.split("95% always-valid interval:", 1)[1].split("\n", 1)[0]
+        assert "  - 95% always-valid confidence interval (relative lift): [" in report
 
 
 def _covers(low: float | None, high: float | None, truth: float) -> bool:
