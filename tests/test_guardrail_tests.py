@@ -173,6 +173,33 @@ def test_bayesian_harm_test_uses_alpha_not_the_policy_threshold() -> None:
     assert g.passed and "< 0.950" in g.reason
 
 
+def test_fisher_margin_zero_harm_test_is_one_sided() -> None:
+    """Half a two-sided Fisher p is not one-sided for an unbalanced table: 1/10 vs 0/100 has
+    two-sided p = 0.091 and one-sided p = 0.091, so no regression at alpha 0.05."""
+    payload = two_arm_payload(
+        "fixed", (1, 10), (0, 100), direction="increase", max_relative_change=0.0
+    )
+    for arm in payload["variants"]:
+        arm["conversions"] = 1
+    (g,) = run(payload).guardrails
+    expected = stats.fisher_exact([[0, 100], [1, 9]], alternative="less").pvalue
+    assert expected == pytest.approx(1 / 11)
+    assert g.passed, g.reason
+    assert f"one-sided Fisher p={expected:.6g}" in g.reason
+
+
+@pytest.mark.parametrize("x", [(0, 10, 3, 10), (2, 50, 9, 40), (1, 200, 0, 30)])
+def test_fisher_one_sided_p_matches_scipy(x: tuple[int, int, int, int]) -> None:
+    from ablift.decision import _fisher_one_sided_p
+    from ablift.models import VariantInput
+
+    c, t = VariantInput("c", x[1], x[0]), VariantInput("t", x[3], x[2])
+    table = [[x[2], x[3] - x[2]], [x[0], x[1] - x[0]]]
+    for higher, alternative in ((True, "greater"), (False, "less")):
+        expected = stats.fisher_exact(table, alternative=alternative).pvalue
+        assert _fisher_one_sided_p(c, t, higher) == pytest.approx(expected, rel=1e-9)
+
+
 @pytest.mark.parametrize("alpha", [0.01, 0.05, 0.2, 0.5, 0.6, 0.99])
 def test_guardrail_level_is_alpha_capped_at_one_half(alpha: float) -> None:
     assert guardrail_test_level(alpha) == min(alpha, 0.5)
