@@ -348,5 +348,122 @@ class RobustArpuIntegrationAndCliTests(unittest.TestCase):
             build_payload_from_rows(rows, defaults={"bootstrap_samples": 500})
 
 
+# The 16-row CSV from issues #166 and #167.
+_ISSUE_CSV = (
+    "arm,revenue,pre_revenue\n"
+    "control,0,1\ncontrol,12,10\ncontrol,5,6\ncontrol,0,0\n"
+    "control,30,26\ncontrol,8,9\ncontrol,3,2\ncontrol,15,13\n"
+    "treatment,2,1\ntreatment,14,10\ntreatment,7,6\ntreatment,1,0\n"
+    "treatment,33,26\ntreatment,9,9\ntreatment,6,2\ntreatment,18,13\n"
+)
+
+
+class BootstrapIntervalLevelTests(unittest.TestCase):
+    """The bootstrap CI uses the comparison intervals' level (#166) and skips CUPED (#167)."""
+
+    def _analyze(self, rows, **defaults):
+        payload = build_payload_from_rows(rows, defaults={"bootstrap_samples": 400, **defaults})
+        return analyze(parse_payload(payload))
+
+    def _three_arm_rows(self):
+        rng = np.random.default_rng(5)
+        return [
+            {"variant": name, "revenue": f"{v:.4f}"}
+            for name in ("control", "t1", "t2")
+            for v in rng.normal(10.0, 3.0, size=40)
+        ]
+
+    def test_level_is_one_minus_alpha_per_comparison(self):
+        rows = self._three_arm_rows()
+        for method in ("fixed", "sequential"):
+            for correction in (None, "none", "bonferroni", "holm", "bh"):
+                for alpha in (0.01, 0.05, 0.1):
+                    with self.subTest(method=method, correction=correction, alpha=alpha):
+                        extra = {} if correction is None else {"correction": correction}
+                        res = self._analyze(rows, method=method, alpha=alpha, **extra)
+                        expected = (
+                            1.0 - res.analysis_settings.multiple_comparisons["alpha_per_comparison"]
+                        )
+                        boot = res.analysis_settings.input_interpretation["bootstrap_ci"]
+                        for name in ("t1", "t2"):
+                            self.assertAlmostEqual(boot[name]["confidence_level"], expected)
+
+    def test_bayesian_level_stays_95(self):
+        res = self._analyze(self._three_arm_rows(), method="bayesian", alpha=0.01)
+        boot = res.analysis_settings.input_interpretation["bootstrap_ci"]
+        self.assertEqual({b["confidence_level"] for b in boot.values()}, {0.95})
+
+    def test_issue_166_correction_none_gives_99_percent_interval(self):
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "boot.csv"
+            path.write_text(_ISSUE_CSV, encoding="utf-8")
+            base = [
+                "analyze", str(path), "--no-config", "--alpha", "0.01",
+                "--primary-metric", "arpu", "--columns", "variant=arm,outcome=revenue",
+                "--bootstrap-samples", "2000",
+            ]  # fmt: skip
+            for method in ("fixed", "sequential"):
+                with self.subTest(method=method):
+                    none = runner.invoke(cli, [*base, "--method", method, "--correction", "none"])
+                    self.assertEqual(none.exit_code, 0, none.output)
+                    bonf = runner.invoke(cli, [*base, "--method", method])
+                    self.assertEqual(bonf.exit_code, 0, bonf.output)
+                    none_ci = json.loads(none.output)["analysis_settings"]["input_interpretation"][
+                        "bootstrap_ci"
+                    ]["treatment"]
+                    bonf_ci = json.loads(bonf.output)["analysis_settings"]["input_interpretation"][
+                        "bootstrap_ci"
+                    ]["treatment"]
+                    # One treatment: both runs test at 0.01, so both are the same 99% interval.
+                    self.assertEqual(none_ci["confidence_level"], 0.99)
+                    self.assertEqual(none_ci, bonf_ci)
+
+    def test_bootstrap_matches_welch_interval_at_the_same_level(self):
+        # On large normal samples the percentile bootstrap approaches the closed-form Welch
+        # interval, which fixed mode reports at 1 - alpha_per_comparison.
+        rng = np.random.default_rng(42)
+        rows = _rows_from_arrays(rng.normal(10.0, 2.0, 4000), rng.normal(10.3, 2.0, 4000))
+        res = self._analyze(
+            rows, method="fixed", alpha=0.01, correction="none", bootstrap_samples=20000
+        )
+        comp = res.comparisons[0]
+        boot = res.analysis_settings.input_interpretation["bootstrap_ci"]["treatment"]
+        width = comp.ci_high - comp.ci_low
+        self.assertAlmostEqual(boot["ci_low"], comp.ci_low, delta=0.03 * width)
+        self.assertAlmostEqual(boot["ci_high"], comp.ci_high, delta=0.03 * width)
+
+    def test_report_states_level_and_marks_sequential_as_single_look(self):
+        rows = _rows_from_arrays(np.arange(20.0), np.arange(20.0) + 1.0)
+        fixed = build_markdown_report(self._analyze(rows, method="fixed", alpha=0.01))
+        self.assertIn("Bootstrap CI (absolute lift, 99%, 400 resamples):", fixed)
+        self.assertNotIn("single-look", fixed)
+        seq = build_markdown_report(self._analyze(rows, method="sequential", alpha=0.05))
+        self.assertIn(
+            "Bootstrap CI (absolute lift, 95%, 400 resamples; single-look, "
+            "not valid across repeated looks):",
+            seq,
+        )
+
+    def test_issue_167_bootstrap_with_covariate_is_a_usage_error(self):
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "boot.csv"
+            path.write_text(_ISSUE_CSV, encoding="utf-8")
+            base = [
+                "analyze", str(path), "--no-config", "--method", "fixed",
+                "--primary-metric", "arpu", "--bootstrap-samples", "2000",
+            ]  # fmt: skip
+            for extra in (
+                ["--columns", "variant=arm,outcome=revenue", "--covariate-column", "pre_revenue"],
+                ["--columns", "variant=arm,outcome=revenue,covariate=pre_revenue"],
+                ["--covariate-column", "pre_revenue"],
+            ):
+                with self.subTest(extra=extra):
+                    out = runner.invoke(cli, [*base, *extra])
+                    self.assertEqual(out.exit_code, 2, out.output)
+                    self.assertIn("--bootstrap-samples cannot be combined with CUPED", out.output)
+
+
 if __name__ == "__main__":
     unittest.main()

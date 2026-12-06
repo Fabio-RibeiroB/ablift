@@ -1001,8 +1001,16 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.extend(_sequential_comparison_lines(result, comp))
         if isinstance(bootstrap_ci, dict) and isinstance(bootstrap_ci.get(comp.treatment), dict):
             bci = bootstrap_ci[comp.treatment]
+            level = bci.get("confidence_level")
+            level_text = f"{level * 100:.4g}%, " if isinstance(level, (int, float)) else ""
+            single_look = (
+                "; single-look, not valid across repeated looks"
+                if result.method == "sequential"
+                else ""
+            )
             lines.append(
-                f"  - Bootstrap CI (absolute lift, {bci.get('n_bootstrap')} resamples): "
+                f"  - Bootstrap CI (absolute lift, {level_text}{bci.get('n_bootstrap')} "
+                f"resamples{single_look}): "
                 f"[{_fmt_float(bci.get('ci_low'))}, {_fmt_float(bci.get('ci_high'))}]"
             )
 
