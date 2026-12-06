@@ -10,9 +10,9 @@ import math
 import sys
 from typing import Any
 
-from .models import ComparisonResult, VariantInput
+from .models import ComparisonResult, RatioComponentLift, RatioComponents, VariantInput
 from .parsing import _RATIO_FIELDS
-from .stats import ratio_mean_and_var
+from .stats import ratio_mean_and_var, validate_ratio_aggregates
 
 _EPS = sys.float_info.epsilon
 
@@ -83,6 +83,45 @@ def _relative_for_control(diff: float, control: VariantInput, metric: str) -> fl
     return _relative(diff, _unadjusted_control_mean(control, metric))
 
 
+def _ratio_components(control: VariantInput, treatment: VariantInput) -> RatioComponents:
+    """Per-unit numerator and denominator means in each arm, their lifts and standard errors.
+
+    Each side is an ordinary mean per randomization unit, so the standard error of its
+    difference is the unpooled ``sqrt(s_c^2 / n_c + s_t^2 / n_t)`` from the validated centred
+    sums. They are descriptive: no test or interval is reported.
+    """
+    arms = []
+    for v in (control, treatment):
+        n = v.visitors
+        sums = [float(getattr(v, f)) for f in _RATIO_FIELDS]
+        s_yy, s_xx, _ = validate_ratio_aggregates(n, *sums, label=f"Variant {v.name!r}")
+        # (mean, variance of the mean) for the numerator, then the denominator.
+        arms.append(((sums[0] / n, s_yy / (n - 1) / n), (sums[2] / n, s_xx / (n - 1) / n)))
+    (c_num, c_den), (t_num, t_den) = arms
+
+    def lift(
+        c: tuple[float, float], t: tuple[float, float], rel: float | None
+    ) -> RatioComponentLift:
+        return RatioComponentLift(
+            control_mean=c[0],
+            treatment_mean=t[0],
+            absolute_lift=t[0] - c[0],
+            relative_lift=rel,
+            standard_error=math.sqrt(c[1] + t[1]),
+        )
+
+    num_rel = (
+        None
+        if _control_mean_is_zero(control, "ratio")
+        else _relative(t_num[0] - c_num[0], c_num[0])
+    )
+    # denominator_sum is validated positive, so the control's denominator mean is never 0.
+    return RatioComponents(
+        numerator=lift(c_num, t_num, num_rel),
+        denominator=lift(c_den, t_den, _relative(t_den[0] - c_den[0], c_den[0])),
+    )
+
+
 def _comparison(
     control: VariantInput,
     treatment: VariantInput,
@@ -93,6 +132,8 @@ def _comparison(
 ) -> ComparisonResult:
     diff = treatment_rate - control_rate
     stats.setdefault("relative_lift", _relative_for_control(diff, control, metric))
+    if metric == "ratio":
+        stats.setdefault("ratio_components", _ratio_components(control, treatment))
     return ComparisonResult(
         treatment=treatment.name,
         control=control.name,

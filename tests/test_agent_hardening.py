@@ -257,6 +257,45 @@ class TestFixedHorizonPeekingWarning:
         assert "fixed_horizon_peeking" not in result.risk_flags
 
 
+class TestBayesianRepeatedLooksWarning:
+    """#176: stopping a Bayesian test the first look its thresholds are met ships A/A changes
+    about four times as often as deciding once, so a tagged look is flagged."""
+
+    def test_bayesian_with_look_id_flags_repeated_looks_and_rewords_next_step(self, tmp_path: Path):
+        src = tmp_path / "exp.json"
+        payload = _base_conversion_payload(method="bayesian", samples=1000, random_seed=7)
+        src.write_text(json.dumps(payload), encoding="utf-8")
+
+        res = CliRunner().invoke(
+            cli,
+            ["analyze", str(src), "--no-config", "--look-id", "day-2", "--recommend"],
+        )
+        assert res.exit_code == 0, res.output
+        data = json.loads(res.output)
+        assert "bayesian_repeated_looks" in data["risk_flags"]
+        assert "fixed_horizon_peeking" not in data["risk_flags"]
+        rec = data["recommendation"]
+        assert rec["action"] == "continue_collecting_data"
+        assert "bayesian_repeated_looks" in rec["risk_flags"]
+        assert "until decision thresholds are reached" not in rec["next_best_action"]
+        assert "--method sequential" in rec["next_best_action"]
+
+    def test_validate_only_flags_bayesian_repeated_looks(self):
+        payload = _base_conversion_payload(method="bayesian", look_id="day-2")
+        out = validate_analysis_input(parse_payload(payload))
+        assert "bayesian_repeated_looks" in out["risk_flags"]
+
+    @pytest.mark.parametrize("method", ["sequential", "fixed"])
+    def test_other_methods_with_look_id_do_not_flag_bayesian_repeated_looks(self, method: str):
+        result = analyze(parse_payload(_base_conversion_payload(method=method, look_id="day-2")))
+        assert "bayesian_repeated_looks" not in result.risk_flags
+
+    def test_bayesian_without_look_id_does_not_flag_repeated_looks(self):
+        payload = _base_conversion_payload(method="bayesian", samples=1000)
+        result = analyze(parse_payload(payload))
+        assert "bayesian_repeated_looks" not in result.risk_flags
+
+
 # ---------------------------------------------------------------------------
 # 3. Validate-only / dry-run mode (--validate-only)
 # ---------------------------------------------------------------------------
@@ -294,7 +333,7 @@ class TestValidateOnlyMode:
         assert data["srm"]["passed"] is True
         assert data["cuped"] is None
         assert data["arpu_tail_diagnostics"] is None
-        assert data["risk_flags"] == []
+        assert data["risk_flags"] == ["bayesian_repeated_looks"]
 
     def test_validate_only_surfaces_srm_cuped_tail_and_peeking_risk_flags(self):
         # SRM + fixed_horizon_peeking + sparse_conversions

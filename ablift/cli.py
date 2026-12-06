@@ -319,8 +319,9 @@ cli.add_command(power)
     default=None,
     help=(
         "Optional caller-supplied identifier for this analysis look (e.g. 'day-2'); echoed in "
-        "analysis_settings.look_id and excluded from input_hash. With --method fixed, adds "
-        "'fixed_horizon_peeking' to risk_flags."
+        "analysis_settings.look_id and excluded from input_hash. Adds "
+        "'fixed_horizon_peeking' (--method fixed) or 'bayesian_repeated_looks' (--method "
+        "bayesian) to risk_flags."
     ),
 )
 @_option(

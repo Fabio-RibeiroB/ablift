@@ -34,6 +34,7 @@ def test_clean_units_raise_no_flags_and_leave_the_analysis_unchanged():
         "units": 40,
         "duplicate_rows": 0,
         "cross_arm_units": 0,
+        "blank_units": 0,
     }
     assert with_unit["risk_flags"] == []
     assert "unit_checks" not in without["analysis_settings"]["input_interpretation"]
@@ -69,6 +70,97 @@ def test_unit_is_for_row_level_data_only():
 
 
 @pytest.mark.parametrize("blank", ["", "  "])
-def test_blank_unit_cells_are_ignored(blank):
+def test_blank_unit_cells_are_counted_apart(blank):
     out = _run(CLEAN + f"{blank},control,0\n", MAP + ",unit=user_id")
-    assert out["analysis_settings"]["input_interpretation"]["unit_checks"]["units"] == 40
+    checks = out["analysis_settings"]["input_interpretation"]["unit_checks"]
+    assert (checks["units"], checks["blank_units"]) == (40, 1)
+    assert out["risk_flags"] == ["blank_unit_ids"]
+
+
+DUP_CSV = (
+    "user_id,arm,converted\nu1,control,0\nu2,control,1\nu3,control,0\nu4,control,0\n"
+    "u5,treatment,1\nu6,treatment,0\nu7,treatment,1\nu7,treatment,1\n"
+)
+BLANK_CSV = (
+    "user_id,arm,converted\nu1,control,0\n,control,1\n,control,0\nu4,control,0\n"
+    "u5,treatment,1\n,treatment,0\nu7,treatment,1\nu8,treatment,1\n"
+)
+ISSUE_MAP = "unit=user_id,variant=arm,outcome=converted"
+
+
+def _report(csv: str, tmp_path, *extra: str) -> tuple[dict, str]:
+    report = tmp_path / "report.md"
+    res = CliRunner().invoke(
+        cli,
+        ["analyze", "-", "--no-config", "--columns", ISSUE_MAP, "--report", str(report), *extra],
+        input=csv,
+    )
+    assert res.exit_code == 0, res.output
+    return json.loads(res.output), report.read_text()
+
+
+def test_report_decision_names_the_unit_flag_not_srm(tmp_path):
+    """#163: a duplicate unit, not SRM, sent the recommendation to investigate_data_quality."""
+    out, report = _report(DUP_CSV, tmp_path, "--recommend")
+    assert out["srm"]["passed"] is True
+    assert out["recommendation"]["action"] == "investigate_data_quality"
+    decision = next(line for line in report.splitlines() if line.startswith("- **Decision**"))
+    assert "sample ratio mismatch" not in decision
+    assert "`duplicate_units`" in decision
+    assert "repeat within an arm" in decision
+
+
+def test_report_decision_still_names_srm_when_srm_fired(tmp_path):
+    lopsided = "user_id,arm,converted\n" + "".join(
+        f"u{i},{'control' if i < 300 else 'treatment'},{i % 4 == 0:d}\n" for i in range(400)
+    )
+    out, report = _report(lopsided, tmp_path, "--recommend")
+    assert out["srm"]["passed"] is False
+    decision = next(line for line in report.splitlines() if line.startswith("- **Decision**"))
+    assert "sample ratio mismatch" in decision
+
+
+def test_report_data_quality_section_prints_unit_checks(tmp_path):
+    _, report = _report(DUP_CSV, tmp_path)
+    section = report.split("## Data Quality", 1)[1].split("\n## ", 1)[0]
+    assert (
+        "- Unit checks (`user_id`): 7 units, 1 duplicate row, 0 cross-arm units, "
+        "0 blank unit ids" in section
+    )
+
+
+def test_report_next_step_without_recommend_addresses_unit_flags(tmp_path):
+    _, report = _report(DUP_CSV, tmp_path)
+    next_step = next(line for line in report.splitlines() if line.startswith("- **Next step**"))
+    assert "Deduplicate" in next_step
+    assert "Review the lift" not in next_step
+
+
+def test_blank_unit_ids_are_counted_and_flagged_without_gating(tmp_path):
+    """#188: rows with a blank unit id are reported, flagged, and leave the decision alone."""
+    out, report = _report(BLANK_CSV, tmp_path, "--recommend")
+    checks = out["analysis_settings"]["input_interpretation"]["unit_checks"]
+    assert checks == {
+        "unit_column": "user_id",
+        "units": 5,
+        "duplicate_rows": 0,
+        "cross_arm_units": 0,
+        "blank_units": 3,
+    }
+    assert out["risk_flags"] == ["blank_unit_ids"]
+    without_unit = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            "-",
+            "--no-config",
+            "--recommend",
+            "--columns",
+            "variant=arm,outcome=converted",
+        ],
+        input=BLANK_CSV,
+    )
+    assert without_unit.exit_code == 0, without_unit.output
+    baseline = json.loads(without_unit.output)["recommendation"]
+    assert out["recommendation"]["action"] == baseline["action"] != "investigate_data_quality"
+    assert "3 blank unit ids" in report

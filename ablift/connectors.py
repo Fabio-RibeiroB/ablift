@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 
 import numpy as np
 
+from .frequentist import interval_alpha
 from .models import CrossFitCupedPayload, RowCupedMomentsPayload
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
@@ -940,6 +941,11 @@ def _build_payload_from_row_level(
             raise UsageOptionError(
                 "--bootstrap-samples cannot be combined with stratified analysis (--stratum-column)."
             )
+    if covariate_column is not None and defaults.get("bootstrap_samples") is not None:
+        raise UsageOptionError(
+            "--bootstrap-samples cannot be combined with CUPED (--covariate-column): the "
+            "bootstrap resamples the unadjusted outcome, so it does not check the CUPED interval."
+        )
     if defaults.get("primary_metric") == "ratio":
         return _build_payload_from_ratio_row_level(table, defaults)
     cols = list(table.columns)
@@ -969,16 +975,15 @@ def _build_payload_from_row_level(
     named_rows, positions_by_variant = _group_rows(codes, named, len(names))
     rows_by_variant = [named_rows[positions] for positions in positions_by_variant]
 
-    is_conversion = table.columns[outcome_col].is_binary()
-    primary_metric = defaults.get("primary_metric") or (
-        "conversion_rate" if is_conversion else "arpu"
-    )
-
-    if primary_metric == "arpu" and is_conversion:
-        raise ValueError("Row-level outcome column is binary; use primary_metric conversion_rate.")
-    if primary_metric == "conversion_rate" and not is_conversion:
-        raise ValueError(
-            "Row-level outcome column is continuous; conversion_rate needs 0/1 outcomes."
+    # The data picks the metric only when none was requested: a requested arpu is a mean of the
+    # column even when every value is 0 or 1 (a count such as orders per user on an early look).
+    is_binary = table.columns[outcome_col].is_binary()
+    primary_metric = defaults.get("primary_metric") or ("conversion_rate" if is_binary else "arpu")
+    is_conversion = primary_metric == "conversion_rate"
+    if is_conversion and not is_binary:
+        raise UsageOptionError(
+            f"Row-level outcome column '{outcome_col}' is continuous; conversion_rate needs "
+            "0/1 outcomes. Pass --primary-metric arpu, or omit it to choose from the data."
         )
 
     winsorize = defaults.get("winsorize")
@@ -1139,8 +1144,10 @@ def _build_payload_from_row_level(
                 method = defaults.get("method") or "bayesian"
                 raw_alpha = defaults.get("alpha")
                 alpha = 0.05 if raw_alpha is None else float(raw_alpha)
-                if method in {"fixed", "sequential"} and defaults.get("correction") != "none":
-                    alpha_boot = alpha / max(len(treatment_names), 1)
+                # Match the comparison intervals: 1 - alpha_per_comparison. Bayesian stays at 95%.
+                if method in {"fixed", "sequential"}:
+                    correction = defaults.get("correction") or "bonferroni"
+                    alpha_boot = interval_alpha(alpha, len(treatment_names), correction)
                 else:
                     alpha_boot = 0.05
                 raw_seed = defaults.get("random_seed")
@@ -1764,7 +1771,8 @@ def _unit_checks(table: Table, unit_col: str) -> dict[str, Any]:
 
     Row-level statistics assume one row per randomized unit in one arm. Raw exposure exports
     break that silently (users logged twice, or exposed to both arms); the counts let
-    ``analyze`` flag it. Blank unit cells and rows without a variant are not counted.
+    ``analyze`` flag it. Rows with a blank unit cell cannot be checked and are counted in
+    ``blank_units`` instead; rows without a variant are not counted.
     """
     column = table.columns[unit_col]
     factor = (
@@ -1773,7 +1781,9 @@ def _unit_checks(table: Table, unit_col: str) -> dict[str, Any]:
     names, variant_codes = table.variant_codes()
     keep = variant_codes < len(names)
     blank = factor.blank()
+    blank_units = 0
     if blank is not None:
+        blank_units = int(np.count_nonzero(keep & blank))
         keep &= ~blank
     units = factor.codes[keep].astype(np.int64)
     arms = variant_codes[keep].astype(np.int64)
@@ -1784,6 +1794,7 @@ def _unit_checks(table: Table, unit_col: str) -> dict[str, Any]:
         "units": int(np.count_nonzero(arms_per_unit)),
         "duplicate_rows": int(units.size - pairs.size),
         "cross_arm_units": int(np.count_nonzero(arms_per_unit > 1)),
+        "blank_units": blank_units,
     }
 
 

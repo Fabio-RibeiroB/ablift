@@ -582,8 +582,15 @@ def _unit_risk_flags(interpretation: dict[str, Any]) -> list[str]:
 
 
 def _input_risk_flags(interpretation: dict[str, Any]) -> list[str]:
-    """Risk flags about how the input was read: unit checks and a guessed control."""
+    """Risk flags about how the input was read: unit checks and a guessed control.
+
+    ``blank_unit_ids`` warns that some rows could not be unit-checked; unlike the
+    ``_unit_risk_flags`` it does not gate a recommendation.
+    """
     flags = _unit_risk_flags(interpretation)
+    checks = interpretation.get("unit_checks")
+    if isinstance(checks, dict) and checks.get("blank_units"):
+        flags.append("blank_unit_ids")
     if interpretation.get("control_source") == "first_variant":
         flags.append("control_inferred")
     return flags

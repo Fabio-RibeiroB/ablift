@@ -79,7 +79,7 @@ class BayesianReportTests(unittest.TestCase):
         self.assertIn("- Method: `bayesian`", self.report)
         self.assertIn("- Posterior samples: `2000`", self.report)
         self.assertIn("- Random seed: `3`", self.report)
-        self.assertIn("- Priors:", self.report)
+        self.assertIn("- Prior: Beta(1, 1)", self.report)
         self.assertIn("- Control: `control`", self.report)
 
     def test_comparison_lines(self):

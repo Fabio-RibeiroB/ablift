@@ -430,6 +430,37 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
     }
 
 
+def _ratio_component_schema(side: str) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "description": f"Per-unit {side} mean (sum / visitors) in each arm and its lift.",
+        "properties": {
+            "control_mean": {"type": "number"},
+            "treatment_mean": {"type": "number"},
+            "absolute_lift": {"type": "number"},
+            "relative_lift": {
+                "type": ["number", "null"],
+                "description": "absolute_lift / |control_mean|; null when control_mean is 0.",
+            },
+            "standard_error": {
+                "type": "number",
+                "minimum": 0,
+                "description": (
+                    "Unpooled standard error of absolute_lift, sqrt(s_c^2 / n_c + s_t^2 / n_t)."
+                ),
+            },
+        },
+        "required": [
+            "control_mean",
+            "treatment_mean",
+            "absolute_lift",
+            "relative_lift",
+            "standard_error",
+        ],
+        "additionalProperties": False,
+    }
+
+
 def _comparison_result_schema() -> dict[str, Any]:
     return {
         "type": "object",
@@ -510,6 +541,25 @@ def _comparison_result_schema() -> dict[str, Any]:
                     "or ratio comparison whose means and standard error are all 0."
                 ),
             },
+            "ratio_components": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "numerator": _ratio_component_schema("numerator"),
+                            "denominator": _ratio_component_schema("denominator"),
+                        },
+                        "required": ["numerator", "denominator"],
+                        "additionalProperties": False,
+                    },
+                    {"type": "null"},
+                ],
+                "description": (
+                    "Ratio metrics only: which side of the ratio moved, as per-unit means of the "
+                    "numerator and denominator. Descriptive, with no test or interval. Null for "
+                    "other metrics and for stratum-weighted overall rows."
+                ),
+            },
         },
         "required": [
             "treatment",
@@ -538,6 +588,7 @@ def _comparison_result_schema() -> dict[str, Any]:
             "relative_ci_low",
             "relative_ci_high",
             "sequential_tau",
+            "ratio_components",
         ],
         "additionalProperties": False,
     }
@@ -784,7 +835,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "description": (
                     "Optional caller-supplied identifier for this analysis look (e.g. 'day-2'). "
                     "Echoed in analysis_settings.look_id and excluded from input_hash. With "
-                    "method='fixed', adds 'fixed_horizon_peeking' to risk_flags."
+                    "method='fixed', adds 'fixed_horizon_peeking' to risk_flags; with "
+                    "method='bayesian', adds 'bayesian_repeated_looks'."
                 ),
             },
             "method": {
@@ -1220,7 +1272,27 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         },
                         "required": ["enabled", "source", "thresholds"],
                     },
-                    "input_interpretation": {"type": "object"},
+                    "input_interpretation": {
+                        "type": "object",
+                        "properties": {
+                            "unit_checks": {
+                                "type": "object",
+                                "description": (
+                                    "Present when --columns maps a unit= column. Counts units, "
+                                    "duplicate_rows (rows repeating a unit within an arm), "
+                                    "cross_arm_units (units in more than one arm) and "
+                                    "blank_units (rows with a blank unit id, not checked)."
+                                ),
+                                "properties": {
+                                    "unit_column": {"type": "string"},
+                                    "units": {"type": "integer", "minimum": 0},
+                                    "duplicate_rows": {"type": "integer", "minimum": 0},
+                                    "cross_arm_units": {"type": "integer", "minimum": 0},
+                                    "blank_units": {"type": "integer", "minimum": 0},
+                                },
+                            },
+                        },
+                    },
                     "input_hash": {
                         "type": "string",
                         "minLength": 1,
@@ -1374,6 +1446,11 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 ),
                 "properties": {
                     "srm_passed": {"type": "boolean"},
+                    "srm_failed_strata": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Strata whose within-stratum SRM check failed.",
+                    },
                     "covariate_balanced": {"type": ["boolean", "null"]},
                     "flagged_variants": {
                         "type": "array",
@@ -1385,6 +1462,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 },
                 "required": [
                     "srm_passed",
+                    "srm_failed_strata",
                     "covariate_balanced",
                     "flagged_variants",
                     "null_preserved",
