@@ -144,29 +144,31 @@ def test_matches_statsmodels_ancova_and_scipy_at_high_offset(p: int, offset: flo
     y = np.concatenate([data[a][0] for a in ARMS])
     x = np.vstack([data[a][1] for a in ARMS])  # unshifted: the exact reference
     treated = np.repeat([0.0, 1.0], [data[a][0].size for a in ARMS])
-    fit = sm.OLS(y, np.column_stack([np.ones_like(y), treated, x])).fit()
-    theta = fit.params[2:]
-    adjusted = y - (x - x.mean(axis=0)) @ theta
-    control, treatment = adjusted[treated == 0], adjusted[treated == 1]
-    dof = y.size - 2
-    inflate = np.sqrt(dof / (dof - p)) if p > 1 else 1.0
-    welch = scipy_stats.ttest_ind_from_stats(
-        treatment.mean(),
-        treatment.std(ddof=1) * inflate,
-        treatment.size,
-        control.mean(),
-        control.std(ddof=1) * inflate,
-        control.size,
-        equal_var=False,
+    x_c = x - x.mean(axis=0)
+    # Interacted ANCOVA (Lin 2013): a slope per arm, the covariates centred on the pooled mean.
+    fit = sm.OLS(y, np.column_stack([np.ones_like(y), treated, x_c, treated[:, None] * x_c])).fit()
+    slopes = (fit.params[2 : 2 + p], fit.params[2 : 2 + p] + fit.params[2 + p :])
+    arms = [treated == 0, treated == 1]
+    adjusted = [y[m] - x_c[m] @ b for m, b in zip(arms, slopes, strict=True)]
+    # Residual variance on n - 1 - p degrees of freedom, and the treatment arm's share of the
+    # variance of the pooled covariate mean under the slope difference d.
+    s_x = sum(np.cov(x[m], rowvar=False, ddof=0) * m.sum() for m in arms) / (y.size - 2)
+    d = slopes[1] - slopes[0]
+    spread = float(d @ np.atleast_2d(s_x) @ d) * arms[1].sum() / y.size
+    var_c, var_t = (
+        (np.sum((a - a.mean()) ** 2) / (a.size - 1 - p) + extra) / a.size
+        for a, extra in zip(adjusted, (0.0, spread), strict=True)
     )
+    control, treatment = adjusted
+    df = (var_c + var_t) ** 2 / (var_c**2 / (control.size - 1) + var_t**2 / (treatment.size - 1))
+    p_value = 2.0 * scipy_stats.t.sf(abs(fit.params[1]) / np.sqrt(var_c + var_t), df)
 
     result = _run(_rows(data, offset))
     cuped, comp = _cuped(result), result["comparisons"][0]
-    assert np.atleast_1d(cuped["theta"]) == pytest.approx(theta, rel=1e-9)
+    assert np.atleast_1d(cuped["theta"]) == pytest.approx(slopes[0], rel=1e-9)
+    assert np.atleast_1d(cuped["theta_by_arm"]["treatment"]) == pytest.approx(slopes[1], rel=1e-9)
     assert comp["absolute_lift"] == pytest.approx(fit.params[1], rel=1e-9)
-    assert comp["p_value"] == pytest.approx(welch.pvalue, rel=1e-8)
-    var_c, var_t = ((arm.std(ddof=1) * inflate) ** 2 / arm.size for arm in (control, treatment))
-    df = (var_c + var_t) ** 2 / (var_c**2 / (control.size - 1) + var_t**2 / (treatment.size - 1))
+    assert comp["p_value"] == pytest.approx(p_value, rel=1e-8)
     half = scipy_stats.t.ppf(0.975, df) * np.sqrt(var_c + var_t)
     assert comp["ci_low"] == pytest.approx(fit.params[1] - half, rel=1e-8)
     assert comp["ci_high"] == pytest.approx(fit.params[1] + half, rel=1e-8)
@@ -422,7 +424,8 @@ def _analyze_huge(
     names = [f"x{j + 1}" for j in range(p)]
     lines = [",".join(["variant", "revenue", *names])]
     for arm in ARMS:
-        for i in range(4):
+        # Six rows: each arm's own slope must leave residual degrees of freedom in 2 folds.
+        for i in range(6):
             values = [covariate or str(i * 0.7), *(str(1.0 + i * 0.5) for _ in names[1:])]
             lines.append(",".join([arm, outcome or str(10 + i * 1.5), *values]))
     path = tmp_path / "huge.csv"

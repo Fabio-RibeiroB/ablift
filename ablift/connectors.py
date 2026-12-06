@@ -987,6 +987,7 @@ def _attach_row_cuped(
                 "ss": arm.ss,
                 "n": arm.n,
                 "theta_x_se": arm.theta_x_se,
+                "pool_loading": list(arm.pool_loading),
             }
             for arm_name, arm in cf_arms.items()
         },

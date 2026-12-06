@@ -105,7 +105,10 @@ def test_cuped_verdict_does_not_depend_on_units(method: str, cy: float, cx: floa
     original, scaled = _cuped(method, arms, 1.0, 1.0), _cuped(method, arms, cy, cx)
     _assert_same_verdict(original, scaled)
     reduction = analyze(parse_payload(scaled)).analysis_settings.input_interpretation["cuped"]
-    assert reduction["variance_reduction_pct"] == pytest.approx(81.0, rel=1e-6)
+    # 1 - rho^2 of the variance left, on n - 2 degrees of freedom for each arm's own slope.
+    assert reduction["variance_reduction_pct"] == pytest.approx(
+        100.0 * (1.0 - 0.19 * 19 / 18), rel=1e-6
+    )
 
 
 def _constant_arms(c_price: float, t_price: float, n: int = 1_000) -> dict:

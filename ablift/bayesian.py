@@ -230,6 +230,13 @@ def _custom_nig_prior_dict(family: str, nig: NigPrior) -> dict[str, Any]:
     }
 
 
+def _loading_gap(arm: CupedArm, control: CupedArm) -> np.ndarray:
+    """``a_k - a_c``: the arm's loading on the pooled covariate mean's shift, net of the control's."""
+    if not arm.pool_loading or not control.pool_loading:
+        return np.zeros(0)
+    return np.asarray(arm.pool_loading, dtype=float) - np.asarray(control.pool_loading, dtype=float)
+
+
 def _draw_bayesian_samples(
     inp: AnalysisInput,
     arms: list[VariantInput],
@@ -240,7 +247,9 @@ def _draw_bayesian_samples(
     """Point estimate and ``inp.samples`` posterior draws of the metric for each arm, in order.
 
     Under CUPED, also returns posterior draws for the unadjusted control mean denominator
-    (drawn after all arm draws so the seed contract for arm draws is preserved).
+    (drawn after all arm draws so the seed contract for arm draws is preserved), and the
+    chance shift of the pooled covariate mean is drawn once, after that, and shared by every
+    arm and the denominator, so lifts covary as they do in the data.
 
     The draws for a given ``random_seed`` are part of the output contract: keep the order and
     kind of every RNG call.
@@ -288,11 +297,14 @@ def _draw_bayesian_samples(
         if cuped_arms is not None:
             arm = cuped_arms[v.name]
             rate = arm.mean
+            # A treatment's share of the pooled covariate mean's shift is drawn jointly below.
+            gap = _loading_gap(arm, cuped_arms[arms[0].name])
+            ss = max(arm.ss - float(gap @ gap) * arm.n * (arm.n - 1), 0.0)
             if custom_nig is not None:
                 draw = sample_mean_posterior_from_moments(
                     arm.n,
                     arm.mean,
-                    arm.ss,
+                    ss,
                     size,
                     rng,
                     mu0=custom_nig.mu0,
@@ -302,7 +314,7 @@ def _draw_bayesian_samples(
                 )
             else:
                 draw = sample_mean_posterior_from_moments(
-                    arm.n, arm.mean, arm.ss, size, rng, beta0=nig_beta0
+                    arm.n, arm.mean, ss, size, rng, beta0=nig_beta0
                 )
         elif inp.primary_metric == "conversion_rate":
             rate = v.conversions / v.visitors
@@ -356,16 +368,31 @@ def _draw_bayesian_samples(
     control_denom_draws: np.ndarray | None = None
     if cuped_arms is not None:
         control = arms[0]
+        control_arm = cuped_arms[control.name]
+        loading = np.asarray(control_arm.pool_loading, dtype=float)
         raw_control = _unadjusted_control_mean(control, inp.primary_metric)
         control_shift = raw_control - rates[0]
-        theta_x_se = cuped_arms[control.name].theta_x_se
-        if theta_x_se > 0.0 and not _control_mean_is_zero(control, inp.primary_metric):
-            # Y_bar_c = adj_c + theta * (X_bar_c - X_pool): the OLS residual adj_c is
-            # orthogonal to X_bar_c, so adding an independent Normal(0, |theta| * SE(X_bar_c))
-            # draw restores the full Var(Y_bar_c) and exact Cov(D, Y_bar_c) = -Var(adj_c).
-            control_denom_draws = draws[0] + control_shift + rng.normal(0.0, theta_x_se, size=size)
+        theta_x_se = control_arm.theta_x_se
+        with_theta = theta_x_se > 0.0 and not _control_mean_is_zero(control, inp.primary_metric)
+        if with_theta:
+            # Y_bar_c = adj_c + theta_c * (X_bar_c - X_pool): the residual in adj_c is orthogonal
+            # to X_bar_c under the control's own slope. theta_c * (X_bar_pool - mu_X) is the
+            # shared shift a_c . z drawn below; the rest of theta_c * (X_bar_c - mu_X) is an
+            # independent Normal, so Var(Y_bar_c) and Cov(D_j, Y_bar_c) both hold.
+            rest = math.sqrt(max(theta_x_se * theta_x_se - float(loading @ loading), 0.0))
+            control_denom_draws = draws[0] + control_shift + rng.normal(0.0, rest, size=size)
         elif control_shift != 0.0:
             control_denom_draws = draws[0] + control_shift
+        # Treatment j moves by (a_j - a_c) . z against the control, and the unadjusted control
+        # mean by a_c . z, for one shift z of the pooled covariate mean shared by every arm.
+        gaps = [_loading_gap(cuped_arms[v.name], control_arm) for v in arms[1:]]
+        if any(np.any(gap) for gap in gaps) or (with_theta and np.any(loading)):
+            z = rng.standard_normal((size, loading.size))
+            for draw, gap in zip(draws[1:], gaps, strict=True):
+                if np.any(gap):
+                    draw += z @ gap
+            if with_theta and control_denom_draws is not None:
+                control_denom_draws += z @ loading
 
     return rates, draws, control_denom_draws
 
