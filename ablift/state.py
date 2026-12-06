@@ -751,6 +751,25 @@ def _validate(data: Any, path: str) -> None:
             f"sequential_tau must have an entry for exactly the treatments compared at any "
             f"look ({', '.join(sorted(compared))}), not {', '.join(sorted(taus)) or 'none'}."
         )
+    # A pinned tau came from a look that ran with it, and every unforced look after that one
+    # reused it: only a forced look may change tau.
+    for name, pinned in taus.items():
+        if pinned is None:
+            continue
+        ran: list[tuple[int, float, bool]] = [
+            (i, look["comparisons"][name]["sequential_tau"], look["forced"])
+            for i, look in enumerate(data["looks"])
+            if name in look["comparisons"]
+        ]
+        first = next((i for i, tau, _ in ran if tau == pinned), None)
+        if first is None:
+            raise fail(f"sequential_tau {pinned!r} for {name} is not the tau of any look.")
+        for i, tau, forced in ran:
+            if i > first and not forced and tau != pinned:
+                raise fail(
+                    f"looks[{i}].comparisons.{name}.sequential_tau is {tau!r}, but the look is "
+                    f"not forced and {name}'s tau was pinned at {pinned!r} by looks[{first}]."
+                )
 
 
 def _look_problem(look: Any, number: int) -> str | None:
