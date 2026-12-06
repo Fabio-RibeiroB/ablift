@@ -2164,9 +2164,9 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "Experiment and data-quality risk flags (always present, possibly empty, even when "
                     "recommendation is null). Flags meaning the data is broken, such as "
                     "'srm_detected', 'covariate_imbalance' and 'covariate_leakage_suspected' "
-                    "(CUPED covariates explain at least 99% of the outcome's variance, as a copy "
-                    "of the outcome or a value measured after assignment would), make an opted-in "
-                    "recommendation 'investigate_data_quality' and fail --aa."
+                    "(a CUPED covariate copies the outcome, or the covariates explain at least "
+                    "99% of its variance, as a value measured after assignment would), make an "
+                    "opted-in recommendation 'investigate_data_quality' and fail --aa."
                 ),
             },
             "recommendation": _nullable({"$ref": "#/$defs/Recommendation"}),
@@ -2284,8 +2284,9 @@ def build_validate_output_schema() -> dict[str, Any]:
                     "type": "object",
                     "description": (
                         "CUPED diagnostics, including 'covariate_imbalanced' and "
-                        "'covariate_leakage_suspected' (the covariates explain at least 99% of "
-                        "the outcome's variance)."
+                        "'covariate_leakage_suspected' (a covariate copies the outcome, listed "
+                        "in 'covariates_equal_to_outcome', or the covariates explain at least "
+                        "99% of its variance)."
                     ),
                 }
             ),

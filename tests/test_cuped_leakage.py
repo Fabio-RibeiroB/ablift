@@ -82,7 +82,12 @@ def test_outcome_as_covariate_is_flagged_and_blocks_ship(
     assert rec["action"] == "investigate_data_quality"
     assert FLAG in rec["risk_flags"]
     assert rec["evidence"] == {"kind": "rule", "value": None}
-    assert "measured after assignment" in rec["rationale"]
+    if covariate == "post_outcome":
+        assert _cuped(data)["covariates_equal_to_outcome"] == ["post_outcome"]
+        assert "'post_outcome' holds the outcome's own value on every row" in rec["rationale"]
+    else:
+        assert "covariates_equal_to_outcome" not in _cuped(data)
+        assert "measured after assignment" in rec["rationale"]
     assert "measured before assignment" in rec["next_best_action"]
 
 
@@ -99,7 +104,7 @@ def test_leakage_alone_gates_when_the_covariate_is_balanced(tmp_path: Path) -> N
     rec = data["recommendation"]
     assert rec["action"] == "investigate_data_quality"
     assert rec["risk_flags"] == [FLAG]
-    assert rec["rationale"].startswith("The CUPED covariates explain nearly all")
+    assert rec["rationale"].startswith("CUPED covariate 'post_outcome' holds the outcome's own")
 
 
 @pytest.mark.parametrize("method", ["fixed", "sequential", "bayesian"])
@@ -178,6 +183,87 @@ def test_report_notes_leakage(csv_path: Path, tmp_path: Path) -> None:
     assert "measured before assignment" in next_step
     assert f"CUPED covariate leakage warning (`{FLAG}`)" in leaked
     assert FLAG not in report("pre")
+
+
+def _copy_csv(path: Path, arms: dict[str, np.ndarray], blank: np.ndarray | None = None) -> Path:
+    """Rows of ``variant,revenue,post_outcome`` with the outcome copied into the covariate,
+    left blank where ``blank`` is set."""
+    lines = ["variant,revenue,post_outcome"]
+    for name, values in arms.items():
+        for i, v in enumerate(values.tolist()):
+            lines.append(f"{name},{v!r},{'' if blank is not None and blank[i] else repr(v)}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_capping_the_outcome_does_not_hide_a_copied_column(tmp_path: Path) -> None:
+    # --winsorize caps the outcome but not the covariate, so on heavy tails the copy
+    # explains far less than 99% of the capped outcome.
+    rng = np.random.default_rng(123)
+    arms = {
+        "control": rng.pareto(1.8, 2000) * 10.0,
+        "treatment": rng.pareto(1.8, 2000) * 10.0 + 0.5,
+    }
+    src = _copy_csv(tmp_path / "heavy.csv", arms)
+    data = _analyze(src, "post_outcome", "--method", "fixed", "--winsorize", "0.95", "--recommend")
+    assert _cuped(data)["r_squared"] < 0.5
+    assert _cuped(data)["covariates_equal_to_outcome"] == ["post_outcome"]
+    assert FLAG in data["risk_flags"]
+    assert data["recommendation"]["action"] == "investigate_data_quality"
+
+
+def test_blank_cells_do_not_hide_a_copied_column(tmp_path: Path) -> None:
+    # --cuped-missing indicator fills blanks with 0, so 2% of blank rows keep all their
+    # variance and the copy explains under 99%.
+    rng = np.random.default_rng(456)
+    arms = {"control": rng.gamma(2.0, 5.0, 2000), "treatment": rng.gamma(2.0, 5.0, 2000) + 0.5}
+    src = _copy_csv(tmp_path / "blanks.csv", arms, blank=rng.random(2000) < 0.02)
+    data = _analyze(
+        src, "post_outcome", "--method", "fixed", "--cuped-missing", "indicator", "--recommend"
+    )
+    assert _cuped(data)["adjusted_r_squared"] < COVARIATE_LEAKAGE_R_SQUARED
+    assert _cuped(data)["covariates_equal_to_outcome"] == ["post_outcome"]
+    assert FLAG in data["risk_flags"]
+    assert data["recommendation"]["action"] == "investigate_data_quality"
+
+
+def test_conversion_outcome_copied_into_the_covariate_is_flagged(tmp_path: Path) -> None:
+    rng = np.random.default_rng(9)
+    lines = ["variant,converted,pre_converted,copy"]
+    for name, rate in (("control", 0.10), ("treatment", 0.12)):
+        pre = rng.random(3000) < 0.10
+        converted = np.where(rng.random(3000) < 0.6, pre, rng.random(3000) < rate)
+        lines += [f"{name},{int(c)},{int(p)},{int(c)}" for c, p in zip(converted, pre, strict=True)]
+    src = tmp_path / "conversions.csv"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def run(covariate: str) -> dict:
+        res = CliRunner().invoke(
+            cli,
+            ["analyze", str(src), "--no-config", "--method", "fixed"]
+            + ["--columns", "variant=variant,outcome=converted", "--covariate-column", covariate],
+        )
+        assert res.exit_code == 0, res.output
+        return json.loads(res.output)
+
+    leaked = run("copy")
+    assert _cuped(leaked)["covariates_equal_to_outcome"] == ["copy"]
+    assert FLAG in leaked["risk_flags"]
+    clean = run("pre_converted")
+    assert _cuped(clean)[FLAG] is False
+    assert clean["risk_flags"] == []
+
+
+def test_equal_constant_columns_are_not_a_copy(tmp_path: Path) -> None:
+    lines = ["variant,revenue,flat,pre"]
+    rng = np.random.default_rng(4)
+    for name in ("control", "treatment"):
+        lines += [f"{name},5.0,5.0,{v!r}" for v in rng.normal(3.0, 1.0, 50).tolist()]
+    src = tmp_path / "flat.csv"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    data = _analyze(src, "flat,pre", "--method", "fixed")
+    assert "covariates_equal_to_outcome" not in _cuped(data)
+    assert FLAG not in data["risk_flags"]
 
 
 def _sums(name: str, y: np.ndarray, x: np.ndarray) -> CupedSums:

@@ -205,9 +205,7 @@ def _unit_flag_cause(flags: list[str]) -> str | None:
 _ASSIGNMENT_FLAG_CAUSES = {
     "stratum_srm_detected": "a stratum fails its sample ratio check",
     "covariate_imbalance": "the pre-experiment covariate differs between arms",
-    "covariate_leakage_suspected": (
-        "the CUPED covariate explains nearly all of the outcome's variance"
-    ),
+    "covariate_leakage_suspected": "a CUPED covariate copies or nearly determines the outcome",
 }
 
 
@@ -1321,14 +1319,21 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 "verify randomization and ensure the covariate was measured strictly pre-assignment."
             )
         if cuped.get("covariate_leakage_suspected"):
+            copies = cuped.get("covariates_equal_to_outcome")
+            if copies:
+                names = ", ".join(f"`{c}`" for c in copies)
+                seen = f"covariate {names} holds the outcome's own value on every row."
+            else:
+                seen = (
+                    "the covariates explain nearly all of the outcome's variance "
+                    f"(R^2={_fmt_float(cuped.get('r_squared'), 4)}), where pre-experiment "
+                    "covariates usually explain about half."
+                )
             lines.append(
-                "- CUPED covariate leakage warning (`covariate_leakage_suspected`): the "
-                "covariates explain nearly all of the outcome's variance "
-                f"(R^2={_fmt_float(cuped.get('r_squared'), 4)}), where pre-experiment "
-                "covariates usually explain about half. A copy of the outcome or a value "
-                "measured after assignment does this: it removes "
-                "the treatment effect and makes the interval far too narrow. Confirm every "
-                "covariate was measured before assignment."
+                f"- CUPED covariate leakage warning (`covariate_leakage_suspected`): {seen} A "
+                "copy of the outcome or a value measured after assignment removes the treatment "
+                "effect and makes the interval far too narrow. Confirm every covariate was "
+                "measured before assignment."
             )
 
     lines.extend(["", "## Variant Comparisons"])

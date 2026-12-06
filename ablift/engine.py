@@ -259,7 +259,17 @@ def _adjust_cuped(
     else:
         in_sample = compute_cuped_adjustment(cast("list[CupedSums]", entries))
     cross_fit = _load_cross_fit_cuped(inp)
-    return in_sample if cross_fit is None else cross_fit
+    arms, diagnostics = in_sample if cross_fit is None else cross_fit
+    copies = inp.input_interpretation.get("covariates_equal_to_outcome")
+    if isinstance(copies, list) and copies:
+        # Raw covariate cells equal to the outcome (row-level input): a copy that capping the
+        # outcome or filling blanks keeps below the explained-variance threshold.
+        diagnostics = {
+            **diagnostics,
+            "covariate_leakage_suspected": True,
+            "covariates_equal_to_outcome": [str(c) for c in copies],
+        }
+    return arms, diagnostics
 
 
 def _resolve_arpu_tail_diagnostics(
