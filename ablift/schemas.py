@@ -2241,6 +2241,63 @@ def build_validate_output_schema() -> dict[str, Any]:
     }
 
 
+def _clustering_output_schema() -> dict[str, Any]:
+    """The ``clustering`` block of ``duration`` and ``power`` output (null without ``--icc``)."""
+    return _nullable(
+        {
+            "type": "object",
+            "description": (
+                "A cluster-randomized plan (--icc with --cluster-size), or null. Sample sizes "
+                "elsewhere count members (users); variance is multiplied by design_effect."
+            ),
+            "properties": {
+                "icc": {"type": "number", "minimum": 0, "maximum": 1},
+                "cluster_size": {
+                    "type": "number",
+                    "minimum": 1,
+                    "description": "Mean members per cluster (m).",
+                },
+                "cluster_size_cv": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Coefficient of variation of cluster sizes (cv); 0 for equal sizes.",
+                },
+                "design_effect": {"type": "number", "minimum": 1},
+                "design_effect_formula": {
+                    "type": "string",
+                    "enum": ["1 + (m - 1) * icc", "1 + ((1 + cv^2) * m - 1) * icc"],
+                    "description": (
+                        "Kish's equal-size form when cluster_size_cv is 0, else the unequal-size "
+                        "form of Eldridge, Ashby and Kerry (2006)."
+                    ),
+                },
+                "clusters_by_variant": _nullable(
+                    {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": {"type": "integer", "minimum": 1},
+                        "description": (
+                            "Whole clusters per variant at the mean size, ceil(n / cluster_size), "
+                            "in variant order (control first); null when the sample size is."
+                        ),
+                    }
+                ),
+                "clusters_total": {"type": ["integer", "null"], "minimum": 2},
+            },
+            "required": [
+                "icc",
+                "cluster_size",
+                "cluster_size_cv",
+                "design_effect",
+                "design_effect_formula",
+                "clusters_by_variant",
+                "clusters_total",
+            ],
+            "additionalProperties": False,
+        }
+    )
+
+
 def build_duration_input_schema() -> dict[str, Any]:
     """Return the JSON Schema for ``ablift duration`` JSON/CSV input payloads."""
     return {
@@ -2347,6 +2404,28 @@ def build_duration_input_schema() -> dict[str, Any]:
                 "description": (
                     "Expected CUPED variance-reduction R^2 in [0, 1) (e.g. 0.3 for 30% variance "
                     "reduction); scales variance by (1 - R^2) when estimating duration."
+                ),
+            },
+            "icc": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": (
+                    "Intraclass correlation of the outcome within a randomized cluster (with "
+                    "cluster_size); multiplies variance by the design effect."
+                ),
+            },
+            "cluster_size": {
+                "type": "number",
+                "minimum": 1,
+                "description": "Mean members per randomized cluster (with icc).",
+            },
+            "cluster_size_cv": {
+                "type": "number",
+                "minimum": 0,
+                "default": 0.0,
+                "description": (
+                    "Coefficient of variation of cluster sizes (with icc and cluster_size)."
                 ),
             },
             "alpha": {
@@ -2539,6 +2618,7 @@ def build_duration_output_schema() -> dict[str, Any]:
                 "required": ["metric", "relative_mde", "daily_total_traffic", "n_variants"],
             },
             "diagnostics": {"type": "object"},
+            "clustering": _clustering_output_schema(),
         },
         "required": [
             "schema_version",
@@ -2551,6 +2631,7 @@ def build_duration_output_schema() -> dict[str, Any]:
             "n_total",
             "assumptions",
             "diagnostics",
+            "clustering",
         ],
         "additionalProperties": False,
     }
@@ -2632,6 +2713,7 @@ def build_power_output_schema() -> dict[str, Any]:
                 },
                 "required": ["metric", "n_per_variant", "n_total", "n_variants", "alpha"],
             },
+            "clustering": _clustering_output_schema(),
         },
         "required": [
             "schema_version",
@@ -2644,6 +2726,7 @@ def build_power_output_schema() -> dict[str, Any]:
             "n_by_variant",
             "n_total",
             "assumptions",
+            "clustering",
         ],
         "additionalProperties": False,
     }

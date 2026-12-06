@@ -22,6 +22,7 @@ class DurationPlan:
     n_total: int | None
     assumptions: dict
     diagnostics: dict
+    clustering: dict[str, Any] | None = None
     recommended_weeks: int | None = field(init=False)
     recommended_days: int | None = field(init=False)
 
@@ -38,6 +39,99 @@ class DurationPlan:
                 f"The sample size is reached in {self.estimated_days:.3g} days, before a full "
                 "weekly cycle; run at least 7 days so every day of the week is measured."
             )
+
+
+@dataclass(frozen=True)
+class ClusterDesign:
+    """Whole clusters of members (accounts and their users, say) are randomized together.
+
+    ``design_effect`` is how much the variance of the ratio-metric estimate, cluster outcome
+    totals over member counts, exceeds that of the same number of independently randomized
+    members. With mean cluster size ``m``, coefficient of variation ``cv`` of the sizes and
+    intraclass correlation ``icc`` it is ``1 + ((1 + cv**2) * m - 1) * icc`` (Eldridge, Ashby
+    & Kerry 2006), which is Kish's ``1 + (m - 1) * icc`` when every cluster has ``m`` members.
+    """
+
+    icc: float
+    cluster_size: float
+    cluster_size_cv: float = 0.0
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("icc", self.icc),
+            ("cluster_size", self.cluster_size),
+            ("cluster_size_cv", self.cluster_size_cv),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{name} must be a number, got {value!r}.")
+        if not (math.isfinite(self.icc) and 0.0 <= self.icc <= 1.0):
+            raise ValueError(f"icc must be in [0, 1], got {self.icc!r}.")
+        if not (math.isfinite(self.cluster_size) and self.cluster_size >= 1.0):
+            raise ValueError(
+                f"cluster_size (the mean members per cluster) must be at least 1, "
+                f"got {self.cluster_size!r}."
+            )
+        if not (math.isfinite(self.cluster_size_cv) and self.cluster_size_cv >= 0.0):
+            raise ValueError(f"cluster_size_cv must be at least 0, got {self.cluster_size_cv!r}.")
+        if not math.isfinite(self.design_effect):
+            raise ValueError("cluster_size and cluster_size_cv give an infinite design effect.")
+
+    @property
+    def design_effect(self) -> float:
+        cv = self.cluster_size_cv
+        return 1.0 + ((1.0 + cv * cv) * self.cluster_size - 1.0) * self.icc
+
+    def summary(self, n_by_variant: Sequence[int] | None) -> dict[str, Any]:
+        """The ``clustering`` output block: the design effect and whole clusters per arm."""
+        clusters = (
+            None
+            if n_by_variant is None
+            else [math.ceil(n / self.cluster_size) for n in n_by_variant]
+        )
+        return {
+            "icc": float(self.icc),
+            "cluster_size": float(self.cluster_size),
+            "cluster_size_cv": float(self.cluster_size_cv),
+            "design_effect": self.design_effect,
+            "design_effect_formula": (
+                "1 + (m - 1) * icc"
+                if self.cluster_size_cv == 0.0
+                else "1 + ((1 + cv^2) * m - 1) * icc"
+            ),
+            "clusters_by_variant": clusters,
+            "clusters_total": None if clusters is None else sum(clusters),
+        }
+
+
+def _variance_factor(r2: float, cluster_design: ClusterDesign | None) -> tuple[float, bool]:
+    """The outcome-variance multiplier, and whether CUPED or a cluster design applies one.
+
+    A cluster-randomized test is analysed as a ratio metric on one row per cluster, which takes
+    no CUPED covariates, so the two never combine.
+    """
+    if cluster_design is None:
+        return 1.0 - r2, r2 > 0.0
+    if r2 > 0.0:
+        raise ValueError(
+            "cuped_r_squared does not apply to a cluster-randomized plan: the ratio-metric "
+            "analysis of one row per cluster takes no CUPED covariates. Set it to 0 (also in "
+            "[tool.ablift])."
+        )
+    return cluster_design.design_effect, True
+
+
+def _conversion_tau_metric(cluster_design: ClusterDesign | None) -> str:
+    """The ``default_sequential_tau`` rule of the analysis a conversion plan is for.
+
+    A clustered conversion test is analysed as a ratio metric, whose default has no 1e-6 floor.
+    """
+    return "conversion_rate" if cluster_design is None else "ratio"
+
+
+def _clustering(
+    cluster_design: ClusterDesign | None, n_by_variant: Sequence[int] | None
+) -> dict[str, Any] | None:
+    return None if cluster_design is None else cluster_design.summary(n_by_variant)
 
 
 def apportion_n(n_total: int, proportions: Sequence[float]) -> list[int]:
@@ -371,6 +465,7 @@ def fixed_horizon_duration_conversion(
     expected_split: Sequence[float] | None = None,
     cuped_r_squared: float = 0.0,
     absolute_mde: float | None = None,
+    cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Classic two-sided two-proportion sample size, Bonferroni-adjusted for A/B/n.
 
@@ -378,7 +473,7 @@ def fixed_horizon_duration_conversion(
     """
     _validate_common(daily_total_traffic, n_variants, alpha, power)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
-    vf = 1.0 - r2
+    vf, scaled = _variance_factor(r2, cluster_design)
     proportions = _resolve_split(expected_split, n_variants)
     p1, p2, delta = _effect(baseline_rate, relative_mde, absolute_mde)
     alpha_adj = alpha / (n_variants - 1)
@@ -387,11 +482,14 @@ def fixed_horizon_duration_conversion(
     z_beta = _z(power)
     if proportions is None:
         p_bar = 0.5 * (p1 + p2)
+        # A clustered test is analysed as a ratio metric, whose z-test uses unpooled variances.
+        null_var = (
+            2 * p_bar * (1 - p_bar) if cluster_design is None else p1 * (1 - p1) + p2 * (1 - p2)
+        )
         numerator = (
-            z_alpha * math.sqrt(2 * p_bar * (1 - p_bar))
-            + z_beta * math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))
+            z_alpha * math.sqrt(null_var) + z_beta * math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))
         ) ** 2
-        if r2 > 0.0:
+        if scaled:
             numerator *= vf
         n_per_variant = int(math.ceil(numerator / (delta**2)))
         n_by_variant = [n_per_variant] * n_variants
@@ -405,11 +503,13 @@ def fixed_horizon_duration_conversion(
         for p_j in proportions[1:]:
             p_bar = (p_c * p1 + p_j * p2) / (p_c + p_j)
             inv_sum = 1.0 / p_c + 1.0 / p_j
+            null_var = (
+                p_bar * (1 - p_bar) * inv_sum if cluster_design is None else v_c / p_c + v_t / p_j
+            )
             numerator = (
-                z_alpha * math.sqrt(p_bar * (1 - p_bar) * inv_sum)
-                + z_beta * math.sqrt(v_c / p_c + v_t / p_j)
+                z_alpha * math.sqrt(null_var) + z_beta * math.sqrt(v_c / p_c + v_t / p_j)
             ) ** 2
-            if r2 > 0.0:
+            if scaled:
                 numerator *= vf
             n_total_required = max(n_total_required, numerator / (delta**2))
         n_by_variant = allocate_split(n_total_required, proportions)
@@ -438,6 +538,7 @@ def fixed_horizon_duration_conversion(
         n_by_variant=n_by_variant,
         n_total=n_total,
         assumptions=assumptions,
+        clustering=_clustering(cluster_design, n_by_variant),
         diagnostics={
             "p_control": p1,
             "p_treatment": p2,
@@ -458,6 +559,7 @@ def sequential_duration_conversion(
     expected_split: Sequence[float] | None = None,
     cuped_r_squared: float = 0.0,
     absolute_mde: float | None = None,
+    cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Sample size for the mSPRT used by ``ablift analyze --method sequential``.
 
@@ -466,7 +568,7 @@ def sequential_duration_conversion(
     """
     _validate_common(daily_total_traffic, n_variants, alpha, power)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
-    vf = 1.0 - r2
+    vf, scaled = _variance_factor(r2, cluster_design)
     proportions = _resolve_split(expected_split, n_variants)
     p1, p2, delta = _effect(baseline_rate, relative_mde, absolute_mde)
     alpha_adj = alpha / (n_variants - 1)
@@ -474,12 +576,15 @@ def sequential_duration_conversion(
         tau = validate_sequential_tau(sequential_tau)
     else:
         tau = validate_sequential_tau(
-            default_sequential_tau("conversion_rate", p1, p2), default_from="baseline_rate"
+            default_sequential_tau(_conversion_tau_metric(cluster_design), p1, p2),
+            default_from="baseline_rate",
         )
 
     if proportions is None:
         unit_test_var, unit_true_var = _msprt_conversion_variances(p1, p2, 1.0, 1.0)
-        if r2 > 0.0:
+        if cluster_design is not None:  # the ratio metric's SE is unpooled
+            unit_test_var = unit_true_var
+        if scaled:
             unit_test_var *= vf
             unit_true_var *= vf
         n_per_variant = _search_msprt_n(
@@ -498,7 +603,9 @@ def sequential_duration_conversion(
         n_total_required = 0
         for p_j in proportions[1:]:
             u_test, u_true = _msprt_conversion_variances(p1, p2, p_c, p_j)
-            if r2 > 0.0:
+            if cluster_design is not None:
+                u_test = u_true
+            if scaled:
                 u_test *= vf
                 u_true *= vf
             n_total_required = max(
@@ -520,6 +627,7 @@ def sequential_duration_conversion(
         expected_split=expected_split,
         cuped_r_squared=r2,
         absolute_mde=absolute_mde,
+        cluster_design=cluster_design,
     )
     inflation = (
         n_per_variant / max(fixed.n_per_variant or 1, 1)
@@ -549,6 +657,7 @@ def sequential_duration_conversion(
         n_by_variant=n_by_variant,
         n_total=n_total,
         assumptions=assumptions,
+        clustering=_clustering(cluster_design, n_by_variant),
         diagnostics={
             "p_control": p1,
             "p_treatment": p2,
@@ -661,10 +770,11 @@ def bayesian_duration_conversion(
     max_relative_expected_loss: float | None = None,
     cuped_r_squared: float = 0.0,
     absolute_mde: float | None = None,
+    cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
-    vf = 1.0 - r2
+    vf, scaled = _variance_factor(r2, cluster_design)
     p_control, p_treatment, _ = _effect(baseline_rate, relative_mde, absolute_mde)
     loss_cutoff, loss_assumptions = _expected_loss_cutoff(
         p_control, max_expected_loss, max_relative_expected_loss
@@ -685,7 +795,7 @@ def bayesian_duration_conversion(
             return [n] * n_variants
         return [int(max(1, round(day * daily_total_traffic * p))) for p in proportions]
 
-    if r2 == 0.0:
+    if not scaled:
 
         def assurance_at(day: int) -> float:
             ns = n_by_variant_on(day)
@@ -754,6 +864,7 @@ def bayesian_duration_conversion(
         n_by_variant=selected_by_variant,
         n_total=selected_total,
         assumptions=assumptions,
+        clustering=_clustering(cluster_design, selected_by_variant),
         diagnostics={
             "assurance_at_selected_day": selected_assurance,
             "p_control": p_control,
@@ -774,6 +885,7 @@ def fixed_horizon_duration_arpu(
     expected_split: Sequence[float] | None = None,
     cuped_r_squared: float = 0.0,
     absolute_mde: float | None = None,
+    cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Two-sided two-sample z sample size for ARPU, Bonferroni-adjusted for A/B/n.
 
@@ -785,7 +897,8 @@ def fixed_horizon_duration_arpu(
     mu1, mu2, delta, sd = _arpu_effect(
         baseline_mean, relative_mde, baseline_sd, baseline_cv, absolute_mde
     )
-    sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
+    vf, scaled = _variance_factor(r2, cluster_design)
+    sd_eff = sd * math.sqrt(vf) if scaled else sd
     alpha_adj = alpha / (n_variants - 1)
 
     z_alpha = _z(1 - alpha_adj / 2)
@@ -829,6 +942,7 @@ def fixed_horizon_duration_arpu(
         n_by_variant=n_by_variant,
         n_total=n_total,
         assumptions=assumptions,
+        clustering=_clustering(cluster_design, n_by_variant),
         diagnostics={
             "mean_control": mu1,
             "mean_treatment": mu2,
@@ -852,6 +966,7 @@ def sequential_duration_arpu(
     expected_split: Sequence[float] | None = None,
     cuped_r_squared: float = 0.0,
     absolute_mde: float | None = None,
+    cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Sample size for the ARPU mSPRT used by ``ablift analyze --method sequential``.
 
@@ -864,7 +979,8 @@ def sequential_duration_arpu(
     mu1, mu2, delta, sd = _arpu_effect(
         baseline_mean, relative_mde, baseline_sd, baseline_cv, absolute_mde
     )
-    sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
+    vf, scaled = _variance_factor(r2, cluster_design)
+    sd_eff = sd * math.sqrt(vf) if scaled else sd
     alpha_adj = alpha / (n_variants - 1)
     # The analysis default at the planned means, so the plan is for the test that will run.
     if sequential_tau is not None:
@@ -915,6 +1031,7 @@ def sequential_duration_arpu(
         expected_split=expected_split,
         cuped_r_squared=r2,
         absolute_mde=absolute_mde,
+        cluster_design=cluster_design,
     )
     inflation = (
         n_per_variant / max(fixed.n_per_variant or 1, 1)
@@ -947,6 +1064,7 @@ def sequential_duration_arpu(
         n_by_variant=n_by_variant,
         n_total=n_total,
         assumptions=assumptions,
+        clustering=_clustering(cluster_design, n_by_variant),
         diagnostics={
             "mean_control": mu1,
             "mean_treatment": mu2,
@@ -981,6 +1099,7 @@ def bayesian_duration_arpu(
     max_relative_expected_loss: float | None = None,
     cuped_r_squared: float = 0.0,
     absolute_mde: float | None = None,
+    cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Simulation-based Bayesian assurance for ARPU using the Normal-Inverse-Gamma posterior."""
     rng = np.random.default_rng(seed)
@@ -1001,7 +1120,8 @@ def bayesian_duration_arpu(
     daily_per_variant = daily_total_traffic / n_variants
     candidates = list(range(max(step_days, 1), max_days + 1, max(step_days, 1)))
 
-    sd_eff = sd * math.sqrt(1.0 - r2) if r2 > 0.0 else sd
+    vf, scaled = _variance_factor(r2, cluster_design)
+    sd_eff = sd * math.sqrt(vf) if scaled else sd
     var = sd_eff * sd_eff
 
     def n_by_variant_on(day: int) -> list[int]:
@@ -1066,6 +1186,7 @@ def bayesian_duration_arpu(
         n_by_variant=selected_by_variant,
         n_total=selected_total,
         assumptions=assumptions,
+        clustering=_clustering(cluster_design, selected_by_variant),
         diagnostics={
             "assurance_at_selected_day": selected_assurance,
             "mean_control": mu_control,

@@ -235,6 +235,23 @@ A failed SRM check (`srm.passed` is `false`, `srm_detected` in `risk_flags`) mea
 
 Reference: Fabijan, A., Gupchup, J., Gupta, S., Omhover, J., Qin, W., Vermeer, L., & Dmitriev, P. (2019). *Diagnosing sample ratio mismatch in online controlled experiments: a taxonomy and rules of thumb for practitioners.* KDD '19.
 
+## Cluster-randomized tests
+
+Some tests randomize a group and measure its members: accounts and their users in B2B, households, classrooms, stores. Members of one cluster resemble each other, so analysing member rows as if each member were randomized understates the standard error, often several times over. Mapping the cluster id as `unit` on member rows raises `duplicate_units`, and this section, not deduplication, is the way out.
+
+Analyse one row per cluster with the [ratio metric](inputs.md#choosing-the-metric-model): the cluster's outcome total as the numerator and its member count as the denominator. The per-member mean in each arm is then a ratio of cluster totals, and the delta method takes its variance across clusters, the units that were randomized (Deng, Knoblich & Lu 2018):
+
+```bash
+ablift analyze examples/cluster_accounts.csv --method fixed \
+  --columns variant=arm,numerator=converted_users,denominator=users,unit=account_id
+```
+
+- **It is the cluster-robust standard error.** Each arm's ratio variance is the cluster-robust (sandwich) variance of that arm's member-level mean with the usual `G / (G - 1)` small-sample factor for `G` clusters: exactly what statsmodels' `OLS(y, 1).fit(cov_type="cluster")` reports on the arm's member rows (checked in `tests/test_cluster_randomized.py`). A two-arm member-level regression on a treatment dummy with `cov_type="cluster"` gives the same effect, and its SE differs only in the small-sample factor: statsmodels applies one factor to both arms together rather than `G / (G - 1)` to each.
+- **Every method applies.** `fixed` uses a z-test on the difference in ratios, `sequential` runs the mSPRT on it, and `bayesian` samples its delta-method normal approximation. Rates and revenue both work: put the cluster's conversions, revenue or orders in the numerator. The ratio metric takes no CUPED covariates and no custom Bayesian priors.
+- **Few clusters.** The delta-method variance is a large-sample result, and with few clusters a cluster-robust test rejects too often (Cameron & Miller 2015). Beyond the `G / (G - 1)` factor, `ablift` makes no small-sample correction here (no t reference distribution or CR2, unlike `ablift did`). In simulations shaped like the example above (5 to 80 users per account, an intraclass correlation near 0.03), a 5% test rejected a true null 11% of the time with 5 clusters per arm, 8% with 10, 6% with 20 and 5.5% with 40. Plan for at least a few dozen clusters per arm, and read a p-value near `alpha` with fewer as weaker evidence than it looks.
+- **Planning.** Pass `--icc` and `--cluster-size` (and `--cluster-size-cv` when cluster sizes vary) to `ablift duration` or `ablift power`; they multiply the variance by the design effect and report clusters per arm (see [Cluster-randomized plans](duration.md#cluster-randomized-plans)).
+- **Not for one or two treated regions over time.** When a few whole regions switch on at a known date, use `ablift did` below.
+
 ## Difference-in-differences for geo and switchback panels
 
 `ablift did` analyses tests where whole regions or clusters are treated, so a user-level A/B analysis does not apply. It reads a [unit x period panel](inputs.md#panel-input-ablift-did); it does not assign regions or run the switchback.
