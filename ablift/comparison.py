@@ -130,22 +130,22 @@ def _relative_interval(
     control: VariantInput,
     metric: str,
     absolute: tuple[float | None, float | None],
+    den: float,
     denom_var: float,
     fieller: tuple[float, float] | None,
 ) -> tuple[float | None, float | None]:
     """Interval for ``absolute_lift / |unadjusted control mean|``, or ``(None, None)``.
 
     ``fieller`` is the interval for ``absolute_lift / den`` (``None`` when unbounded), where
-    ``den`` is the unadjusted control mean with variance ``denom_var``, and ``absolute`` is the
-    absolute interval. ``None`` when that interval is missing, when the control mean is 0, or
-    when the Fieller set is unbounded because the control's own interval contains 0 (the
-    Bayesian rule). A control mean known exactly leaves only ``absolute`` divided by
-    ``|control|``.
+    ``den`` is the unadjusted control mean (for a quantile, the control's sample quantile) with
+    variance ``denom_var``, and ``absolute`` is the absolute interval. ``None`` when that
+    interval is missing, when the control mean is 0, or when the Fieller set is unbounded
+    because the control's own interval contains 0 (the Bayesian rule). A control mean known
+    exactly leaves only ``absolute`` divided by ``|control|``.
     """
     low, high = absolute
     if low is None or high is None or _control_mean_is_zero(control, metric):
         return None, None
-    den = _unadjusted_control_mean(control, metric)
     if denom_var <= 0.0:
         bounds: tuple[float, float] | None = (low / abs(den), high / abs(den))
     else:

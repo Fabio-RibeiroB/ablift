@@ -201,7 +201,8 @@ def _frequentist_comparisons(
         if metric == "conversion_rate":
             c_mean_var = _agresti_caffo_var(control.conversions, c_n)
         else:
-            c_mean_var = c_var if metric == "ratio" else c_var / c_n
+            # A ratio's or a quantile's variance is already that of its estimate.
+            c_mean_var = c_var if metric in {"ratio", "quantile"} else c_var / c_n
         denom_var = c_cov = c_mean_var
     else:
         c_mean_var = c_var / c_n
@@ -215,7 +216,9 @@ def _frequentist_comparisons(
         # The identity needs the residual variance before the degrees-of-freedom correction.
         resid_var = c_mean_var / arm.var_scale
         c_cov = (resid_var + denom_var - arm.theta_x_se**2) / 2.0
-    c_den, c_den_se = _unadjusted_control_mean(control, metric), math.sqrt(denom_var)
+    # A quantile is the control's estimate itself, with no unadjusted mean behind it.
+    c_den = c_mean if metric == "quantile" else _unadjusted_control_mean(control, metric)
+    c_den_se = math.sqrt(denom_var)
     # Compared as standard deviations: squares of these variances can underflow.
     if cuped_arms is not None and abs(c_cov) > (
         math.sqrt(resid_var) * math.sqrt(denom_var) * (1.0 + 1e-6) + 1e-9 * denom_var
@@ -307,6 +310,7 @@ def _frequentist_comparisons(
                 control,
                 metric,
                 (ci_low, ci_high),
+                c_den,
                 denom_var,
                 fieller_interval(diff, c_den, se, c_den_se, cov, q_seq),
             )
@@ -368,7 +372,9 @@ def _frequentist_comparisons(
             )
             rel_q = student_t_ppf(1.0 - alpha_adj / 2.0, rel_df)
         rel = fieller_interval(diff, c_den, math.sqrt(t_part + c_mean_var), c_den_se, cov, rel_q)
-        rel_low, rel_high = _relative_interval(control, metric, ci or (None, None), denom_var, rel)
+        rel_low, rel_high = _relative_interval(
+            control, metric, ci or (None, None), c_den, denom_var, rel
+        )
         out.append(
             _comparison(
                 control,

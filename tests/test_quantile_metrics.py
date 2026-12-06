@@ -164,6 +164,24 @@ def test_interval_is_the_difference_plus_minus_z_standard_errors() -> None:
     assert comp.p_value is not None and comp.significant == (comp.p_value <= 0.05)
 
 
+def test_relative_interval_is_fieller_on_the_control_quantile() -> None:
+    """The relative interval (#177) holds every ``r`` whose test of ``q_t - (1 + r) q_c = 0``
+    does not reject. With ``k = 1 + r`` its ends are the roots of
+    ``(q_c^2 - z^2 v_c) k^2 - 2 q_t q_c k + q_t^2 - z^2 v_t = 0``."""
+    control, treatment = _lognormal(4, 3000), _lognormal(5, 2500, mu=5.6)
+    comp = analyze(parse_payload(_quantile_primary(control, treatment))).comparisons[0]
+    qc, vc = quantile_and_variance(control, 0.95, label="c")
+    qt, vt = quantile_and_variance(treatment, 0.95, label="t")
+    z2 = NormalDist().inv_cdf(0.975) ** 2
+    roots = np.roots([qc**2 - z2 * vc, -2.0 * qt * qc, qt**2 - z2 * vt])
+    low, high = sorted(float(k) - 1.0 for k in roots)
+    assert (comp.relative_ci_low, comp.relative_ci_high) == (
+        pytest.approx(low, rel=1e-9),
+        pytest.approx(high, rel=1e-9),
+    )
+    assert comp.relative_lift is not None and low < comp.relative_lift < high
+
+
 def test_bonferroni_widens_the_interval_but_not_the_standard_error() -> None:
     control = _lognormal(6, 2000)
     base = _quantile_primary(control, _lognormal(7, 2000))
