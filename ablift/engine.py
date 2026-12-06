@@ -445,6 +445,8 @@ def _analyze(
             srm_result,
             guardrails=guardrail_results,
             decision_e_values=decision_e_values,
+            stratified=stratified_result,
+            cuped=cuped_diag,
         )
     )
 

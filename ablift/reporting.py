@@ -177,6 +177,25 @@ def _unit_flag_cause(flags: list[str]) -> str | None:
     return " and ".join(f"{_UNIT_FLAG_CAUSES[flag]} (`{flag}`)" for flag in fired)
 
 
+_ASSIGNMENT_FLAG_CAUSES = {
+    "stratum_srm_detected": "a stratum fails its sample ratio check",
+    "covariate_imbalance": "the pre-experiment covariate differs between arms",
+}
+
+
+def _data_quality_cause(flags: list[str]) -> str | None:
+    """The non-SRM gating flags among ``flags``, in words, or None when none fired."""
+    parts = [
+        f"{_ASSIGNMENT_FLAG_CAUSES[flag]} (`{flag}`)"
+        for flag in _ASSIGNMENT_FLAG_CAUSES
+        if flag in flags
+    ]
+    unit_cause = _unit_flag_cause(flags)
+    if unit_cause is not None:
+        parts.insert(0, unit_cause)
+    return " and ".join(parts) if parts else None
+
+
 def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
     if result.aa_check is not None:
         status = "Passed" if result.aa_check["passed"] else "Failed"
@@ -186,11 +205,9 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
     if rec is not None:
         action = rec.action
         if action == "investigate_data_quality":
-            unit_cause = _unit_flag_cause(rec.risk_flags)
-            if unit_cause is not None and "srm_detected" not in rec.risk_flags:
-                return (
-                    f"- **Decision**: Do not ship — investigate data quality first: {unit_cause}."
-                )
+            cause = _data_quality_cause(rec.risk_flags)
+            if cause is not None and "srm_detected" not in rec.risk_flags:
+                return f"- **Decision**: Do not ship — investigate data quality first: {cause}."
             return (
                 "- **Decision**: Do not ship — investigate data quality first "
                 "(sample ratio mismatch detected)."
