@@ -55,3 +55,44 @@ class MinimumSamplesTests(unittest.TestCase):
     def test_pyproject_below_minimum_exits_2(self):
         (self.dir / "pyproject.toml").write_text("[tool.ablift]\nsamples = 10\n", encoding="utf-8")
         self.assert_rejected(self.invoke("in.csv", "--method", "bayesian"))
+
+    def test_zero_and_negative_counts_name_the_minimum(self):
+        (self.dir / "strata.csv").write_text(
+            "segment,variant,visitors,conversions\n"
+            "a,control,50000,2500\na,treatment,50000,2500\n"
+            "b,control,50000,2500\nb,treatment,50000,2500\n",
+            encoding="utf-8",
+        )
+        strata = {
+            "method": "bayesian",
+            "strata": [{"name": name, "variants": PAYLOAD["variants"]} for name in ("a", "b")],
+        }
+        for n in (0, -1):
+            (self.dir / "in.json").write_text(
+                json.dumps(PAYLOAD | {"samples": n}), encoding="utf-8"
+            )
+            (self.dir / "strata.json").write_text(
+                json.dumps(strata | {"samples": n}), encoding="utf-8"
+            )
+            (self.dir / "pyproject.toml").write_text(
+                f"[tool.ablift]\nsamples = {n}\n", encoding="utf-8"
+            )
+            flag = ["--samples", str(n), "--no-config"]
+            paths = {
+                "flag": ["in.csv", "--method", "bayesian", *flag, "--recommend"],
+                "validate-only": ["in.csv", "--method", "bayesian", *flag, "--validate-only"],
+                "json": ["--input", "in.json", "--no-config"],
+                "config": ["in.csv", "--method", "bayesian"],
+                "stratified csv": [
+                    "strata.csv",
+                    "--method",
+                    "bayesian",
+                    "--stratum-column",
+                    "segment",
+                    *flag,
+                ],
+                "stratified json": ["--input", "strata.json", "--no-config"],
+            }
+            for name, args in paths.items():
+                with self.subTest(n=n, path=name):
+                    self.assert_rejected(self.invoke(*args))
