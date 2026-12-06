@@ -18,6 +18,7 @@ from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
     compute_cross_fitted_cuped,
+    interval_level,
     row_level_cuped_moments,
     row_level_tail_diagnostics,
     winsorize_pooled,
@@ -1175,7 +1176,7 @@ def _build_payload_from_row_level(
                         "ci_low": lo,
                         "ci_high": hi,
                         "n_bootstrap": int(bootstrap_samples),
-                        "confidence_level": float(1.0 - alpha_boot),
+                        "confidence_level": interval_level(alpha_boot),
                     }
                 extra_interpretation["bootstrap_ci"] = boot_ci
 

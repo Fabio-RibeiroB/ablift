@@ -73,6 +73,19 @@ def test_cli_interval_follows_alpha_on_the_issue_example():
     assert rows[0.01]["relative_ci_high"] > rows[0.05]["relative_ci_high"]
 
 
+def test_credible_level_reads_as_the_alpha_given():
+    res = CliRunner().invoke(
+        cli,
+        ["analyze", str(ROOT / "examples" / "checkout_test.csv"), "--no-config", "--alpha", "0.07"],
+    )
+    assert res.exit_code == 0, res.output
+    assert (
+        json.loads(res.output)["analysis_settings"]["multiple_comparisons"]["credible_level"]
+        == 0.93
+    )
+    assert "0.9299999" not in res.output
+
+
 @pytest.mark.parametrize("alpha", [0.01, 0.05, 0.2])
 def test_interval_matches_exact_beta_difference_quantiles(alpha: float):
     ctrl, trt = (20000, 1000), (20000, 1100)

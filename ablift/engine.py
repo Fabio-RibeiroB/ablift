@@ -78,6 +78,7 @@ from .stats import (
     compute_cuped_adjustment,
     compute_multivariate_cuped_adjustment,
     compute_row_level_cuped,
+    interval_level,
     validate_covariate_names,
 )
 from .stats import chi2_survival as chi2_survival
@@ -619,7 +620,7 @@ def build_analysis_settings(
         else {
             "correction": "none",
             "n_comparisons": n_comparisons,
-            "credible_level": 1.0 - inp.alpha,
+            "credible_level": interval_level(inp.alpha),
         }
     )
     if inp.secondary_correction == "bh":
