@@ -23,13 +23,14 @@ from .planning import (
     _arpu_effect,
     _arpu_sd,
     _clustering,
-    _design_effect,
+    _conversion_tau_metric,
     _effect,
     _msprt_conversion_variances,
     _msprt_power_for_variance,
     _resolve_split,
     _validate_baseline_rate,
     _validate_cuped_r_squared,
+    _variance_factor,
     _z,
     apportion_n,
     implied_relative_mde,
@@ -63,8 +64,18 @@ def _fixed_power_conversion(
     alpha_adj: float,
     *,
     variance_factor: float = 1.0,
+    pooled: bool = True,
 ) -> float:
-    """Power of the two-sided two-proportion z-test (both rejection tails)."""
+    """Power of the two-sided two-proportion z-test (both rejection tails).
+
+    ``pooled=False`` is the Wald test with unpooled variances that the ratio metric runs on a
+    cluster-randomized test.
+    """
+    if not pooled:
+        se = math.sqrt((p1 * (1 - p1) / n_c + p2 * (1 - p2) / n_t) * variance_factor)
+        crit = _z(1 - alpha_adj / 2) * se
+        delta = abs(p2 - p1)
+        return _ND.cdf((delta - crit) / se) + _ND.cdf((-delta - crit) / se)
     if n_c == n_t:  # equal arms: keep the pre-split expression so results are bit-identical
         p_bar = 0.5 * (p1 + p2)
         if variance_factor == 1.0:
@@ -163,7 +174,7 @@ def power_analysis(
         raise ValueError("metric must be 'conversion_rate' or 'arpu'.")
     _validate_common_power(n_variants, alpha, power)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
-    vf = (1.0 - r2) * _design_effect(cluster_design)
+    vf, scaled = _variance_factor(r2, cluster_design)
     proportions = _resolve_split(expected_split, n_variants)
     resolved_n_per_variant, n_by_variant, resolved_n_total = _resolve_arm_sizes(
         n_per_variant, n_total, n_variants, proportions
@@ -193,24 +204,32 @@ def power_analysis(
             if sequential_tau is not None:
                 return sequential_tau
             p1, p2, _ = _effect(baseline_rate, *mde_args(mde))
-            return default_sequential_tau("conversion_rate", p1, p2)
+            return default_sequential_tau(_conversion_tau_metric(cluster_design), p1, p2)
 
         def effect(mde: float) -> tuple[float, float]:
             p1, p2, delta = _effect(baseline_rate, *mde_args(mde))
             tau = tau_at(mde)
             if method == "fixed":
                 achieved = min(
-                    _fixed_power_conversion(n_c, n_t, p1, p2, alpha_adj, variance_factor=vf)
+                    _fixed_power_conversion(
+                        n_c,
+                        n_t,
+                        p1,
+                        p2,
+                        alpha_adj,
+                        variance_factor=vf,
+                        pooled=cluster_design is None,
+                    )
                     for n_t in treatment_ns
                 )
                 return achieved, delta
             achieved = min(
                 _msprt_power_for_variance(
-                    v_test * vf if vf != 1.0 else v_test,
+                    (v_test if cluster_design is None else v_true) * vf if scaled else v_test,
                     p2 - p1,
                     tau,
                     alpha_adj,
-                    v_true=v_true * vf if vf != 1.0 else v_true,
+                    v_true=v_true * vf if scaled else v_true,
                 )
                 for n_t in treatment_ns
                 for v_test, v_true in (_msprt_conversion_variances(p1, p2, n_c, n_t),)
@@ -239,7 +258,7 @@ def power_analysis(
 
         def effect(mde: float) -> tuple[float, float]:
             _, _, delta, sd = arpu_effect(mde)
-            sd_eff = sd * math.sqrt(vf) if vf != 1.0 else sd
+            sd_eff = sd * math.sqrt(vf) if scaled else sd
             # In units of sd_eff the power is unit-free, and sd_eff**2 cannot under- or
             # overflow (#160: a mean of 1e160 used to give power NaN).
             z_delta = delta / sd_eff

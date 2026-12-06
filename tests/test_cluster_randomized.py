@@ -150,11 +150,16 @@ def test_design_effect_matches_the_ratio_metric_variance(icc: float, cv: float) 
 
 
 def _fixed_conversion_n(p1: float, p2: float, de: float, alpha=0.05, power=0.8) -> int:
-    """Textbook two-proportion sample size per arm, times the design effect."""
+    """Sample size per arm for the ratio metric's unpooled z-test, times the design effect."""
     za, zb = stats.norm.ppf(1 - alpha / 2), stats.norm.ppf(power)
-    p_bar = (p1 + p2) / 2
-    root = za * math.sqrt(2 * p_bar * (1 - p_bar)) + zb * math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))
-    return math.ceil(root**2 * de / (p2 - p1) ** 2)
+    return math.ceil((za + zb) ** 2 * (p1 * (1 - p1) + p2 * (1 - p2)) * de / (p2 - p1) ** 2)
+
+
+def _ratio_wald_power(n_c: int, n_t: int, p1: float, p2: float, de: float, alpha=0.05) -> float:
+    """Power of the ratio metric's two-sided z-test on clusters, from scipy."""
+    se = math.sqrt(de * (p1 * (1 - p1) / n_c + p2 * (1 - p2) / n_t))
+    z = stats.norm.ppf(1 - alpha / 2)
+    return float(stats.norm.cdf(abs(p2 - p1) / se - z) + stats.norm.cdf(-abs(p2 - p1) / se - z))
 
 
 @pytest.mark.parametrize(("icc", "m"), [(0.01, 10.0), (0.02, 25.0), (0.1, 50.0), (0.3, 3.5)])
@@ -177,23 +182,78 @@ def test_fixed_plans_multiply_the_sample_size_by_the_design_effect(icc: float, m
 def test_sequential_plans_scale_with_the_design_effect(icc: float, m: float) -> None:
     de = 1 + (m - 1) * icc
     design = ClusterDesign(icc, m)
+    # ICC 0 is the same (unpooled, ratio-tau) test on independently randomized members.
+    independent_design = ClusterDesign(0.0, m)
     for plan_for in (
         lambda **kw: sequential_duration_conversion(0.04, 0.1, 50_000, **kw),
         lambda **kw: sequential_duration_arpu(10.0, 0.05, 50_000, baseline_sd=20.0, **kw),
     ):
-        independent = plan_for().n_per_variant
+        independent = plan_for(cluster_design=independent_design).n_per_variant
         clustered = plan_for(cluster_design=design).n_per_variant
         assert independent is not None and clustered is not None
         # n is the smallest integer reaching the boundary variance, so ceil(DE * n_exact).
         assert de * (independent - 1) < clustered <= math.ceil(de * independent)
 
 
-def test_design_effect_combines_with_cuped() -> None:
+@pytest.mark.parametrize("split", [None, [0.9, 0.1], [0.1, 0.9]])
+def test_clustered_conversion_plans_reach_power_in_the_ratio_test(split) -> None:
+    """The pooled two-proportion formula under-powers the ratio test at uneven splits."""
+    design = ClusterDesign(0.02, 25.0)
     plan = fixed_horizon_duration_conversion(
-        0.04, 0.1, 50_000, cuped_r_squared=0.3, cluster_design=ClusterDesign(0.02, 25.0)
+        0.01, 0.5, 20_000, expected_split=split, cluster_design=design
     )
-    assert plan.n_per_variant == _fixed_conversion_n(0.04, 0.044, 0.7 * 1.48)
-    assert plan.assumptions["cuped_r_squared"] == 0.3
+    assert plan.n_by_variant is not None
+    n_c, n_t = plan.n_by_variant
+    achieved = _ratio_wald_power(n_c, n_t, 0.01, 0.015, design.design_effect)
+    assert 0.8 <= achieved < 0.801
+    res = power_analysis(
+        metric="conversion_rate",
+        method="fixed",
+        n_total=sum(plan.n_by_variant),
+        expected_split=split,
+        relative_mde=0.5,
+        baseline_rate=0.01,
+        cluster_design=design,
+    )
+    assert res.power == pytest.approx(achieved, rel=1e-9)
+
+
+def test_clustered_conversion_plans_use_the_ratio_default_tau() -> None:
+    """The ratio metric's default tau has no 1e-6 floor, unlike conversion_rate's."""
+    design = ClusterDesign(0.02, 25.0)
+    plan = sequential_duration_conversion(1e-7, 4.0, 10**7, cluster_design=design)
+    assert plan.assumptions["sequential_tau"] == pytest.approx(0.05 * (1e-7 + 5e-7), rel=1e-12)
+    unclustered = sequential_duration_conversion(1e-7, 4.0, 10**7)
+    assert unclustered.assumptions["sequential_tau"] == 1e-6
+    res = power_analysis(
+        metric="conversion_rate",
+        method="sequential",
+        n_per_variant=plan.n_per_variant,
+        relative_mde=4.0,
+        baseline_rate=1e-7,
+        cluster_design=design,
+    )
+    assert res.assumptions["sequential_tau"] == plan.assumptions["sequential_tau"]
+    assert 0.8 <= res.power < 0.81
+
+
+def test_cuped_does_not_combine_with_a_cluster_design() -> None:
+    """The ratio metric takes no CUPED covariates, and CUPED changes the ICC anyway."""
+    with pytest.raises(ValueError, match="cuped_r_squared does not apply"):
+        fixed_horizon_duration_conversion(
+            0.04, 0.1, 50_000, cuped_r_squared=0.3, cluster_design=ClusterDesign(0.02, 25.0)
+        )
+    with pytest.raises(ValueError, match="cuped_r_squared does not apply"):
+        power_analysis(
+            metric="arpu",
+            method="fixed",
+            n_per_variant=1000,
+            relative_mde=0.1,
+            baseline_mean=1.0,
+            baseline_sd=1.0,
+            cuped_r_squared=0.3,
+            cluster_design=ClusterDesign(0.02, 25.0),
+        )
 
 
 def test_power_with_clusters_matches_statsmodels_at_the_effective_size() -> None:
@@ -235,13 +295,20 @@ def test_duration_round_trips_through_power_with_clusters(method: str) -> None:
     assert 0.8 <= achieved < 0.8005
 
 
-def test_no_design_effect_leaves_plans_unchanged() -> None:
+def test_no_design_effect_leaves_arpu_plans_unchanged() -> None:
     unit = ClusterDesign(0.0, 1.0)
-    for planner in (fixed_horizon_duration_conversion, sequential_duration_conversion):
-        base = planner(0.04, 0.1, 50_000)
-        same = planner(0.04, 0.1, 50_000, cluster_design=unit)
+    for planner in (fixed_horizon_duration_arpu, sequential_duration_arpu):
+        base = planner(10.0, 0.05, 50_000, baseline_sd=20.0)
+        same = planner(10.0, 0.05, 50_000, baseline_sd=20.0, cluster_design=unit)
         assert (same.n_by_variant, same.diagnostics) == (base.n_by_variant, base.diagnostics)
         assert base.clustering is None and same.clustering is not None
+
+
+@pytest.mark.slow
+def test_a_tiny_cuped_r_squared_keeps_the_normal_bayesian_model() -> None:
+    """1 - 1e-20 rounds to 1, but a CUPED plan still simulates the CUPED analysis (13 days)."""
+    plan = bayesian_duration_conversion(0.04, 0.1, 5_000, cuped_r_squared=1e-20)
+    assert plan.estimated_days == 13.0
 
 
 @pytest.mark.slow
@@ -326,6 +393,11 @@ def test_duration_reads_clustering_from_input(tmp_path: Path) -> None:
             "cluster_size_cv",
         ),
         (("--icc", "nan", "--cluster-size", "25"), 1, "icc must be in [0, 1]"),
+        (
+            ("--icc", "0.02", "--cluster-size", "25", "--cuped-r-squared", "0.3"),
+            1,
+            "cuped_r_squared does not apply",
+        ),
     ],
 )
 def test_cli_rejects_incomplete_or_out_of_range_clustering(extra, code, message) -> None:
