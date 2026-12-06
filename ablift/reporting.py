@@ -1151,6 +1151,17 @@ def build_markdown_report(result: AnalysisResult) -> str:
 
     if result.secondary_metrics:
         lines.extend(["", "## Secondary Metrics"])
+        family = result.analysis_settings.multiple_comparisons.get("secondary_metrics")
+        if family is not None:
+            lines.extend(
+                [
+                    "",
+                    f"Benjamini-Hochberg false discovery rate control at alpha "
+                    f"`{result.analysis_settings.alpha}` across all "
+                    f"{family['n_comparisons']} secondary comparison(s)"
+                    + (" (e-BH on the e-values)." if result.method == "sequential" else "."),
+                ]
+            )
         for sec in result.secondary_metrics:
             lines.extend(["", f"### {sec.name} (`{sec.metric}`)"])
             for comp in sec.comparisons:

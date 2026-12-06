@@ -413,6 +413,8 @@ def _drop_unused_method_settings(
         # Only sequential mode has the e-values e-BH needs; Bayesian mode takes no correction.
         if method == "bayesian" or settings.get("correction") == "ebh":
             unused.add("correction")
+        if method == "bayesian":
+            unused.add("secondary_correction")
     kept = {k: v for k, v in settings.items() if k not in unused}
     if method != "sequential":
         # Statistical guardrails and secondary metrics carry their own sequential_tau. A

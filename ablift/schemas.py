@@ -944,6 +944,19 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "items": {"$ref": "#/$defs/SecondaryMetricInput"},
                 "description": "Optional secondary metrics evaluated for full-experiment readouts.",
             },
+            "secondary_correction": {
+                "type": ["string", "null"],
+                "enum": ["per_metric", "bh", None],
+                "default": None,
+                "description": (
+                    "How secondary metrics' p-values are adjusted for method 'sequential' or "
+                    "'fixed'. 'per_metric' (default): each secondary metric is its own family "
+                    "under 'correction'. 'bh': Benjamini-Hochberg false discovery rate control "
+                    "at alpha across every (secondary metric, treatment) pair, as e-BH on the "
+                    "mSPRT e-values for sequential. Must be null or 'per_metric' for method "
+                    "'bayesian'."
+                ),
+            },
             "decision_policy": _nullable({"$ref": "#/$defs/DecisionPolicyInput"}),
             "decision_thresholds": {
                 "anyOf": [
@@ -1117,6 +1130,21 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                     "Per-comparison alpha of the confidence intervals: "
                                     "alpha / n_comparisons, or alpha for correction 'none'."
                                 ),
+                            },
+                            "secondary_metrics": {
+                                "type": "object",
+                                "description": (
+                                    "Present only with secondary_correction 'bh': the "
+                                    "false-discovery family across every (secondary metric, "
+                                    "treatment) pair."
+                                ),
+                                "properties": {
+                                    "correction": {"type": "string", "enum": ["bh"]},
+                                    "error_rate": {"type": "string", "enum": ["fdr"]},
+                                    "n_comparisons": {"type": "integer", "minimum": 0},
+                                },
+                                "required": ["correction", "error_rate", "n_comparisons"],
+                                "additionalProperties": False,
                             },
                         },
                         "required": ["correction", "n_comparisons"],

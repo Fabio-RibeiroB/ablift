@@ -8,7 +8,7 @@ import numpy as np
 
 from .bayesian import _draw_bayesian_samples, _summarize_bayesian_draws
 from .comparison import _control_mean_is_zero, _relative, _unadjusted_control_mean
-from .frequentist import DefaultTau, _frequentist_comparisons
+from .frequentist import DefaultTau, _apply_correction, _frequentist_comparisons
 from .models import (
     AnalysisInput,
     AnalysisResult,
@@ -388,6 +388,12 @@ def evaluate_secondary_metrics(inp: AnalysisInput) -> list[SecondaryMetricResult
         )
         comparisons, bayesian_arms = _run_metric_comparisons(sub_inp, control, treatments)
         results.append(SecondaryMetricResult(sec.name, sec.metric, comparisons, bayesian_arms))
+    if inp.secondary_correction == "bh":
+        # One family across every (secondary metric, treatment) pair: Benjamini-Hochberg on
+        # the raw p-values, or e-BH on the mSPRT e-values for sequential (the same procedure
+        # on min(1, 1/e)). Intervals keep each metric's own correction.
+        family = [comp for sec_result in results for comp in sec_result.comparisons]
+        _apply_correction(family, "bh", inp.alpha, sequential=inp.method == "sequential")
     return results
 
 

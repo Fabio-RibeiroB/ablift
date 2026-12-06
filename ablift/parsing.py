@@ -251,6 +251,7 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "expected_split",
         "guardrails",
         "secondary_metrics",
+        "secondary_correction",
         "decision_policy",
         "decision_thresholds",
         "samples",
@@ -778,6 +779,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         correction=payload.get("correction"),
         guardrails=guardrails,
         secondary_metrics=secondary_metrics,
+        secondary_correction=payload.get("secondary_correction"),
         decision_policy=decision_policy,
         random_seed=DEFAULT_RANDOM_SEED if random_seed is None else random_seed,
         samples=DEFAULT_SAMPLES if samples is None else samples,
@@ -1171,6 +1173,7 @@ def validate_input(inp: AnalysisInput) -> None:
         raise ValueError("method must be 'bayesian', 'sequential', or 'fixed'.")
     _validate_sequential_tau(inp.sequential_tau, inp.method)
     _validate_correction(inp.method, inp.correction)
+    _validate_secondary_correction(inp.method, inp.secondary_correction)
     if inp.primary_metric not in SUPPORTED_METRICS:
         raise ValueError("primary_metric must be 'conversion_rate', 'arpu', or 'ratio'.")
     _validate_priors(inp)
@@ -1282,6 +1285,9 @@ def compute_input_hash(inp: AnalysisInput) -> str:
         "priors": priors_canonical,
         "rope": rope_canonical,
     }
+    if inp.secondary_correction not in (None, "per_metric"):
+        # Only the opt-in enters the hash, so per-metric runs keep the hashes they had.
+        canonical_payload["secondary_correction"] = inp.secondary_correction
     if inp.strata:
         canonical_payload["strata"] = [asdict(s) for s in inp.strata]
     if inp.covariate_names is not None:
@@ -1319,6 +1325,26 @@ def _validate_correction(method: str, correction: str | None) -> None:
         raise ValueError(
             "correction 'ebh' needs e-values, which only method 'sequential' produces; use "
             "'bh' for false discovery rate control with method 'fixed'."
+        )
+
+
+SECONDARY_CORRECTIONS = ("per_metric", "bh")
+
+
+def _validate_secondary_correction(method: str, secondary_correction: str | None) -> None:
+    if secondary_correction is None:
+        return
+    if (
+        not isinstance(secondary_correction, str)
+        or secondary_correction not in SECONDARY_CORRECTIONS
+    ):
+        raise ValueError(
+            f"secondary_correction must be one of: {', '.join(SECONDARY_CORRECTIONS)}."
+        )
+    if method == "bayesian" and secondary_correction != "per_metric":
+        raise ValueError(
+            "secondary_correction 'bh' only applies when method is 'sequential' or 'fixed'; "
+            "Bayesian mode has no p-values to adjust. Remove it."
         )
 
 
