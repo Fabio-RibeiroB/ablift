@@ -2239,12 +2239,17 @@ def build_duration_request_from_dict(data: Any) -> dict[str, Any]:
 
 
 def build_duration_request_from_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Read duration assumptions from the first row of a table with named columns.
+    """Read duration assumptions from a table with named columns and one data row.
 
     Only columns that are present and non-empty are returned; callers supply defaults.
     """
     if not rows:
         raise ValueError("Duration input table is empty.")
+    if len(rows) > 1:
+        raise ValueError(
+            f"Duration --input takes one scenario per run, but the table has {len(rows)} "
+            "data rows. Keep one row, or run `ablift duration` once per scenario."
+        )
     return _parse_duration_mapping(rows[0], ignore_empty_keys=True, key_label="column")
 
 

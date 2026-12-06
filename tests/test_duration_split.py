@@ -979,6 +979,6 @@ def test_duration_input_rejects_multiple_rows(tmp_path):
     wb.save(xlsx_path)
     for path in (csv_path, xlsx_path):
         res = runner.invoke(cli, ["duration", "--input", str(path)])
-        assert res.exit_code == 2, res.output
+        assert res.exit_code == 1, res.output
         assert "one scenario" in res.output
         assert "2 data rows" in res.output

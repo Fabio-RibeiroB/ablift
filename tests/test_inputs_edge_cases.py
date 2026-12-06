@@ -696,9 +696,9 @@ class DurationRequests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty"):
             build_duration_request_from_rows([])
 
-    def test_only_first_row_is_used(self):
-        out = build_duration_request_from_rows([{"alpha": "0.1"}, {"alpha": "0.9"}])
-        self.assertEqual(out, {"alpha": 0.1})
+    def test_multiple_rows_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "one scenario per run.*2 data rows"):
+            build_duration_request_from_rows([{"alpha": "0.1"}, {"alpha": "0.9"}])
 
     def test_none_header_from_extra_cells_is_ignored(self):
         # csv.DictReader puts surplus cells under a None key, outside the declared str keys.
