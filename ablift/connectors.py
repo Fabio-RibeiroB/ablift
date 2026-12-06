@@ -2075,6 +2075,9 @@ _DURATION_FIELDS: dict[str, type] = {
     "assurance_target": float,
     "max_days": int,
     "cuped_r_squared": float,
+    "icc": float,
+    "cluster_size": float,
+    "cluster_size_cv": float,
 }
 
 

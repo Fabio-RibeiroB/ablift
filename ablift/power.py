@@ -19,8 +19,11 @@ from statistics import NormalDist
 from typing import Any
 
 from .planning import (
+    ClusterDesign,
     _arpu_effect,
     _arpu_sd,
+    _clustering,
+    _design_effect,
     _effect,
     _msprt_conversion_variances,
     _msprt_power_for_variance,
@@ -49,6 +52,7 @@ class PowerResult:
     n_by_variant: list[int]
     n_total: int
     assumptions: dict[str, Any]
+    clustering: dict[str, Any] | None = None
 
 
 def _fixed_power_conversion(
@@ -146,6 +150,7 @@ def power_analysis(
     alpha: float = 0.05,
     sequential_tau: float | None = None,
     cuped_r_squared: float = 0.0,
+    cluster_design: ClusterDesign | None = None,
 ) -> PowerResult:
     """Solve for power (given ``relative_mde`` or ``absolute_mde``) or the MDE (given ``power``)."""
     if sum(x is not None for x in (relative_mde, absolute_mde, power)) != 1:
@@ -158,7 +163,7 @@ def power_analysis(
         raise ValueError("metric must be 'conversion_rate' or 'arpu'.")
     _validate_common_power(n_variants, alpha, power)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
-    vf = 1.0 - r2
+    vf = (1.0 - r2) * _design_effect(cluster_design)
     proportions = _resolve_split(expected_split, n_variants)
     resolved_n_per_variant, n_by_variant, resolved_n_total = _resolve_arm_sizes(
         n_per_variant, n_total, n_variants, proportions
@@ -201,11 +206,11 @@ def power_analysis(
                 return achieved, delta
             achieved = min(
                 _msprt_power_for_variance(
-                    v_test * vf if r2 > 0.0 else v_test,
+                    v_test * vf if vf != 1.0 else v_test,
                     p2 - p1,
                     tau,
                     alpha_adj,
-                    v_true=v_true * vf if r2 > 0.0 else v_true,
+                    v_true=v_true * vf if vf != 1.0 else v_true,
                 )
                 for n_t in treatment_ns
                 for v_test, v_true in (_msprt_conversion_variances(p1, p2, n_c, n_t),)
@@ -234,7 +239,7 @@ def power_analysis(
 
         def effect(mde: float) -> tuple[float, float]:
             _, _, delta, sd = arpu_effect(mde)
-            sd_eff = sd * math.sqrt(vf) if r2 > 0.0 else sd
+            sd_eff = sd * math.sqrt(vf) if vf != 1.0 else sd
             # In units of sd_eff the power is unit-free, and sd_eff**2 cannot under- or
             # overflow (#160: a mean of 1e160 used to give power NaN).
             z_delta = delta / sd_eff
@@ -342,4 +347,5 @@ def power_analysis(
         n_by_variant=n_by_variant,
         n_total=resolved_n_total,
         assumptions=assumptions,
+        clustering=_clustering(cluster_design, n_by_variant),
     )

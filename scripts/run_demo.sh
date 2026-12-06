@@ -40,6 +40,11 @@ run analyze --input "$EX/warehouse_export.csv" \
   --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control \
   --output "$OUT_DIR/warehouse_export_output.json" --report "$OUT_DIR/warehouse_export_report.md"
 
+# Cluster-randomized: one row per account, analysed as a ratio of cluster totals.
+run analyze "$EX/cluster_accounts.csv" --method fixed \
+  --columns variant=arm,numerator=converted_users,denominator=users,unit=account_id \
+  --output "$OUT_DIR/cluster_accounts_output.json" --report "$OUT_DIR/cluster_accounts_report.md"
+
 run duration --input "$EX/duration_inputs.csv" --output "$OUT_DIR/duration_csv_output.json"
 
 run duration --input "$EX/duration_inputs.xlsx" --sheet Sheet1 \

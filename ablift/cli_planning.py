@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 
@@ -25,6 +25,9 @@ from .cli_config import (
     _validate_sheet_option,
 )
 from .models import SCHEMA_VERSION
+
+if TYPE_CHECKING:
+    from .planning import ClusterDesign
 
 
 def _write_text(path: str, content: str) -> None:
@@ -66,6 +69,45 @@ def _missing_method_error(
     )
 
 
+_CLUSTER_HELP = {
+    "icc": (
+        "Intraclass correlation of the outcome within a randomized cluster, in [0, 1]. With "
+        "--cluster-size, plans a cluster-randomized test analyzed as a ratio metric on one row "
+        "per cluster; variance is multiplied by the design effect 1 + (m - 1) * icc."
+    ),
+    "cluster_size": "Mean members (users) per cluster, at least 1 (with --icc).",
+    "cluster_size_cv": (
+        "Coefficient of variation of cluster sizes, sd / mean, at least 0 (with --icc and "
+        "--cluster-size); unequal sizes raise the design effect to "
+        "1 + ((1 + cv^2) * m - 1) * icc. [default: 0.0]"
+    ),
+}
+
+
+def _cluster_design(
+    icc: float | None, cluster_size: float | None, cluster_size_cv: float | None
+) -> ClusterDesign | None:
+    """``ClusterDesign`` for the clustering settings, or None when none are given."""
+    if icc is None and cluster_size is None:
+        if cluster_size_cv is not None:
+            raise click.UsageError("--cluster-size-cv needs --icc and --cluster-size.")
+        return None
+    if icc is None or cluster_size is None:
+        given, missing = (
+            ("--icc", "--cluster-size") if icc is not None else ("--cluster-size", "--icc")
+        )
+        raise click.UsageError(
+            f"{given} needs {missing}: a cluster-randomized plan takes both the intraclass "
+            "correlation and the mean cluster size."
+        )
+    from .planning import ClusterDesign
+
+    try:
+        return ClusterDesign(icc, cluster_size, 0.0 if cluster_size_cv is None else cluster_size_cv)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 DURATION_EPILOG = """\b
 Examples:
   ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000
@@ -76,6 +118,7 @@ Examples:
   ablift duration --method sequential --metric arpu --baseline-mean 12.5 --baseline-sd 25.0 --relative-mde 0.05 --daily-traffic 50000
   ablift duration --method fixed --metric arpu --baseline-mean 12.5 --baseline-cv 2.0 --relative-mde 0.05 --daily-traffic 50000
   ablift duration --method fixed --metric arpu --baseline-mean 0 --baseline-sd 5 --absolute-mde 0.25 --daily-traffic 1000
+  ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.1 --daily-traffic 50000 --icc 0.02 --cluster-size 25
   ablift duration --input assumptions.csv   # needs a method column (or pass --method)
   echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
   cat assumptions.csv | ablift duration --input - --input-format csv
@@ -195,6 +238,17 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
         "scales variance by (1 - R^2) when estimating duration. [default: 0.0]"
     ),
 )
+@_option(ASSUMPTIONS, "--icc", type=float, default=None, help=_CLUSTER_HELP["icc"])
+@_option(
+    ASSUMPTIONS, "--cluster-size", type=float, default=None, help=_CLUSTER_HELP["cluster_size"]
+)
+@_option(
+    ASSUMPTIONS,
+    "--cluster-size-cv",
+    type=float,
+    default=None,
+    help=_CLUSTER_HELP["cluster_size_cv"],
+)
 @_option(FIXED_SEQ, "--alpha", type=float, default=None, help="Family-wise alpha. [default: 0.05]")
 @_option(FIXED_SEQ, "--power", type=float, default=None, help="Target power. [default: 0.8]")
 @_option(
@@ -300,6 +354,9 @@ def duration(
     n_variants: int | None,
     expected_split: str | None,
     cuped_r_squared: float | None,
+    icc: float | None,
+    cluster_size: float | None,
+    cluster_size_cv: float | None,
     alpha: float | None,
     power: float | None,
     sequential_tau: float | None,
@@ -348,6 +405,9 @@ def duration(
         "n_variants": n_variants,
         "expected_split": parsed_expected_split,
         "cuped_r_squared": cuped_r_squared,
+        "icc": icc,
+        "cluster_size": cluster_size,
+        "cluster_size_cv": cluster_size_cv,
         "alpha": alpha,
         "power": power,
         "sequential_tau": sequential_tau,
@@ -518,6 +578,9 @@ def duration(
                 raise click.UsageError(str(exc)) from exc
 
         resolved_cuped_r2 = _validate_cuped_r_squared(req["cuped_r_squared"])
+        cluster_design = _cluster_design(
+            req.get("icc"), req.get("cluster_size"), req.get("cluster_size_cv")
+        )
 
         if req["metric"] == "conversion_rate":
             common: dict[str, Any] = {
@@ -528,6 +591,7 @@ def duration(
                 "n_variants": req["n_variants"],
                 "expected_split": req.get("expected_split"),
                 "cuped_r_squared": resolved_cuped_r2,
+                "cluster_design": cluster_design,
             }
             if req["method"] == "sequential":
                 plan = sequential_duration_conversion(
@@ -560,6 +624,7 @@ def duration(
                 "n_variants": req["n_variants"],
                 "expected_split": req.get("expected_split"),
                 "cuped_r_squared": resolved_cuped_r2,
+                "cluster_design": cluster_design,
             }
             if req["method"] == "sequential":
                 plan = sequential_duration_arpu(
@@ -607,6 +672,7 @@ def duration(
             "n_total": plan.n_total,
             "assumptions": plan.assumptions,
             "diagnostics": plan.diagnostics,
+            "clustering": plan.clustering,
         },
         indent=2,
     )
@@ -624,6 +690,7 @@ Examples:
   ablift power --method fixed --metric arpu --baseline-mean 12.5 --baseline-sd 25 --n-per-variant 20000
   ablift power --method fixed --metric arpu --baseline-mean 0 --baseline-sd 5 --n-per-variant 20000 --absolute-mde 0.2
   ablift power --method sequential --baseline-rate 0.04 --n-per-variant 50000 --relative-mde 0.1
+  ablift power --method fixed --baseline-rate 0.04 --n-per-variant 3000 --icc 0.02 --cluster-size 25
 """
 
 
@@ -707,6 +774,9 @@ Examples:
         "scales variance by (1 - R^2). [default: 0.0]"
     ),
 )
+@click.option("--icc", type=float, default=None, help=_CLUSTER_HELP["icc"])
+@click.option("--cluster-size", type=float, default=None, help=_CLUSTER_HELP["cluster_size"])
+@click.option("--cluster-size-cv", type=float, default=None, help=_CLUSTER_HELP["cluster_size_cv"])
 @click.option(
     "--output",
     "output_path",
@@ -731,6 +801,9 @@ def power(
     alpha: float,
     sequential_tau: float | None,
     cuped_r_squared: float | None,
+    icc: float | None,
+    cluster_size: float | None,
+    cluster_size_cv: float | None,
     output_path: str | None,
 ) -> None:
     """Power for a given sample size, or the smallest lift it can detect."""
@@ -783,6 +856,7 @@ def power(
             "--metric arpu needs --baseline-mean and one of --baseline-sd or --baseline-cv."
         )
 
+    cluster_design = _cluster_design(icc, cluster_size, cluster_size_cv)
     resolved_cuped_r2 = cuped_r_squared
     if resolved_cuped_r2 is None:
         resolved_cuped_r2 = _load_cuped_r_squared_from_config() or 0.0
@@ -807,6 +881,7 @@ def power(
             alpha=alpha,
             sequential_tau=sequential_tau,
             cuped_r_squared=resolved_cuped_r2,
+            cluster_design=cluster_design,
         )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
