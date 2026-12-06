@@ -21,7 +21,13 @@ from scipy import stats as scipy_stats
 
 from ablift.cli import cli
 from ablift.engine import analyze, parse_payload
-from ablift.stats import CupedSums, compute_cross_fitted_cuped, compute_cuped_adjustment
+from ablift.stats import (
+    CupedSums,
+    MultiCupedSums,
+    compute_cross_fitted_cuped,
+    compute_cuped_adjustment,
+    compute_multivariate_cuped_adjustment,
+)
 
 Arms = list[tuple[str, np.ndarray, np.ndarray]]
 
@@ -185,6 +191,38 @@ def test_cross_fitting_keeps_the_gain() -> None:
         in_sample["variance_reduction_pct"], abs=0.5
     )
     assert cross_fit["theta_by_arm"] == pytest.approx(in_sample["theta_by_arm"], abs=0.01)
+
+
+def test_slope_difference_term_does_not_depend_on_covariate_units() -> None:
+    """Covariates in units 1e10 apart: the ``d' S_x d / N`` term must not lose the small ones."""
+    rng = np.random.default_rng(193)
+    cov = np.full((3, 3), 0.35) + 0.65 * np.eye(3)
+    xs = [rng.multivariate_normal(np.zeros(3), cov, n) for n in (900, 100)]
+    ys = [
+        10.0 + x @ np.full(3, b) + rng.normal(0.0, 0.1, len(x))
+        for x, b in zip(xs, (1.0, -1.0), strict=True)
+    ]
+
+    def treatment_var(scale: np.ndarray) -> float:
+        arms, _ = compute_multivariate_cuped_adjustment(
+            [
+                MultiCupedSums(
+                    name,
+                    name == "control",
+                    y.size,
+                    float(y.sum()),
+                    float(y @ y),
+                    (x * scale).sum(axis=0).tolist(),
+                    ((x * scale).T @ (x * scale)).tolist(),
+                    ((x * scale).T @ y).tolist(),
+                )
+                for name, y, x in zip(("control", "treatment"), ys, xs, strict=True)
+            ]
+        )
+        return arms["treatment"].var
+
+    unit = treatment_var(np.ones(3))
+    assert treatment_var(np.array([1e-4, 1e-4, 1e6])) == pytest.approx(unit, rel=1e-6)
 
 
 def test_equal_split_and_equal_slopes_change_little() -> None:

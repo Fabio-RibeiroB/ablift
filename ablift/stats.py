@@ -616,15 +616,19 @@ def _pool_loadings(
 
     ``L L' = S_x / N``, with ``S_x`` the pooled within-arm covariate covariance, so the shift
     ``X_bar_pool - mu_X`` moves arm ``k``'s adjusted mean by ``a_k . z`` for a standard normal
-    ``z`` shared by all arms.
+    ``z`` shared by all arms. ``L`` is the square root of the correlation matrix with each
+    covariate's scale put back, so covariates of very different scales keep their precision.
     """
     dof = pooled.n - len(arms)
     if dof <= 0:
         return [np.zeros_like(theta) for theta in thetas]
     cov = pooled.s_xx / dof / pooled.n
-    eigvals, eigvecs = np.linalg.eigh(0.5 * (cov + cov.T))
+    sd = np.sqrt(np.clip(np.diag(cov), 0.0, None))
+    inv_sd = np.divide(1.0, sd, out=np.zeros_like(sd), where=sd > 0.0)
+    corr = (cov * inv_sd[:, None]) * inv_sd[None, :]
+    eigvals, eigvecs = np.linalg.eigh(0.5 * (corr + corr.T))
     root = eigvecs * np.sqrt(np.clip(eigvals, 0.0, None))
-    return [root.T @ theta for theta in thetas]
+    return [root.T @ (sd * theta) for theta in thetas]
 
 
 def _slope_spread_vars(arms: Sequence[_CentredArm], loadings: Sequence[np.ndarray]) -> list[float]:
