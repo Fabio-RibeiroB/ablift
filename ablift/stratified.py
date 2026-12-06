@@ -411,6 +411,8 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     overall_control_rate,
                     t_rate,
                     relative_lift=rel_lift,
+                    # Pooled per-unit means would not match the stratum-weighted rates.
+                    ratio_components=None,
                     raw_p_value=float(raw_p),
                     test_statistic=float(stat) if stat is not None else None,
                     degrees_of_freedom=float(df) if df is not None else None,
@@ -491,6 +493,8 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     overall_control_rate,
                     t_rate,
                     relative_lift=rel_lift,
+                    # Pooled per-unit means would not match the stratum-weighted rates.
+                    ratio_components=None,
                     raw_p_value=min(1.0, 1.0 / e_val) if e_val > 0 else 1.0,
                     e_value=float(e_val),
                     ci_low=float(diff_lo - margin) if finite else None,
