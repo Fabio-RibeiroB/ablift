@@ -185,3 +185,60 @@ def test_report_to_dev_full_leaves_existing_output_unchanged(tmp_path: Path) -> 
     assert output.read_bytes() == OLD
     assert stat.S_ISCHR(DEV_FULL.stat().st_mode)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out.json"]
+
+
+def _clash_cases(tmp: Path) -> list[tuple[list[str], Path, str]]:
+    """(args, file that must survive, flag named in the error) for each command."""
+    data = tmp / "in.csv"
+    data.write_bytes(Path(CHECKOUT).read_bytes())
+    panel = tmp / "panel.csv"
+    panel.write_bytes(Path(GEO).read_bytes())
+    visits = tmp / "visits.json"
+    visits.write_text('{"visitors": [100, 100]}')
+    project = tmp / "pyproject.toml"
+    project.write_text("[tool.ablift]\n")
+    cols = "unit=region,period=week,outcome=sales,treated=live"
+    analyze = ["analyze", str(data), "--method", "fixed"]
+    return [
+        ([*analyze, "--output", str(data)], data, "--output"),
+        ([*analyze, "--report", str(data)], data, "--report"),
+        ([*analyze, "--validate-only", "--output", str(data)], data, "--output"),
+        ([*analyze, "--output", "pyproject.toml"], project, "pyproject.toml"),
+        (
+            [*analyze, "--output", str(tmp / "r.json"), "--report", str(tmp / "r.json")],
+            data,
+            "--report",
+        ),
+        (["did", str(panel), "--columns", cols, "--output", str(panel)], panel, "--output"),
+        (["did", str(panel), "--columns", cols, "--report", str(panel)], panel, "--report"),
+        (["srm", "--input", str(visits), "--output", str(visits)], visits, "--output"),
+        ([*POWER, "--output", "pyproject.toml"], project, "pyproject.toml"),
+    ]
+
+
+def test_output_paths_that_clash_with_an_input_or_each_other_exit_2(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for args, keep, flag in _clash_cases(tmp_path):
+        before = keep.read_bytes()
+        result = invoke(args)
+        assert result.exit_code == 2, (args, result.output)
+        assert flag in result.output and "must be different files" in result.output, result.output
+        assert keep.read_bytes() == before, args
+    assert not (tmp_path / "r.json").exists()
+
+
+def test_symlinked_output_to_the_input_exits_2(tmp_path):
+    data = tmp_path / "in.csv"
+    data.write_bytes(Path(CHECKOUT).read_bytes())
+    link = tmp_path / "link.json"
+    link.symlink_to(data)
+    result = invoke(
+        ["analyze", str(data), "--method", "fixed", "--no-config", "--output", str(link)]
+    )
+    assert result.exit_code == 2, result.output
+    assert data.read_bytes() == Path(CHECKOUT).read_bytes()
+
+
+def test_dev_null_output_is_not_a_clash(tmp_path):
+    result = invoke([*ANALYZE, "--output", os.devnull, "--report", os.devnull])
+    assert result.exit_code == 0, result.output
