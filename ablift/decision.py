@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from .bayesian import _draw_bayesian_samples, _summarize_bayesian_draws
 from .comparison import _control_mean_is_zero, _relative, _unadjusted_control_mean
-from .frequentist import DefaultTau, _apply_correction, _frequentist_comparisons
+from .frequentist import (
+    DefaultTau,
+    _apply_correction,
+    _frequentist_comparisons,
+    _is_sparse_table,
+    _log_comb,
+)
 from .models import (
     AnalysisInput,
     AnalysisResult,
@@ -28,7 +35,6 @@ from .parsing import (
     _resolve_submetric_variants,
     _split_arms,
     _unit_risk_flags,
-    effective_correction,
 )
 from .stats import CupedArm, default_guardrail_sequential_tau, default_sequential_tau
 
@@ -179,13 +185,14 @@ def _submetric_analysis_input(
     variants: list[VariantInput],
     sequential_tau: float | None,
     correction: str | None = None,
+    alpha: float | None = None,
 ) -> AnalysisInput:
     return AnalysisInput(
         experiment_name=f"{inp.experiment_name}:{name}",
         method=inp.method,
         variants=variants,
         primary_metric=metric,
-        alpha=inp.alpha,
+        alpha=inp.alpha if alpha is None else alpha,
         # A sub-metric has its own scale and unit: its own tau or its own default, never the
         # primary metric's. Likewise primary priors and ROPE never leak into sub-metrics.
         sequential_tau=sequential_tau,
@@ -235,6 +242,37 @@ def _zero_control_note(control: float, max_relative_change: float) -> str:
     return ""
 
 
+def guardrail_test_level(alpha: float) -> float:
+    """One-sided level of every statistical guardrail's tests (issue #173).
+
+    Each arm's guardrail is tested on its own at ``alpha`` in each direction, with no
+    correction across arms, whatever the method. It is capped at 0.5, where the one-sided
+    bound reaches the point estimate, so a larger ``alpha`` cannot both show a regression
+    and rule it out.
+    """
+    return min(alpha, 0.5)
+
+
+def _fisher_one_sided_p(control: VariantInput, treatment: VariantInput, higher: bool) -> float:
+    """One-sided Fisher exact p-value that the treatment's rate is higher (or lower).
+
+    Half the two-sided p-value is not a one-sided test for an unbalanced table: the two-sided
+    test sums tables by probability, not by direction.
+    """
+    x1, n1, x2, n2 = (
+        control.conversions,
+        control.visitors,
+        treatment.conversions,
+        treatment.visitors,
+    )
+    successes = x1 + x2
+    k_min, k_max = max(0, successes - n1), min(successes, n2)
+    tail = range(x2, k_max + 1) if higher else range(k_min, x2 + 1)
+    log_total = _log_comb(n1 + n2, successes)
+    p = sum(math.exp(_log_comb(n2, k) + _log_comb(n1, successes - k) - log_total) for k in tail)
+    return min(1.0, p)
+
+
 def _evaluate_statistical_guardrail(
     inp: AnalysisInput, item: GuardrailInput, direction: str
 ) -> list[GuardrailResult]:
@@ -242,18 +280,18 @@ def _evaluate_statistical_guardrail(
     ordered, control, treatments = _resolve_submetric_variants(
         inp.variants, item.variants, item.metric, f"Guardrail {item.name!r}"
     )
-    # A guardrail with a margin decides on the confidence interval, and only Bonferroni has
-    # simultaneous intervals that match its tests. So every statistical guardrail uses
-    # Bonferroni (or no correction under 'none'), whatever corrects the primary metric: the
-    # verdict at margin 0 then agrees with the verdict as the margin shrinks towards 0.
-    guardrail_correction = "none" if effective_correction(inp) == "none" else "bonferroni"
+    level = guardrail_test_level(inp.alpha)
+    # Every method tests each arm at one-sided ``level``, uncorrected across arms (issue #173).
+    # Fixed and sequential runs get there through the two-sided interval at 2 * level, whose
+    # bounds are the one-sided bounds at level.
     sub_inp = _submetric_analysis_input(
         inp,
         name=item.name,
         metric=item.metric,
         variants=ordered,
         sequential_tau=item.sequential_tau,
-        correction=guardrail_correction,
+        correction="none",
+        alpha=2.0 * level,
     )
     limit = f"{item.max_relative_change * 100:.2f}%"
     control_is_zero = _control_mean_is_zero(control, item.metric)
@@ -264,12 +302,7 @@ def _evaluate_statistical_guardrail(
         comparisons, _ = _summarize_bayesian_draws(
             ordered, control, treatments, item.metric, rates, draws, alpha=inp.alpha
         )
-        policy = inp.decision_policy
-        prob_threshold = (
-            policy.thresholds.bayes_prob_beats_control
-            if policy.enabled and policy.thresholds is not None
-            else 1.0 - inp.alpha
-        )
+        prob_threshold = 1.0 - level
         effective_control = 0.0 if control_is_zero else rates[0]
         margin = _regression_margin(item.max_relative_change, effective_control)
         for comp, t_draws in zip(comparisons, draws[1:], strict=True):
@@ -292,19 +325,30 @@ def _evaluate_statistical_guardrail(
         comparisons, _ = _run_metric_comparisons(
             sub_inp, control, treatments, default_tau=default_guardrail_sequential_tau
         )
-        for comp in comparisons:
+        for comp, treatment in zip(comparisons, treatments, strict=True):
             effective_control = 0.0 if control_is_zero else comp.control_rate
             margin = _regression_margin(item.max_relative_change, effective_control)
             # Branch on the effective margin, not the configured limit: a control of 0 makes
             # every relative limit a margin of 0, and the significance test and the interval
             # bound can disagree at 0 (Fisher's exact p vs the Newcombe interval).
             if margin == 0.0:
-                lift = comp.absolute_lift
-                regressed = bool(comp.significant) and (
-                    lift > 0 if direction == "decrease" else lift < 0
-                )
-                p_display = f"{comp.p_value:.6g}" if comp.p_value is not None else "n/a"
-                detail = f"p={p_display}"
+                if (
+                    inp.method == "fixed"
+                    and item.metric == "conversion_rate"
+                    and _is_sparse_table(control, treatment)
+                ):
+                    p_one = _fisher_one_sided_p(control, treatment, direction == "decrease")
+                    regressed = p_one <= level
+                    detail = f"one-sided Fisher p={p_one:.6g}"
+                else:
+                    # The z, t and mSPRT tests are symmetric, so the two-sided test at
+                    # 2 * level in the harm direction is the one-sided test at level.
+                    lift = comp.absolute_lift
+                    regressed = bool(comp.significant) and (
+                        lift > 0 if direction == "decrease" else lift < 0
+                    )
+                    p_display = f"{comp.p_value:.6g}" if comp.p_value is not None else "n/a"
+                    detail = f"p={p_display}, two-sided at {2.0 * level:g}"
             else:
                 # The p-value tests a zero difference, not the margin, so show the interval
                 # bound that decided instead.

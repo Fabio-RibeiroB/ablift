@@ -30,7 +30,7 @@ Match `--method` to the look cadence and decision frame:
 - `fixed` (z / Welch t / Fisher exact): use strictly for a single pre-committed final read after the planned sample size or runtime completes.
 - `bayesian` (posterior sampling): use when decisions rest on probability to beat control, joint multi-arm `probability_best`, `expected_loss`, or ROPE probabilities (`--rope LOW,HIGH`); supports configurable conjugate priors (`--prior-beta`, `--prior-nig`).
 
-For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE (`ablift power --method <fixed|sequential>`), match `--method` to the method you will analyze with. When planning a CUPED-adjusted experiment, pass `--cuped-r-squared R2` (estimated from historical pre/post data, in `[0, 1)`) to scale variance by `1 - R2`. State the effect as `--relative-mde` or, for a target in metric units (+0.2 pp) or a baseline of 0, `--absolute-mde`.
+For sizing (`ablift duration --method <sequential|fixed|bayesian>`) or power/MDE (`ablift power --method <fixed|sequential>`), match `--method` to the method you will analyze with. When planning a CUPED-adjusted experiment, pass `--cuped-r-squared R2` (estimated from historical pre/post data, in `[0, 1)`) to scale variance by `1 - R2`. State the effect as `--relative-mde` or, for a target in metric units (+0.2 pp) or a baseline of 0, `--absolute-mde`. Schedule `recommended_days` from `duration`, not `estimated_days`: it rounds up to whole weeks so every day of the week is sampled equally.
 
 ### 3. Prepare and map inputs
 
