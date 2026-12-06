@@ -10,7 +10,7 @@ import numpy as np
 
 from .bayesian import nig_prior_beta0, sample_mean_posterior_from_moments
 from .models import DEFAULT_MAX_EXPECTED_LOSS
-from .stats import default_sequential_tau
+from .stats import default_sequential_tau, normal_sf
 
 
 @dataclass
@@ -422,7 +422,7 @@ def _msprt_power_for_variance(
     c = _msprt_boundary(v, tau, alpha_adj, tau_scale=tau_scale)
     sd = math.sqrt(v if v_true is None else v_true)
     nd = NormalDist()
-    return (1 - nd.cdf((c - delta) / sd)) + nd.cdf((-c - delta) / sd)
+    return normal_sf((c - delta) / sd) + nd.cdf((-c - delta) / sd)
 
 
 def _search_msprt_n(
