@@ -73,6 +73,7 @@ Examples:
   ablift duration --method bayesian --baseline-rate 0.04 --relative-mde 0.08 --daily-traffic 60000
   ablift duration --method sequential --metric arpu --baseline-mean 12.5 --baseline-sd 25.0 --relative-mde 0.05 --daily-traffic 50000
   ablift duration --method fixed --metric arpu --baseline-mean 12.5 --baseline-cv 2.0 --relative-mde 0.05 --daily-traffic 50000
+  ablift duration --method fixed --metric arpu --baseline-mean 0 --baseline-sd 5 --absolute-mde 0.25 --daily-traffic 1000
   ablift duration --input assumptions.csv   # needs a method column (or pass --method)
   echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
   cat assumptions.csv | ablift duration --input - --input-format csv
@@ -89,7 +90,8 @@ _BAYESIAN_ONLY = (
 _METHOD_SCOPED = ("alpha", "power", "sequential_tau", *_BAYESIAN_ONLY)
 _CONVERSION_ONLY = ("baseline_rate",)
 _ARPU_ONLY = ("baseline_mean", "baseline_sd", "baseline_cv")
-_METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
+# absolute_mde is in the metric's units, so a file's value does not carry to another metric.
+_METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
 
 
 @click.command(cls=SectionedCommand, epilog=DURATION_EPILOG)
@@ -142,7 +144,18 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY)
     "--relative-mde",
     type=float,
     default=None,
-    help="Relative MDE, decimal (e.g. 0.05 for +5%).",
+    help="Relative MDE, decimal (e.g. 0.05 for +5%). Give this or --absolute-mde.",
+)
+@_option(
+    ASSUMPTIONS,
+    "--absolute-mde",
+    type=float,
+    default=None,
+    help=(
+        "Absolute MDE in metric units: a rate difference for conversion_rate (0.002 = +0.2 "
+        "pp), a difference in means for arpu. Not with --relative-mde; allows "
+        "--baseline-mean 0."
+    ),
 )
 @_option(
     ASSUMPTIONS,
@@ -261,6 +274,7 @@ def duration(
     baseline_sd: float | None,
     baseline_cv: float | None,
     relative_mde: float | None,
+    absolute_mde: float | None,
     daily_traffic: int | None,
     n_variants: int | None,
     expected_split: str | None,
@@ -305,6 +319,7 @@ def duration(
         "baseline_sd": baseline_sd,
         "baseline_cv": baseline_cv,
         "relative_mde": relative_mde,
+        "absolute_mde": absolute_mde,
         "daily_traffic": daily_traffic,
         "n_variants": n_variants,
         "expected_split": parsed_expected_split,
@@ -322,6 +337,8 @@ def duration(
         raise click.UsageError(
             "Specify either --max-expected-loss or --max-relative-expected-loss, not both."
         )
+    if relative_mde is not None and absolute_mde is not None:
+        raise click.UsageError("Specify either --relative-mde or --absolute-mde, not both.")
     req: dict[str, Any] = {
         "metric": "conversion_rate",
         "n_variants": 2,
@@ -363,6 +380,7 @@ def duration(
         file_has_both_losses = all(
             k in file_keys for k in ("max_expected_loss", "max_relative_expected_loss")
         )
+        file_has_both_mdes = all(k in file_keys for k in ("relative_mde", "absolute_mde"))
         req.update({k: v for k, v in flags.items() if v is not None})
         if cuped_r_squared is None and "cuped_r_squared" not in file_keys:
             configured_r2 = _load_cuped_r_squared_from_config()
@@ -382,6 +400,12 @@ def duration(
             raise click.UsageError(
                 "Specify either max_expected_loss or max_relative_expected_loss, not both."
             )
+        if relative_mde is not None:
+            req.pop("absolute_mde", None)
+        elif absolute_mde is not None:
+            req.pop("relative_mde", None)
+        elif file_has_both_mdes:
+            raise click.UsageError("Specify either relative_mde or absolute_mde, not both.")
 
         if req["metric"] not in {"conversion_rate", "arpu"}:
             raise click.UsageError(
@@ -408,12 +432,15 @@ def duration(
                 "uses them."
             )
 
+        mde_missing = req.get("relative_mde") is None and req.get("absolute_mde") is None
         if req["metric"] == "conversion_rate":
-            missing = [
-                f"--{k.replace('_', '-')}"
-                for k in ("baseline_rate", "relative_mde", "daily_traffic")
-                if req.get(k) is None
-            ]
+            missing = []
+            if req.get("baseline_rate") is None:
+                missing.append("--baseline-rate")
+            if mde_missing:
+                missing.append("--relative-mde (or --absolute-mde)")
+            if req.get("daily_traffic") is None:
+                missing.append("--daily-traffic")
             if missing:
                 raise click.UsageError(f"Missing required assumptions: {', '.join(missing)}.")
         else:
@@ -424,8 +451,8 @@ def duration(
                 missing.append("--baseline-mean")
             if req.get("baseline_sd") is None and req.get("baseline_cv") is None:
                 missing.append("--baseline-sd (or --baseline-cv)")
-            if req.get("relative_mde") is None:
-                missing.append("--relative-mde")
+            if mde_missing:
+                missing.append("--relative-mde (or --absolute-mde)")
             if req.get("daily_traffic") is None:
                 missing.append("--daily-traffic")
             if missing:
@@ -463,7 +490,8 @@ def duration(
         if req["metric"] == "conversion_rate":
             common: dict[str, Any] = {
                 "baseline_rate": req["baseline_rate"],
-                "relative_mde": req["relative_mde"],
+                "relative_mde": req.get("relative_mde"),
+                "absolute_mde": req.get("absolute_mde"),
                 "daily_total_traffic": req["daily_traffic"],
                 "n_variants": req["n_variants"],
                 "expected_split": req.get("expected_split"),
@@ -494,7 +522,8 @@ def duration(
                 "baseline_mean": req["baseline_mean"],
                 "baseline_sd": req.get("baseline_sd"),
                 "baseline_cv": req.get("baseline_cv"),
-                "relative_mde": req["relative_mde"],
+                "relative_mde": req.get("relative_mde"),
+                "absolute_mde": req.get("absolute_mde"),
                 "daily_total_traffic": req["daily_traffic"],
                 "n_variants": req["n_variants"],
                 "expected_split": req.get("expected_split"),
@@ -552,6 +581,7 @@ Examples:
   ablift power --method fixed --baseline-rate 0.08 --n-per-variant 10000
   ablift power --method fixed --baseline-rate 0.08 --n-total 20000 --expected-split 0.9,0.1 --relative-mde 0.1
   ablift power --method fixed --metric arpu --baseline-mean 12.5 --baseline-sd 25 --n-per-variant 20000
+  ablift power --method fixed --metric arpu --baseline-mean 0 --baseline-sd 5 --n-per-variant 20000 --absolute-mde 0.2
   ablift power --method sequential --baseline-rate 0.04 --n-per-variant 50000 --relative-mde 0.1
 """
 
@@ -595,6 +625,15 @@ Examples:
     type=float,
     default=None,
     help="Relative lift to detect (e.g. 0.1 for +10%). Give it to get the power.",
+)
+@click.option(
+    "--absolute-mde",
+    type=float,
+    default=None,
+    help=(
+        "Difference to detect in metric units (a rate difference, or a difference in means); "
+        "instead of --relative-mde, and defined at --baseline-mean 0. Give it to get the power."
+    ),
 )
 @click.option(
     "--power",
@@ -641,6 +680,7 @@ def power(
     n_total: int | None,
     expected_split: str | None,
     relative_mde: float | None,
+    absolute_mde: float | None,
     target_power: float | None,
     baseline_rate: float | None,
     baseline_mean: float | None,
@@ -672,9 +712,12 @@ def power(
             _resolve_split(parsed_expected_split, n_variants)
         except ValueError as exc:
             raise click.UsageError(str(exc)) from exc
-    if relative_mde is not None and target_power is not None:
+    if relative_mde is not None and absolute_mde is not None:
+        raise click.UsageError("Specify either --relative-mde or --absolute-mde, not both.")
+    if target_power is not None and (relative_mde is not None or absolute_mde is not None):
+        flag = "--relative-mde" if relative_mde is not None else "--absolute-mde"
         raise click.UsageError(
-            "Give --relative-mde to get the power, or --power to get the detectable lift, not both."
+            f"Give {flag} to get the power, or --power to get the detectable lift, not both."
         )
     if sequential_tau is not None and method != "sequential":
         raise click.UsageError("--sequential-tau only applies to --method sequential.")
@@ -711,8 +754,9 @@ def power(
             n_total=n_total,
             expected_split=parsed_expected_split,
             relative_mde=relative_mde,
+            absolute_mde=absolute_mde,
             power=None
-            if relative_mde is not None
+            if relative_mde is not None or absolute_mde is not None
             else (0.8 if target_power is None else target_power),
             baseline_rate=baseline_rate,
             baseline_mean=baseline_mean,

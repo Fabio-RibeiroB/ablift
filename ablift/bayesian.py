@@ -50,11 +50,6 @@ def nig_prior_beta0(total_ss: float | np.ndarray, total_dof: int) -> float | np.
     return float(_NIG_ALPHA0 * (max(float(total_ss), 0.0) / total_dof))
 
 
-# Share of the control's posterior allowed on the wrong side of 0 before the relative
-# interval is reported as null: the control's 95% interval must exclude 0.
-_RELATIVE_CI_TAIL = 0.025
-
-
 def _finite_or_none(values: np.ndarray) -> list[float | None]:
     return [float(v) if math.isfinite(v) else None for v in values]
 
@@ -67,6 +62,7 @@ def _summarize_bayesian_draws(
     rates: list[float],
     draws: list[np.ndarray],
     *,
+    alpha: float,
     control_denom_draws: np.ndarray | None = None,
     rope: tuple[float, float] | None = None,
     use_rates_for_relative: bool = False,
@@ -76,7 +72,8 @@ def _summarize_bayesian_draws(
 
     ``rates`` and ``draws`` hold the control first, then ``treatments``. The arms are never
     stacked into a (arms x samples) matrix: everything runs arm by arm in three reused
-    sample-length buffers, which the quantiles may then partition in place.
+    sample-length buffers, which the quantiles may then partition in place. Credible
+    intervals are equal-tailed at level ``1 - alpha``.
     """
     n = draws[0].size
     # Running maximum over arms. Strict ">" keeps the first maximum on ties, as argmax does (for NaN-free draws).
@@ -116,11 +113,13 @@ def _summarize_bayesian_draws(
         raw_control = _unadjusted_control_mean(control, metric)
         ctrl_zero = _control_mean_is_zero(control, metric)
     denom_draws = c if control_denom_draws is None else control_denom_draws
+    tail = alpha / 2.0
     if ctrl_zero:
         relative_defined = False
     else:
-        # Fieller-style: diff / |control| has a meaningful 95% interval only when the control's
-        # own 95% interval excludes 0, i.e. under 2.5% of its draws are on the wrong side of 0.
+        # Fieller-style: diff / |control| has a meaningful 1 - alpha interval only when the
+        # control's own 1 - alpha interval excludes 0, i.e. under alpha/2 of its draws are on
+        # the wrong side of 0.
         # Requiring every draw to clear 0 nulled the interval whenever a single draw out of
         # thousands crossed it, which made the result depend on the seed.
         relative_defined = (
@@ -129,7 +128,7 @@ def _summarize_bayesian_draws(
                 if raw_control > 0
                 else np.greater_equal(denom_draws, 0.0, out=mask)
             )
-            < _RELATIVE_CI_TAIL * n
+            < tail * n
         )
     comparisons: list[ComparisonResult] = []
     for i, (treatment, t_rate, t) in enumerate(
@@ -153,9 +152,9 @@ def _summarize_bayesian_draws(
         if relative_defined:
             np.divide(diff, np.abs(denom_draws, out=rel_buf), out=rel_buf)
             rel_ci_low, rel_ci_high = _finite_or_none(
-                np.quantile(rel_buf, [0.025, 0.975], overwrite_input=True)
+                np.quantile(rel_buf, [tail, 1.0 - tail], overwrite_input=True)
             )
-        ci_low, ci_high = np.quantile(diff, [0.025, 0.975], overwrite_input=True)
+        ci_low, ci_high = np.quantile(diff, [tail, 1.0 - tail], overwrite_input=True)
         extra_rel: dict[str, Any] = {}
         if use_rates_for_relative:
             extra_rel["relative_lift"] = (
@@ -231,6 +230,13 @@ def _custom_nig_prior_dict(family: str, nig: NigPrior) -> dict[str, Any]:
     }
 
 
+def _loading_gap(arm: CupedArm, control: CupedArm) -> np.ndarray:
+    """``a_k - a_c``: the arm's loading on the pooled covariate mean's shift, net of the control's."""
+    if not arm.pool_loading or not control.pool_loading:
+        return np.zeros(0)
+    return np.asarray(arm.pool_loading, dtype=float) - np.asarray(control.pool_loading, dtype=float)
+
+
 def _draw_bayesian_samples(
     inp: AnalysisInput,
     arms: list[VariantInput],
@@ -241,7 +247,9 @@ def _draw_bayesian_samples(
     """Point estimate and ``inp.samples`` posterior draws of the metric for each arm, in order.
 
     Under CUPED, also returns posterior draws for the unadjusted control mean denominator
-    (drawn after all arm draws so the seed contract for arm draws is preserved).
+    (drawn after all arm draws so the seed contract for arm draws is preserved), and the
+    chance shift of the pooled covariate mean is drawn once, after that, and shared by every
+    arm and the denominator, so lifts covary as they do in the data.
 
     The draws for a given ``random_seed`` are part of the output contract: keep the order and
     kind of every RNG call.
@@ -289,11 +297,14 @@ def _draw_bayesian_samples(
         if cuped_arms is not None:
             arm = cuped_arms[v.name]
             rate = arm.mean
+            # A treatment's share of the pooled covariate mean's shift is drawn jointly below.
+            gap = _loading_gap(arm, cuped_arms[arms[0].name])
+            ss = max(arm.ss - float(gap @ gap) * arm.n * (arm.n - 1), 0.0)
             if custom_nig is not None:
                 draw = sample_mean_posterior_from_moments(
                     arm.n,
                     arm.mean,
-                    arm.ss,
+                    ss,
                     size,
                     rng,
                     mu0=custom_nig.mu0,
@@ -303,7 +314,7 @@ def _draw_bayesian_samples(
                 )
             else:
                 draw = sample_mean_posterior_from_moments(
-                    arm.n, arm.mean, arm.ss, size, rng, beta0=nig_beta0
+                    arm.n, arm.mean, ss, size, rng, beta0=nig_beta0
                 )
         elif inp.primary_metric == "conversion_rate":
             rate = v.conversions / v.visitors
@@ -357,16 +368,31 @@ def _draw_bayesian_samples(
     control_denom_draws: np.ndarray | None = None
     if cuped_arms is not None:
         control = arms[0]
+        control_arm = cuped_arms[control.name]
+        loading = np.asarray(control_arm.pool_loading, dtype=float)
         raw_control = _unadjusted_control_mean(control, inp.primary_metric)
         control_shift = raw_control - rates[0]
-        theta_x_se = cuped_arms[control.name].theta_x_se
-        if theta_x_se > 0.0 and not _control_mean_is_zero(control, inp.primary_metric):
-            # Y_bar_c = adj_c + theta * (X_bar_c - X_pool): the OLS residual adj_c is
-            # orthogonal to X_bar_c, so adding an independent Normal(0, |theta| * SE(X_bar_c))
-            # draw restores the full Var(Y_bar_c) and exact Cov(D, Y_bar_c) = -Var(adj_c).
-            control_denom_draws = draws[0] + control_shift + rng.normal(0.0, theta_x_se, size=size)
+        theta_x_se = control_arm.theta_x_se
+        with_theta = theta_x_se > 0.0 and not _control_mean_is_zero(control, inp.primary_metric)
+        if with_theta:
+            # Y_bar_c = adj_c + theta_c * (X_bar_c - X_pool): the residual in adj_c is orthogonal
+            # to X_bar_c under the control's own slope. theta_c * (X_bar_pool - mu_X) is the
+            # shared shift a_c . z drawn below; the rest of theta_c * (X_bar_c - mu_X) is an
+            # independent Normal, so Var(Y_bar_c) and Cov(D_j, Y_bar_c) both hold.
+            rest = math.sqrt(max(theta_x_se * theta_x_se - float(loading @ loading), 0.0))
+            control_denom_draws = draws[0] + control_shift + rng.normal(0.0, rest, size=size)
         elif control_shift != 0.0:
             control_denom_draws = draws[0] + control_shift
+        # Treatment j moves by (a_j - a_c) . z against the control, and the unadjusted control
+        # mean by a_c . z, for one shift z of the pooled covariate mean shared by every arm.
+        gaps = [_loading_gap(cuped_arms[v.name], control_arm) for v in arms[1:]]
+        if any(np.any(gap) for gap in gaps) or (with_theta and np.any(loading)):
+            z = rng.standard_normal((size, loading.size))
+            for draw, gap in zip(draws[1:], gaps, strict=True):
+                if np.any(gap):
+                    draw += z @ gap
+            if with_theta and control_denom_draws is not None:
+                control_denom_draws += z @ loading
 
     return rates, draws, control_denom_draws
 

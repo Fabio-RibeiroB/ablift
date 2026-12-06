@@ -246,7 +246,14 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                 s_inp, [s_control, *s_treatments], rng=bayesian_rngs[s_idx]
             )
             s_comparisons, s_bayes_arms = _summarize_bayesian_draws(
-                s_vars, s_control, s_treatments, metric, s_rates, s_draws, rope=inp.rope
+                s_vars,
+                s_control,
+                s_treatments,
+                metric,
+                s_rates,
+                s_draws,
+                alpha=inp.alpha,
+                rope=inp.rope,
             )
             if metric != "ratio":
                 if overall_draws_bayes is None:
@@ -321,6 +328,7 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
             metric,
             overall_rates_for_bayes,
             overall_draws_for_bayes,
+            alpha=inp.alpha,
             rope=inp.rope,
             use_rates_for_relative=True,
             control_is_zero=strat_ctrl_zero,
@@ -746,7 +754,9 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     delta_draws = stratum_lift_draws[b][t_idx] - stratum_lift_draws[a][t_idx]
                     se_val = float(np.std(delta_draws, ddof=1)) if delta_draws.size > 1 else 0.0
                     prob_pos = float(np.mean(delta_draws > 0.0))
-                    ci_low, ci_high = np.quantile(delta_draws, [0.025, 0.975])
+                    ci_low, ci_high = np.quantile(
+                        delta_draws, [inp.alpha / 2.0, 1.0 - inp.alpha / 2.0]
+                    )
                     contrasts.append(
                         InteractionContrast(
                             stratum_a=inp.strata[a].name,

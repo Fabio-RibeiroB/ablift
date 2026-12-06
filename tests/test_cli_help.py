@@ -57,7 +57,10 @@ class SectionedHelpTests(unittest.TestCase):
             sections["Bayesian"],
             ["--samples", "--random-seed", "--prior-beta", "--prior-nig", "--rope"],
         )
-        self.assertEqual(sections["Variance reduction"], ["--covariate-column", "--cuped-folds"])
+        self.assertEqual(
+            sections["Variance reduction"],
+            ["--covariate-column", "--cuped-folds", "--cuped-missing"],
+        )
         self.assertEqual(
             sections["Robustness"], ["--winsorize", "--winsorize-covariates", "--bootstrap-samples"]
         )

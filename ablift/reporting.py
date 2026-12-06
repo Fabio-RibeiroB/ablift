@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .models import AnalysisResult, ComparisonResult, GuardrailResult
+from .models import AnalysisResult, ComparisonResult, DecisionEvidence, GuardrailResult
 
 
 def _fmt_pct(value: float | None) -> str:
@@ -27,6 +27,13 @@ def _fmt_float(value: float | None, digits: int = 6) -> str:
     if value is None:
         return "n/a"
     return f"{value:.{digits}f}"
+
+
+def _fmt_evidence(evidence: DecisionEvidence) -> str:
+    """Name the kind of number, so a p-value is never read as a probability of being right."""
+    if evidence.value is None:
+        return f"`{evidence.kind}` (decided by a guardrail or unit check, not a statistic)"
+    return f"`{evidence.kind}` = {_fmt_float(evidence.value, 4)}"
 
 
 def _fmt_tau(value: float | None) -> str:
@@ -196,6 +203,21 @@ def _data_quality_cause(flags: list[str]) -> str | None:
     return " and ".join(parts) if parts else None
 
 
+def _data_quality_next_step(flags: list[str]) -> str | None:
+    """Audit advice for non-SRM gating flags when no decision policy is enabled."""
+    actions: list[str] = []
+    if _unit_flag_cause(flags) is not None:
+        actions.append("deduplicate exposures and drop or audit units seen in both arms")
+    if "stratum_srm_detected" in flags:
+        actions.append("audit randomization within each stratum")
+    if "covariate_imbalance" in flags:
+        actions.append("audit randomization and confirm the covariate predates assignment")
+    if not actions:
+        return None
+    joined = "; ".join(actions)
+    return f"{joined[0].upper()}{joined[1:]} before acting on these numbers."
+
+
 def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
     if result.aa_check is not None:
         status = "Passed" if result.aa_check["passed"] else "Failed"
@@ -278,10 +300,10 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
             "- **Status**: Data quality warning — sample ratio mismatch detected; "
             "treat results with caution (no decision policy enabled)."
         )
-    unit_cause = _unit_flag_cause(result.risk_flags)
-    if unit_cause is not None:
+    cause = _data_quality_cause(result.risk_flags)
+    if cause is not None:
         return (
-            f"- **Status**: Data quality warning — {unit_cause}; treat results with caution "
+            f"- **Status**: Data quality warning — {cause}; treat results with caution "
             "(no decision policy enabled)."
         )
     if not result.guardrails_passed:
@@ -369,12 +391,13 @@ def _exec_lift_bullet(
         lo = _fmt_exec_delta(focal.ci_low, metric)
         hi = _fmt_exec_delta(focal.ci_high, metric)
         if result.method == "bayesian":
+            level = _fmt_level(1.0 - result.analysis_settings.alpha)
             if focal.relative_ci_low is not None and focal.relative_ci_high is not None:
                 rel_lo = _fmt_exec_rel(focal.relative_ci_low)
                 rel_hi = _fmt_exec_rel(focal.relative_ci_high)
-                ci_part = f"95% range: {lo} to {hi}, {rel_lo} to {rel_hi} relative"
+                ci_part = f"{level} range: {lo} to {hi}, {rel_lo} to {rel_hi} relative"
             else:
-                ci_part = f"95% range: {lo} to {hi}"
+                ci_part = f"{level} range: {lo} to {hi}"
         elif result.method == "fixed":
             ci_part = f"confidence interval: {lo} to {hi}"
         else:
@@ -525,6 +548,13 @@ def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None
 
 def _exec_next_step_bullet(result: AnalysisResult) -> str:
     if result.aa_check is not None:
+        resampling = result.aa_check.get("resampling")
+        if resampling is not None and not resampling["passed"]:
+            return (
+                "- **Next step**: The analysis flags more A/A differences than alpha on this "
+                "data; do not trust its p-values here until a more robust setup (more data, "
+                "winsorization, a different metric) passes A/A resampling."
+            )
         if result.aa_check["passed"]:
             return (
                 "- **Next step**: Pre-period A/A checks passed; randomization and metric "
@@ -537,7 +567,10 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
 
     rec = result.recommendation
     if rec is not None:
-        if rec.action == "continue_collecting_data":
+        if (
+            rec.action == "continue_collecting_data"
+            and "ablift duration" not in rec.next_best_action
+        ):
             return (
                 f"- **Next step**: {rec.next_best_action} "
                 "Use `ablift duration` to estimate remaining sample size."
@@ -549,11 +582,9 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
             "- **Next step**: Audit traffic splitting, randomization, and event tracking "
             "before acting on these numbers."
         )
-    if _unit_flag_cause(result.risk_flags) is not None:
-        return (
-            "- **Next step**: Deduplicate exposures and drop or audit units seen in both arms "
-            "before acting on these numbers."
-        )
+    dq_next = _data_quality_next_step(result.risk_flags)
+    if dq_next is not None:
+        return f"- **Next step**: {dq_next}"
     if not result.guardrails_passed:
         return (
             "- **Next step**: Investigate the failing guardrail metric(s) before making a "
@@ -648,7 +679,7 @@ def _executive_summary_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
-def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
+def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list[str]:
     if comp.metric == "conversion_rate":
         metric_label = "CR"
         control_display = _fmt_pct(comp.control_rate)
@@ -681,12 +712,12 @@ def _comparison_lines(comp: ComparisonResult, method: str) -> list[str]:
             )
     if method == "bayesian":
         lines.append(
-            f"  - 95% credible interval (absolute lift): "
+            f"  - {_fmt_level(1.0 - alpha)} credible interval (absolute lift): "
             f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
         )
         if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
             lines.append(
-                f"  - 95% credible interval (relative lift): "
+                f"  - {_fmt_level(1.0 - alpha)} credible interval (relative lift): "
                 f"[{_fmt_pct(comp.relative_ci_low)}, {_fmt_pct(comp.relative_ci_high)}]"
             )
     elif method == "fixed":
@@ -1015,11 +1046,16 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.append(
             f"- A/A validation passed: `{result.aa_check['passed']}` ({result.aa_check['reason']})"
         )
+        resampling = result.aa_check.get("resampling")
+        if resampling is not None:
+            lines.append(
+                f"- A/A resampling passed: `{resampling['passed']}` ({resampling['reason']})"
+            )
     if result.recommendation is not None:
         lines += [
             f"- Recommendation: `{result.recommendation.action}`",
             f"- Rationale: {result.recommendation.rationale}",
-            f"- Decision confidence: {_fmt_float(result.recommendation.decision_confidence, 4)}",
+            f"- Decision evidence: {_fmt_evidence(result.recommendation.evidence)}",
             f"- Next best action: {result.recommendation.next_best_action}",
         ]
     lines += [
@@ -1116,7 +1152,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
 
     bootstrap_ci = interp.get("bootstrap_ci")
     for comp in result.comparisons:
-        lines.extend(_comparison_lines(comp, result.method))
+        lines.extend(_comparison_lines(comp, result.method, result.analysis_settings.alpha))
         lines.extend(_sequential_comparison_lines(result, comp))
         if isinstance(bootstrap_ci, dict) and isinstance(bootstrap_ci.get(comp.treatment), dict):
             bci = bootstrap_ci[comp.treatment]
@@ -1165,7 +1201,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         for sec in result.secondary_metrics:
             lines.extend(["", f"### {sec.name} (`{sec.metric}`)"])
             for comp in sec.comparisons:
-                lines.extend(_comparison_lines(comp, result.method))
+                lines.extend(_comparison_lines(comp, result.method, result.analysis_settings.alpha))
 
     lines.append("")
 
@@ -1191,12 +1227,14 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
     metric = result.analysis_settings.primary_metric
     rate_label = "CR" if metric == "conversion_rate" else ("Ratio" if metric == "ratio" else "ARPU")
     lines: list[str] = ["", "## Stratified Analysis", "", "### Stratum-Weighted Overall"]
+    level = _fmt_level(1.0 - result.analysis_settings.alpha)
 
     if method == "bayesian":
         lines.extend(
             [
                 f"| Treatment | Control | Control {rate_label} | Treatment {rate_label} "
-                "| Absolute Lift | Relative Lift | 95% Credible Interval | P(beats control) | Expected Loss |",
+                f"| Absolute Lift | Relative Lift | {level} Credible Interval "
+                "| P(beats control) | Expected Loss |",
                 "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
@@ -1291,7 +1329,7 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
         lines.extend(
             [
                 "| Treatment | Stratum A | Stratum B | Lift A | Lift B | Contrast (B - A) "
-                "| 95% Credible Interval | P(Lift B > Lift A) |",
+                f"| {level} Credible Interval | P(Lift B > Lift A) |",
                 "| --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
@@ -1379,6 +1417,7 @@ def _did_confidence(alpha: float) -> str:
 def _did_warnings(result: dict[str, Any]) -> dict[str, str]:
     """Plain-English text for every flag in the result, in the result's order."""
     share = result["panel"]["negative_weight_share"]
+    overturning = result["leave_one_out"]["overturning_units"]
     text = {
         "pre_trend_violation": (
             "the pre-trend check failed: treated and never-treated units were not moving in "
@@ -1397,6 +1436,11 @@ def _did_warnings(result: dict[str, Any]) -> dict[str, str]:
             f"{share:.1%} of the treatment weight is negative: if the effect differs between "
             "units or periods the estimate can be badly off, even in sign (check the schedule "
             "was not a staggered rollout)"
+        ),
+        "influential_unit": (
+            "the result rests on one unit: without "
+            f"{', '.join(f'`{unit}`' for unit in overturning)} the estimate is no longer "
+            "significant or changes sign"
         ),
     }
     return {flag: text[flag] for flag in result["risk_flags"]}
@@ -1487,6 +1531,17 @@ def render_did_report(result: dict[str, Any]) -> str:
         ("Significant", f"`{effect['significant']}`"),
     ]
     n_pre = pre_trend["n_pre_periods"]
+    loo = result["leave_one_out"]
+    loo_range = "n/a"
+    if loo["estimate_min"] is not None:
+        loo_range = f"{_fmt_did(loo['estimate_min'])} to {_fmt_did(loo['estimate_max'])}"
+    loo_influential = "n/a"
+    if loo["most_influential_unit"] is not None:
+        loo_influential = (
+            f"`{loo['most_influential_unit']}` "
+            f"(estimate without it: {_fmt_did(loo['estimate_without_most_influential'])})"
+        )
+    skipped = ", ".join(f"`{unit}`" for unit in loo["skipped_units"]) or "none"
     warnings = _did_warnings(result)
     lines = [
         "# Difference-in-Differences Report",
@@ -1516,6 +1571,13 @@ def render_did_report(result: dict[str, Any]) -> str:
         f"- Joint p-value: {_fmt_did(pre_trend['joint_p_value'])}",
         f"- Adjusted p-value: {_fmt_did(pre_trend['p_value'])}",
         f"- Reason: {pre_trend['reason'] or 'n/a'}",
+        "",
+        "## Leave-One-Unit-Out",
+        f"- Refits: {loo['n_refits']} (skipped: {skipped})",
+        f"- Estimate range: {loo_range}",
+        f"- Most influential unit: {loo_influential}",
+        f"- Sign changes: `{loo['sign_changes']}`",
+        f"- Significance changes: `{loo['significance_changes']}`",
         "",
         "## Risk Flags",
         *([f"- `{flag}`: {text}." for flag, text in warnings.items()] or ["None"]),

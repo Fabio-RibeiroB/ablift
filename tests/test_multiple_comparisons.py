@@ -351,7 +351,8 @@ def test_holm_ships_where_bonferroni_cannot() -> None:
     assert "other_variant_significantly_worse" in holm.recommendation.risk_flags
     p = holm.comparisons[1].p_value
     assert p is not None
-    assert holm.recommendation.decision_confidence == pytest.approx(1.0 - p)
+    assert holm.recommendation.evidence.kind == "p_value"
+    assert holm.recommendation.evidence.value == pytest.approx(p)
 
 
 def test_bh_ships_where_holm_cannot() -> None:
@@ -469,6 +470,7 @@ def test_bayesian_rejects_a_correction() -> None:
     assert explicit_none.analysis_settings.multiple_comparisons == {
         "correction": "none",
         "n_comparisons": 4,
+        "credible_level": 0.95,
     }
 
 
@@ -801,6 +803,7 @@ def test_cli_bayesian_accepts_an_explicit_none(five_arm_json: Path) -> None:
     assert json.loads(result.output)["analysis_settings"]["multiple_comparisons"] == {
         "correction": "none",
         "n_comparisons": 4,
+        "credible_level": 0.95,
     }
 
 

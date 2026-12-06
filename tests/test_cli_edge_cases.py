@@ -684,8 +684,11 @@ class AgentWorkflowTests(TmpDirCase):
                 rec["action"] in self.ACTIONS or rec["action"].startswith("ship_"),
                 rec["action"],
             )
-            self.assertGreaterEqual(rec["decision_confidence"], 0.0)
-            self.assertLessEqual(rec["decision_confidence"], 1.0)
+            self.assertNotIn("decision_confidence", rec)
+            self.assertIn(rec["evidence"]["kind"], {"always_valid_p_value", "srm_p_value", "rule"})
+            if rec["evidence"]["value"] is not None:
+                self.assertGreaterEqual(rec["evidence"]["value"], 0.0)
+                self.assertLessEqual(rec["evidence"]["value"], 1.0)
             self.assertIsInstance(rec["risk_flags"], list)
             self.assertIsInstance(rec["rationale"], str)
             self.assertIsInstance(rec["next_best_action"], str)

@@ -181,7 +181,7 @@ def test_sequential_arpu_power_does_not_depend_on_currency_unit():
         ).power
 
     def mde(mean: float, sd: float) -> float:
-        return power_analysis(
+        relative_mde = power_analysis(
             method="sequential",
             metric="arpu",
             n_per_variant=52_713,
@@ -189,6 +189,8 @@ def test_sequential_arpu_power_does_not_depend_on_currency_unit():
             baseline_mean=mean,
             baseline_sd=sd,
         ).relative_mde
+        assert relative_mde is not None
+        return relative_mde
 
     assert math.isclose(power(*NANO_DOLLARS), power(*DOLLARS), rel_tol=1e-9)
     assert math.isclose(mde(*NANO_DOLLARS), mde(*DOLLARS), rel_tol=1e-9)

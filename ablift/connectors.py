@@ -4,7 +4,7 @@ import csv
 import io
 import math
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +18,7 @@ from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
     compute_cross_fitted_cuped,
+    interval_level,
     row_level_cuped_moments,
     row_level_tail_diagnostics,
     winsorize_pooled,
@@ -60,6 +61,8 @@ def _raise_first_invalid(
     fields: Sequence[str],
     *,
     nonnegative: str | None = None,
+    covariates: Collection[str] = (),
+    allow_blank_covariates: bool = False,
 ) -> NoReturn:
     """Raise the error of the first bad cell, checking rows one at a time in variant order.
 
@@ -69,7 +72,15 @@ def _raise_first_invalid(
     for name, rows in zip(names, rows_by_variant, strict=True):
         for row in rows.tolist():
             for field in fields:
-                number = to_finite_float(table.columns[field].cell(row), field)
+                cell = table.columns[field].cell(row)
+                if field in covariates and is_blank(cell):
+                    if allow_blank_covariates:
+                        continue
+                    raise ValueError(
+                        f"Missing required numeric field '{field}'. To keep rows with no "
+                        "pre-period value (such as new users), pass --cuped-missing indicator."
+                    )
+                number = to_finite_float(cell, field)
                 if field == nonnegative and number < 0.0:
                     raise ValueError(
                         f"Variant {name!r}: denominator column '{field}' cannot be negative "
@@ -910,6 +921,82 @@ def _winsorize_covariates_option(defaults: dict[str, Any]) -> bool:
     return bool(value)
 
 
+def _covariate_floats(
+    table: Table, cov_cols: Sequence[str], rows: np.ndarray, *, allow_blank: bool
+) -> list[np.ndarray] | None:
+    """Each covariate's cells at ``rows`` as floats, or None if any cell is invalid.
+
+    With ``allow_blank``, a blank cell is NaN instead of invalid.
+    """
+    out: list[np.ndarray] = []
+    for c in cov_cols:
+        column = table.columns[c]
+        blank = column.blank() if allow_blank else None
+        blank_at = None if blank is None else blank[rows]
+        if blank_at is None or not blank_at.any():
+            values = column.finite_floats(rows)
+        else:
+            observed = column.finite_floats(rows[~blank_at])
+            values = None if observed is None else np.full(rows.size, np.nan)
+            if values is not None and observed is not None:
+                values[~blank_at] = observed
+        if values is None:
+            return None
+        out.append(values)
+    return out
+
+
+def _fill_blank_covariates(
+    cov_mats: dict[str, np.ndarray], cov_cols: list[str]
+) -> tuple[dict[str, np.ndarray], list[str], dict[str, Any]]:
+    """Fill blank covariate cells (NaN) with 0 and mark them (``--cuped-missing indicator``).
+
+    Each covariate with at least one blank gets a 0/1 ``<column>_missing`` covariate,
+    appended after the covariates; one with no blank gets none. Returns the matrices, the
+    covariate names, and the missing-value diagnostics.
+    """
+    columns = {
+        name: [mat[:, j].copy() for j in range(mat.shape[1])] for name, mat in cov_mats.items()
+    }
+    names = list(cov_cols)
+    diag: dict[str, Any] = {"policy": "indicator", "fill_value": 0.0, "covariates": {}}
+    for j, c in enumerate(cov_cols):
+        masks = {name: np.isnan(cols[j]) for name, cols in columns.items()}
+        pooled = np.concatenate(list(masks.values()))
+        if pooled.all():
+            raise ValueError(
+                f"Covariate '{c}' is blank in every row; drop it from --covariate-column."
+            )
+        indicator = f"{c}_missing" if pooled.any() else None
+        if indicator is not None:
+            if indicator in names:
+                raise ValueError(
+                    f"Cannot add the missing-value indicator {indicator!r}: a covariate "
+                    "already has that name."
+                )
+            names.append(indicator)
+            for name, cols in columns.items():
+                cols[j] = np.where(masks[name], 0.0, cols[j])
+                cols.append(masks[name].astype(float))
+        diag["covariates"][c] = {
+            "missing_count": int(pooled.sum()),
+            "missing_rate": float(pooled.mean()) if pooled.size else 0.0,
+            "per_variant_missing": {name: int(m.sum()) for name, m in masks.items()},
+            "indicator": indicator,
+        }
+    return {name: np.column_stack(cols) for name, cols in columns.items()}, names, diag
+
+
+def _cuped_missing_indicator(defaults: dict[str, Any]) -> bool:
+    """Whether ``--cuped-missing indicator`` is set, rejecting values other than error/indicator."""
+    cuped_missing = defaults.get("cuped_missing")
+    if cuped_missing not in (None, "error", "indicator"):
+        raise UsageOptionError(
+            f"--cuped-missing must be 'error' or 'indicator', got {cuped_missing!r}."
+        )
+    return cuped_missing == "indicator"
+
+
 def _attach_row_cuped(
     extra_interpretation: dict[str, Any],
     arms_data: list[tuple[str, bool, np.ndarray, np.ndarray]],
@@ -941,6 +1028,7 @@ def _attach_row_cuped(
                 "ss": arm.ss,
                 "n": arm.n,
                 "theta_x_se": arm.theta_x_se,
+                "pool_loading": list(arm.pool_loading),
             }
             for arm_name, arm in cf_arms.items()
         },
@@ -963,6 +1051,11 @@ def _build_payload_from_row_level(
             raise UsageOptionError(
                 "--winsorize-covariates requires --covariate-column (or covariate= in --columns)."
             )
+    missing_indicator = _cuped_missing_indicator(defaults)
+    if missing_indicator and covariate_column is None:
+        raise UsageOptionError(
+            "--cuped-missing indicator requires --covariate-column (or covariate= in --columns)."
+        )
     cuped_folds = defaults.get("cuped_folds")
     if cuped_folds is not None:
         if isinstance(cuped_folds, bool) or not isinstance(cuped_folds, int) or cuped_folds < 2:
@@ -1013,6 +1106,7 @@ def _build_payload_from_row_level(
         if covariate_column is None
         else _resolve_covariate_columns(cols, covariate_column, mapped_roles=table.roles)
     )
+    cov_names = list(cov_cols)
     control_col = _find_control_column(
         table, skip_cols=2, exclude_cols=set(cov_cols), ordered_cols=other_cols
     )
@@ -1051,16 +1145,28 @@ def _build_payload_from_row_level(
     if is_conversion:
         # Every named row counts as a visitor; a blank outcome is a non-conversion.
         outcomes = table.columns[outcome_col].flags().astype(float)
-        cov_converted: list[np.ndarray] = []
+        cov_mats: dict[str, np.ndarray] = {}
         if cov_cols:
-            raw_cov = [table.columns[c].finite_floats(named_rows) for c in cov_cols]
-            if any(arr is None for arr in raw_cov):
-                _raise_first_invalid(table, names, rows_by_variant, tuple(cov_cols))
-            cov_converted = [arr for arr in raw_cov if arr is not None]
+            cov_converted = _covariate_floats(
+                table, cov_cols, named_rows, allow_blank=missing_indicator
+            )
+            if cov_converted is None:
+                _raise_first_invalid(
+                    table,
+                    names,
+                    rows_by_variant,
+                    tuple(cov_cols),
+                    covariates=cov_cols,
+                    allow_blank_covariates=missing_indicator,
+                )
+            for name, positions in zip(names, positions_by_variant, strict=True):
+                cov_mats[name] = np.column_stack([arr[positions] for arr in cov_converted])
+            if missing_indicator:
+                cov_mats, cov_names, extra_interpretation["cuped_missing"] = _fill_blank_covariates(
+                    cov_mats, cov_cols
+                )
         cuped_data: list[tuple[str, bool, np.ndarray, np.ndarray]] = []
-        for name, v_rows, positions in zip(
-            names, rows_by_variant, positions_by_variant, strict=True
-        ):
+        for name, v_rows in zip(names, rows_by_variant, strict=True):
             y_arr = outcomes[v_rows]
             variant_obj: dict[str, Any] = {
                 "name": name,
@@ -1068,8 +1174,8 @@ def _build_payload_from_row_level(
                 "visitors": int(v_rows.size),
                 "conversions": int(y_arr.sum()),
             }
-            if cov_converted:
-                x_mat = np.column_stack([arr[positions] for arr in cov_converted])
+            if cov_mats:
+                x_mat = cov_mats[name]
                 _populate_covariate_fields(variant_obj, y_arr, x_mat)
                 cuped_data.append((name, is_control_by_name[name], y_arr, x_mat))
             variants.append(variant_obj)
@@ -1079,7 +1185,7 @@ def _build_payload_from_row_level(
                 cuped_data,
                 cuped_folds,
                 defaults.get("random_seed"),
-                cov_cols,
+                cov_names,
             )
 
         if stratum_col is not None:
@@ -1109,29 +1215,33 @@ def _build_payload_from_row_level(
         present = named & outcome_present
         present_rows, present_positions = _group_rows(codes, present, len(names))
         fields = (outcome_col, *cov_cols)
-        converted = {f: table.columns[f].finite_floats(present_rows) for f in fields}
-        y_all = converted[outcome_col]
-        if y_all is None or any(converted[c] is None for c in cov_cols):
+        y_all = table.columns[outcome_col].finite_floats(present_rows)
+        cov_arrays = _covariate_floats(table, cov_cols, present_rows, allow_blank=missing_indicator)
+        if y_all is None or cov_arrays is None:
             _raise_first_invalid(
-                table, names, [present_rows[positions] for positions in present_positions], fields
+                table,
+                names,
+                [present_rows[positions] for positions in present_positions],
+                fields,
+                covariates=cov_cols,
+                allow_blank_covariates=missing_indicator,
             )
         raw_arrays: dict[str, np.ndarray] = {}
         cov_mats: dict[str, np.ndarray] = {}
-        cov_arrays: list[np.ndarray] = []
-        for c in cov_cols:
-            arr_c = converted[c]
-            assert arr_c is not None
-            cov_arrays.append(arr_c)
         for name, positions in zip(names, present_positions, strict=True):
             raw_arrays[name] = y_all[positions]
             if cov_arrays:
                 cov_mats[name] = np.column_stack([arr_c[positions] for arr_c in cov_arrays])
 
+        if cov_mats and missing_indicator:
+            cov_mats, cov_names, extra_interpretation["cuped_missing"] = _fill_blank_covariates(
+                cov_mats, cov_cols
+            )
         if winsorize is not None:
             arrays, winsor_diag = winsorize_pooled(raw_arrays, winsorize)
             if winsorize_covariates:
                 cov_mats, winsor_diag["covariates"] = _winsorize_covariates(
-                    cov_mats, cov_cols, winsorize
+                    cov_mats, cov_names, winsorize
                 )
             extra_interpretation["winsorization"] = winsor_diag
         else:
@@ -1160,7 +1270,7 @@ def _build_payload_from_row_level(
                 cuped_data,
                 cuped_folds,
                 defaults.get("random_seed"),
-                cov_cols,
+                cov_names,
             )
 
         if stratum_col is not None:
@@ -1197,12 +1307,13 @@ def _build_payload_from_row_level(
                 method = defaults.get("method") or "bayesian"
                 raw_alpha = defaults.get("alpha")
                 alpha = 0.05 if raw_alpha is None else float(raw_alpha)
-                # Match the comparison intervals: 1 - alpha_per_comparison. Bayesian stays at 95%.
+                # Match the comparison intervals: 1 - alpha_per_comparison, or the Bayesian
+                # credible level 1 - alpha (Bayesian mode applies no correction).
                 if method in {"fixed", "sequential"}:
                     correction = defaults.get("correction") or "bonferroni"
                     alpha_boot = interval_alpha(alpha, len(treatment_names), correction)
                 else:
-                    alpha_boot = 0.05
+                    alpha_boot = alpha
                 raw_seed = defaults.get("random_seed")
                 base_seed = 7 if raw_seed is None else int(raw_seed)
                 control_arr = arrays[control_names[0]]
@@ -1227,7 +1338,7 @@ def _build_payload_from_row_level(
                         "ci_low": lo,
                         "ci_high": hi,
                         "n_bootstrap": int(bootstrap_samples),
-                        "confidence_level": float(1.0 - alpha_boot),
+                        "confidence_level": interval_level(alpha_boot),
                     }
                 extra_interpretation["bootstrap_ci"] = boot_ci
 
@@ -1249,7 +1360,7 @@ def _build_payload_from_row_level(
         column_roles=column_roles,
         extra_interpretation=extra_interpretation,
         strata=strata_payload,
-        covariate_names=list(cov_cols) if len(cov_cols) >= 2 else None,
+        covariate_names=cov_names if len(cov_names) >= 2 else None,
     )
 
 
@@ -1323,6 +1434,10 @@ def _build_payload_from_aggregated(
     if _winsorize_covariates_option(defaults):
         raise UsageOptionError(
             "--winsorize-covariates requires row-level ARPU data with --covariate-column."
+        )
+    if _cuped_missing_indicator(defaults):
+        raise UsageOptionError(
+            "--cuped-missing indicator requires row-level CSV/XLSX data with --covariate-column."
         )
     if defaults.get("bootstrap_samples") is not None:
         raise UsageOptionError(
@@ -1945,6 +2060,7 @@ _DURATION_FIELDS: dict[str, type] = {
     "baseline_sd": float,
     "baseline_cv": float,
     "relative_mde": float,
+    "absolute_mde": float,
     "daily_traffic": int,
     "n_variants": int,
     "expected_split": list,

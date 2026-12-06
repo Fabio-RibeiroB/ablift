@@ -522,14 +522,14 @@ def _comparison_result_schema() -> dict[str, Any]:
                 "type": ["number", "null"],
                 "description": (
                     "Bayesian only; null for other methods and when the relative lift is "
-                    "undefined (control is 0, or its 95% posterior interval contains 0)."
+                    "undefined (control is 0, or its 1 - alpha posterior interval contains 0)."
                 ),
             },
             "relative_ci_high": {
                 "type": ["number", "null"],
                 "description": (
                     "Bayesian only; null for other methods and when the relative lift is "
-                    "undefined (control is 0, or its 95% posterior interval contains 0)."
+                    "undefined (control is 0, or its 1 - alpha posterior interval contains 0)."
                 ),
             },
             "sequential_tau": {
@@ -1146,6 +1146,16 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                 "required": ["correction", "error_rate", "n_comparisons"],
                                 "additionalProperties": False,
                             },
+                            "credible_level": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1,
+                                "description": (
+                                    "Bayesian only: level of every equal-tailed credible "
+                                    "interval, 1 - alpha (Bayesian mode applies no correction; "
+                                    "1.0 only when alpha is below float precision)."
+                                ),
+                            },
                         },
                         "required": ["correction", "n_comparisons"],
                     },
@@ -1414,6 +1424,45 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "additionalProperties": False,
             },
             "SrmResult": _srm_result_schema(),
+            "DecisionEvidence": {
+                "type": "object",
+                "description": (
+                    "The statistic the recommendation was decided on, labelled with what kind "
+                    "of number it is. 'probability_beats_control' is a Bayesian posterior "
+                    "probability that the treatment beats control. 'p_value' (fixed-horizon) "
+                    "and 'always_valid_p_value' (sequential) are adjusted p-values from "
+                    "'comparisons'; 'srm_p_value' is the SRM test's. A p-value is not the "
+                    "probability that the effect is real. 'rule' means a failed guardrail, unit "
+                    "check or balance check decided the action, not one statistic; its value is "
+                    "null and the details are in 'rationale', 'guardrails' and 'risk_flags'."
+                ),
+                "oneOf": [
+                    {
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "probability_beats_control",
+                                    "p_value",
+                                    "always_valid_p_value",
+                                    "srm_p_value",
+                                ],
+                            },
+                            "value": {"type": "number", "minimum": 0, "maximum": 1},
+                        },
+                        "required": ["kind", "value"],
+                        "additionalProperties": False,
+                    },
+                    {
+                        "properties": {
+                            "kind": {"type": "string", "const": "rule"},
+                            "value": {"type": "null"},
+                        },
+                        "required": ["kind", "value"],
+                        "additionalProperties": False,
+                    },
+                ],
+            },
             "Recommendation": {
                 "type": "object",
                 "properties": {
@@ -1425,14 +1474,14 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         ),
                     },
                     "rationale": {"type": "string"},
-                    "decision_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                    "evidence": {"$ref": "#/$defs/DecisionEvidence"},
                     "next_best_action": {"type": "string"},
                     "risk_flags": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": [
                     "action",
                     "rationale",
-                    "decision_confidence",
+                    "evidence",
                     "next_best_action",
                     "risk_flags",
                 ],
@@ -1452,6 +1501,13 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "description": "Strata whose within-stratum SRM check failed.",
                     },
                     "covariate_balanced": {"type": ["boolean", "null"]},
+                    "unit_checks_passed": {
+                        "type": ["boolean", "null"],
+                        "description": (
+                            "Whether --columns unit= checks passed (no duplicate_units or "
+                            "cross_arm_units); null when no unit column was provided."
+                        ),
+                    },
                     "flagged_variants": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -1459,15 +1515,170 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "null_preserved": {"type": "boolean"},
                     "passed": {"type": "boolean"},
                     "reason": {"type": "string"},
+                    "resampling": {"$ref": "#/$defs/AaResampling"},
                 },
                 "required": [
                     "srm_passed",
                     "srm_failed_strata",
                     "covariate_balanced",
+                    "unit_checks_passed",
                     "flagged_variants",
                     "null_preserved",
                     "passed",
                     "reason",
+                ],
+                "additionalProperties": False,
+            },
+            "AaResampling": {
+                "type": "object",
+                "description": (
+                    "Repeated A/A resampling ('analyze --aa --aa-resamples N', row-level input "
+                    "only): the rows reassigned to arms at random N times and the configured "
+                    "analysis rerun on each. 'passed' is false, and risk_flags gains "
+                    "'aa_resampling_failed', when a comparison's calibration is 'inflated'. "
+                    "Each resample is one look, so this cannot validate a sequential stopping "
+                    "rule."
+                ),
+                "properties": {
+                    "resamples": {"type": "integer", "minimum": 100},
+                    "random_seed": {"type": "integer", "minimum": 0},
+                    "assignment": {
+                        "const": "complete_randomization",
+                        "description": (
+                            "Each resample shuffles all rows into arms of fixed sizes from the "
+                            "expected split (equal by default)."
+                        ),
+                    },
+                    "arm_sizes": {
+                        "type": "object",
+                        "additionalProperties": {"type": "integer", "minimum": 2},
+                        "description": "Rows assigned to each variant in every resample.",
+                    },
+                    "alpha": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                    "p_value_type": {
+                        "enum": ["p_value", "always_valid_p_value", "posterior_two_sided_tail"],
+                        "description": (
+                            "What each resample's p-value is: the unadjusted p-value (fixed), "
+                            "the unadjusted always-valid p-value (sequential), or "
+                            "2 * min(P, 1 - P) for P the probability of beating control "
+                            "(bayesian): a posterior tail measure, not a frequentist p-value, "
+                            "which single-run --aa flags at alpha."
+                        ),
+                    },
+                    "interval_method": {"const": "wilson"},
+                    "interval_level": {"const": 0.95},
+                    "flagged_resamples": {"type": "integer", "minimum": 0},
+                    "flagged_resample_rate": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": (
+                            "Share of resamples in which single-run --aa would flag any variant "
+                            "(the configured correction applied)."
+                        ),
+                    },
+                    "comparisons": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"$ref": "#/$defs/AaResamplingComparison"},
+                    },
+                    "passed": {"type": "boolean"},
+                    "reason": {"type": "string"},
+                },
+                "required": [
+                    "resamples",
+                    "random_seed",
+                    "assignment",
+                    "arm_sizes",
+                    "alpha",
+                    "p_value_type",
+                    "interval_method",
+                    "interval_level",
+                    "flagged_resamples",
+                    "flagged_resample_rate",
+                    "comparisons",
+                    "passed",
+                    "reason",
+                ],
+                "additionalProperties": False,
+            },
+            "AaResamplingComparison": {
+                "type": "object",
+                "description": (
+                    "One treatment's false-positive rate across the resamples (share with "
+                    "p-value <= alpha) and the distribution of its p-values."
+                ),
+                "properties": {
+                    "treatment": {"type": "string"},
+                    "control": {"type": "string"},
+                    "false_positives": {"type": "integer", "minimum": 0},
+                    "false_positive_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                    "ci_low": {"type": "number", "minimum": 0, "maximum": 1},
+                    "ci_high": {"type": "number", "minimum": 0, "maximum": 1},
+                    "inflation_p_value": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": (
+                            "Exact binomial P(X >= false_positives) for X ~ Binomial(resamples, "
+                            "alpha): small when the rate is above alpha."
+                        ),
+                    },
+                    "calibration": {
+                        "enum": ["consistent", "inflated", "conservative"],
+                        "description": (
+                            "'inflated' when the exact binomial test rejects a rate of at most "
+                            "alpha (one-sided 0.025, Holm across treatments); 'conservative' "
+                            "when the exact lower-tail test at 0.025 rejects a rate of at least "
+                            "alpha; else 'consistent' (no detected departure from alpha)."
+                        ),
+                    },
+                    "p_value_quantiles": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "quantile": {"type": "number"},
+                                "p_value": {"type": "number", "minimum": 0, "maximum": 1},
+                            },
+                            "required": ["quantile", "p_value"],
+                            "additionalProperties": False,
+                        },
+                        "description": (
+                            "Empirical p-value quantiles; a calibrated test has each near its "
+                            "quantile (uniform p-values)."
+                        ),
+                    },
+                    "ks_statistic": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "One-sided Kolmogorov-Smirnov D+ = max(F_n(u) - u).",
+                    },
+                    "ks_p_value": {"type": "number", "minimum": 0, "maximum": 1},
+                    "p_values_too_small": {
+                        "type": "boolean",
+                        "description": (
+                            "True when the one-sided Kolmogorov-Smirnov test finds the p-values "
+                            "smaller than uniform at the 0.01 level (approximate p-value). "
+                            "One-sided, so valid discrete or conservative p-values (exact "
+                            "counts, always-valid) are flagged at most 1% of the time."
+                        ),
+                    },
+                },
+                "required": [
+                    "treatment",
+                    "control",
+                    "false_positives",
+                    "false_positive_rate",
+                    "ci_low",
+                    "ci_high",
+                    "inflation_p_value",
+                    "calibration",
+                    "p_value_quantiles",
+                    "ks_statistic",
+                    "ks_p_value",
+                    "p_values_too_small",
                 ],
                 "additionalProperties": False,
             },
@@ -1823,7 +2034,10 @@ def build_duration_input_schema() -> dict[str, Any]:
             },
             "baseline_mean": {
                 "type": "number",
-                "description": "Non-zero baseline ARPU mean (required for metric='arpu').",
+                "description": (
+                    "Baseline ARPU mean (required for metric='arpu'). It may be 0 only with "
+                    "absolute_mde and baseline_sd."
+                ),
             },
             "baseline_sd": {
                 "type": "number",
@@ -1843,7 +2057,18 @@ def build_duration_input_schema() -> dict[str, Any]:
             },
             "relative_mde": {
                 "type": "number",
-                "description": "Non-zero relative minimum detectable effect (e.g. 0.05 for +5%).",
+                "description": (
+                    "Non-zero relative minimum detectable effect (e.g. 0.05 for +5%). Give "
+                    "exactly one of relative_mde or absolute_mde."
+                ),
+            },
+            "absolute_mde": {
+                "type": "number",
+                "description": (
+                    "Non-zero absolute minimum detectable effect in metric units: a rate "
+                    "difference for conversion_rate (0.002 = +0.2 pp), a difference in means "
+                    "for arpu. Give exactly one of relative_mde or absolute_mde."
+                ),
             },
             "daily_traffic": {
                 "type": "integer",
@@ -2007,7 +2232,17 @@ def build_duration_output_schema() -> dict[str, Any]:
                 "type": "object",
                 "properties": {
                     "metric": {"type": "string", "enum": ["conversion_rate", "arpu"]},
-                    "relative_mde": {"type": "number"},
+                    "relative_mde": {
+                        "type": ["number", "null"],
+                        "description": (
+                            "The relative MDE given, or implied by absolute_mde; null at a "
+                            "zero baseline_mean."
+                        ),
+                    },
+                    "absolute_mde": {
+                        "type": "number",
+                        "description": "The absolute MDE, when given instead of relative_mde.",
+                    },
                     "daily_total_traffic": {"type": "integer", "minimum": 1},
                     "n_variants": {"type": "integer", "minimum": 2},
                     "expected_split": {
@@ -2055,13 +2290,26 @@ def build_power_output_schema() -> dict[str, Any]:
             "schema_version": {"type": "string", "const": SCHEMA_VERSION},
             "solved_for": {
                 "type": "string",
-                "enum": ["power", "relative_mde"],
-                "description": "Which quantity was computed from the others.",
+                "enum": ["power", "relative_mde", "absolute_mde"],
+                "description": (
+                    "Which quantity was computed from the others: 'absolute_mde' when the MDE "
+                    "is solved at a zero baseline_mean, where no relative lift exists."
+                ),
             },
             "method": {"type": "string", "enum": ["fixed_horizon", "sequential"]},
             "power": {"type": "number", "minimum": 0, "maximum": 1},
-            "relative_mde": {"type": "number", "exclusiveMinimum": 0},
-            "absolute_mde": {"type": "number", "minimum": 0},
+            "relative_mde": {
+                "type": ["number", "null"],
+                "description": (
+                    "The relative lift, given, solved, or implied by absolute_mde (signed, so "
+                    "negative for a decrease); null at a zero baseline_mean."
+                ),
+            },
+            "absolute_mde": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Size of the difference in metric units (rate or mean).",
+            },
             "n_per_variant": {
                 "type": "integer",
                 "minimum": 2,

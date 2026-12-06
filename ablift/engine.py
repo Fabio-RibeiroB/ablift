@@ -78,6 +78,7 @@ from .stats import (
     compute_cuped_adjustment,
     compute_multivariate_cuped_adjustment,
     compute_row_level_cuped,
+    interval_level,
     validate_covariate_names,
 )
 from .stats import chi2_survival as chi2_survival
@@ -121,7 +122,11 @@ def _load_cross_fit_cuped(
             raise ValueError(
                 f"Cross-fitted CUPED variance/SS must be non-negative for variant {variant.name!r}."
             )
-        arms[variant.name] = CupedArm(mean, var, ss, n_val, theta_x_se)
+        loading = tuple(
+            _require_finite_float(a, f"cuped[{variant.name}].pool_loading")
+            for a in entry.get("pool_loading", ())
+        )
+        arms[variant.name] = CupedArm(mean, var, ss, n_val, theta_x_se, loading)
     return arms, dict(raw_diag)
 
 
@@ -616,7 +621,11 @@ def build_analysis_settings(
             "alpha_per_comparison": interval_alpha(inp.alpha, n_comparisons, correction),
         }
         if inp.method in {"sequential", "fixed"}
-        else {"correction": "none", "n_comparisons": n_comparisons}
+        else {
+            "correction": "none",
+            "n_comparisons": n_comparisons,
+            "credible_level": interval_level(inp.alpha),
+        }
     )
     if inp.secondary_correction == "bh":
         multiple_comparisons["secondary_metrics"] = {

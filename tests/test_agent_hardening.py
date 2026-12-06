@@ -280,6 +280,29 @@ class TestBayesianRepeatedLooksWarning:
         assert "until decision thresholds are reached" not in rec["next_best_action"]
         assert "--method sequential" in rec["next_best_action"]
 
+    def test_bayesian_continue_report_does_not_repeat_duration_advice(self, tmp_path: Path):
+        payload = _base_conversion_payload(method="bayesian", samples=1000, look_id="day-2")
+        src = tmp_path / "exp.json"
+        src.write_text(json.dumps(payload), encoding="utf-8")
+        res = CliRunner().invoke(
+            cli,
+            [
+                "analyze",
+                str(src),
+                "--no-config",
+                "--recommend",
+                "--output",
+                str(tmp_path / "out.json"),
+                "--report",
+                "-",
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        next_step = next(
+            line for line in res.output.splitlines() if line.startswith("- **Next step**")
+        )
+        assert next_step.count("ablift duration") == 1
+
     def test_validate_only_flags_bayesian_repeated_looks(self):
         payload = _base_conversion_payload(method="bayesian", look_id="day-2")
         out = validate_analysis_input(parse_payload(payload))

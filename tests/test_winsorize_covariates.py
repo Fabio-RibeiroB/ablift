@@ -256,3 +256,37 @@ def test_invalid_config_value_is_rejected(
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(cli, ["analyze", str(path)])
     assert result.exit_code == 2, result.output
+
+
+def test_winsorize_covariates_works_with_cuped_missing_indicator() -> None:
+    """Blanks are filled before covariate winsorization; the 0/1 missing indicator is left uncapped."""
+    rows = ["variant,revenue,pre_spend"]
+    for i in range(60):
+        arm = "control" if i % 2 == 0 else "treatment"
+        pre = "" if i < 10 else ("5000.0" if i == 59 else str(10.0 + i))
+        rev = str(20.0 + i if i < 59 else 9000.0)
+        rows.append(f"{arm},{rev},{pre}")
+    res = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            "-",
+            "--method",
+            "fixed",
+            "--no-config",
+            "--covariate-column",
+            "pre_spend",
+            "--cuped-missing",
+            "indicator",
+            "--winsorize",
+            "0.95",
+            "--winsorize-covariates",
+        ],
+        input="\n".join(rows) + "\n",
+    )
+    assert res.exit_code == 0, res.output
+    data = json.loads(res.output)
+    interp = data["analysis_settings"]["input_interpretation"]
+    assert interp["cuped_missing"]["covariates"]["pre_spend"]["missing_count"] == 10
+    assert list(interp["winsorization"]["covariates"].keys()) == ["pre_spend"]
+    assert interp["winsorization"]["covariates"]["pre_spend"]["capped_count"] >= 1
