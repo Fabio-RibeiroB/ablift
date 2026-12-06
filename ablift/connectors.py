@@ -969,16 +969,15 @@ def _build_payload_from_row_level(
     named_rows, positions_by_variant = _group_rows(codes, named, len(names))
     rows_by_variant = [named_rows[positions] for positions in positions_by_variant]
 
-    is_conversion = table.columns[outcome_col].is_binary()
-    primary_metric = defaults.get("primary_metric") or (
-        "conversion_rate" if is_conversion else "arpu"
-    )
-
-    if primary_metric == "arpu" and is_conversion:
-        raise ValueError("Row-level outcome column is binary; use primary_metric conversion_rate.")
-    if primary_metric == "conversion_rate" and not is_conversion:
-        raise ValueError(
-            "Row-level outcome column is continuous; conversion_rate needs 0/1 outcomes."
+    # The data picks the metric only when none was requested: a requested arpu is a mean of the
+    # column even when every value is 0 or 1 (a count such as orders per user on an early look).
+    is_binary = table.columns[outcome_col].is_binary()
+    primary_metric = defaults.get("primary_metric") or ("conversion_rate" if is_binary else "arpu")
+    is_conversion = primary_metric == "conversion_rate"
+    if is_conversion and not is_binary:
+        raise UsageOptionError(
+            f"Row-level outcome column '{outcome_col}' is continuous; conversion_rate needs "
+            "0/1 outcomes. Pass --primary-metric arpu, or omit it to choose from the data."
         )
 
     winsorize = defaults.get("winsorize")
