@@ -107,3 +107,79 @@ def test_power_mde_solve_explains_a_baseline_with_no_room_to_rise(rate):
 def test_power_negative_lift_still_works_near_a_rate_of_one():
     result = _run([*POWER, "--baseline-rate", "0.9999995", "--relative-mde", "-0.5"])
     assert result.exit_code == 0, result.output
+
+
+BAYES = [*DURATION, "--method", "bayesian", "--baseline-rate", "0.04"]
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "message"),
+    [
+        ("--prob-threshold", "-0.5", "prob_threshold must be in (0, 1)"),
+        ("--prob-threshold", "1.5", "prob_threshold must be in (0, 1)"),
+        ("--prob-threshold", "1", "prob_threshold must be in (0, 1)"),
+        ("--assurance-target", "-1", "assurance_target must be in (0, 1)"),
+        ("--assurance-target", "1.5", "assurance_target must be in (0, 1)"),
+        ("--max-days", "0", "max_days must be at least 1"),
+        ("--max-days", "-5", "max_days must be at least 1"),
+    ],
+)
+@pytest.mark.parametrize("metric", ["conversion", "arpu"])
+def test_bayesian_duration_rejects_out_of_range_knobs(flag, value, message, metric):
+    args = (
+        BAYES
+        if metric == "conversion"
+        else [
+            *DURATION,
+            *("--method", "bayesian", "--metric", "arpu"),
+            *("--baseline-mean", "10", "--baseline-sd", "5"),
+        ]
+    )
+    result = _run([*args, flag, value])
+    _assert_clean_failure(result, message)
+    assert result.exit_code == 1  # the code analyze gives for --prob-threshold 1.5
+
+
+def test_bayesian_duration_rejects_out_of_range_knobs_from_input_file(tmp_path):
+    path = tmp_path / "plan.json"
+    path.write_text(
+        json.dumps(
+            {
+                "method": "bayesian",
+                "baseline_rate": 0.04,
+                "relative_mde": 0.05,
+                "daily_traffic": 1000,
+                "prob_threshold": 1.5,
+            }
+        )
+    )
+    result = _run(["duration", "--input", str(path)])
+    _assert_clean_failure(result, "prob_threshold must be in (0, 1)")
+
+
+@pytest.mark.parametrize("method", ["fixed", "sequential"])
+def test_duration_with_near_perfect_cuped_never_plans_below_power_minimum(method):
+    result = _run(
+        [
+            *("duration", "--method", method, "--baseline-rate", "0.04"),
+            *("--relative-mde", "0.05", "--daily-traffic", "50000"),
+            *("--cuped-r-squared", "0.999999"),
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    n = json.loads(result.output)["n_per_variant"]
+    assert n >= 2
+    power = _run(
+        [
+            "power",
+            "--method",
+            method,
+            "--baseline-rate",
+            "0.04",
+            "--n-per-variant",
+            str(n),
+            "--relative-mde",
+            "0.05",
+        ]
+    )
+    assert power.exit_code == 0, power.output
