@@ -28,7 +28,6 @@ from .parsing import (
     _resolve_submetric_variants,
     _split_arms,
     _unit_risk_flags,
-    effective_correction,
 )
 from .stats import CupedArm, default_guardrail_sequential_tau, default_sequential_tau
 
@@ -179,13 +178,14 @@ def _submetric_analysis_input(
     variants: list[VariantInput],
     sequential_tau: float | None,
     correction: str | None = None,
+    alpha: float | None = None,
 ) -> AnalysisInput:
     return AnalysisInput(
         experiment_name=f"{inp.experiment_name}:{name}",
         method=inp.method,
         variants=variants,
         primary_metric=metric,
-        alpha=inp.alpha,
+        alpha=inp.alpha if alpha is None else alpha,
         # A sub-metric has its own scale and unit: its own tau or its own default, never the
         # primary metric's. Likewise primary priors and ROPE never leak into sub-metrics.
         sequential_tau=sequential_tau,
@@ -235,6 +235,17 @@ def _zero_control_note(control: float, max_relative_change: float) -> str:
     return ""
 
 
+def guardrail_test_level(alpha: float) -> float:
+    """One-sided level of every statistical guardrail's tests (issue #173).
+
+    Each arm's guardrail is tested on its own at ``alpha`` in each direction, with no
+    correction across arms, whatever the method. It is capped at 0.5, where the one-sided
+    bound reaches the point estimate, so a larger ``alpha`` cannot both show a regression
+    and rule it out.
+    """
+    return min(alpha, 0.5)
+
+
 def _evaluate_statistical_guardrail(
     inp: AnalysisInput, item: GuardrailInput, direction: str
 ) -> list[GuardrailResult]:
@@ -242,18 +253,18 @@ def _evaluate_statistical_guardrail(
     ordered, control, treatments = _resolve_submetric_variants(
         inp.variants, item.variants, item.metric, f"Guardrail {item.name!r}"
     )
-    # A guardrail with a margin decides on the confidence interval, and only Bonferroni has
-    # simultaneous intervals that match its tests. So every statistical guardrail uses
-    # Bonferroni (or no correction under 'none'), whatever corrects the primary metric: the
-    # verdict at margin 0 then agrees with the verdict as the margin shrinks towards 0.
-    guardrail_correction = "none" if effective_correction(inp) == "none" else "bonferroni"
+    level = guardrail_test_level(inp.alpha)
+    # Every method tests each arm at one-sided ``level``, uncorrected across arms (issue #173).
+    # Fixed and sequential runs get there through the two-sided interval at 2 * level, whose
+    # bounds are the one-sided bounds at level.
     sub_inp = _submetric_analysis_input(
         inp,
         name=item.name,
         metric=item.metric,
         variants=ordered,
         sequential_tau=item.sequential_tau,
-        correction=guardrail_correction,
+        correction="none",
+        alpha=2.0 * level,
     )
     limit = f"{item.max_relative_change * 100:.2f}%"
     control_is_zero = _control_mean_is_zero(control, item.metric)
@@ -264,12 +275,7 @@ def _evaluate_statistical_guardrail(
         comparisons, _ = _summarize_bayesian_draws(
             ordered, control, treatments, item.metric, rates, draws, alpha=inp.alpha
         )
-        policy = inp.decision_policy
-        prob_threshold = (
-            policy.thresholds.bayes_prob_beats_control
-            if policy.enabled and policy.thresholds is not None
-            else 1.0 - inp.alpha
-        )
+        prob_threshold = 1.0 - level
         effective_control = 0.0 if control_is_zero else rates[0]
         margin = _regression_margin(item.max_relative_change, effective_control)
         for comp, t_draws in zip(comparisons, draws[1:], strict=True):
@@ -304,7 +310,7 @@ def _evaluate_statistical_guardrail(
                     lift > 0 if direction == "decrease" else lift < 0
                 )
                 p_display = f"{comp.p_value:.6g}" if comp.p_value is not None else "n/a"
-                detail = f"p={p_display}"
+                detail = f"p={p_display}, two-sided at {2.0 * level:g}"
             else:
                 # The p-value tests a zero difference, not the margin, so show the interval
                 # bound that decided instead.

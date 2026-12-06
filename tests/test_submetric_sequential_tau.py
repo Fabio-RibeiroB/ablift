@@ -117,7 +117,8 @@ def test_issue_106_repro_fails_with_a_tuned_per_guardrail_tau():
     se = sequential_conversion_se(3, N, 40, N)
     diff = 37 / N
     assert comp.e_value == pytest.approx(msprt_statistic(diff, se, TUNED_TAU), rel=1e-12)
-    margin = always_valid_ci_margin(se, TUNED_TAU, 0.05)
+    # A guardrail is tested one-sided at alpha (issue #173): the two-sided sequence at 2 * alpha.
+    margin = always_valid_ci_margin(se, TUNED_TAU, 0.10)
     assert comp.ci_low == pytest.approx(diff - margin, rel=1e-12)
     assert comp.ci_high == pytest.approx(diff + margin, rel=1e-12)
 
