@@ -388,10 +388,13 @@ class BootstrapIntervalLevelTests(unittest.TestCase):
                         for name in ("t1", "t2"):
                             self.assertAlmostEqual(boot[name]["confidence_level"], expected)
 
-    def test_bayesian_level_stays_95(self):
+    def test_bayesian_level_matches_credible_level(self):
         res = self._analyze(self._three_arm_rows(), method="bayesian", alpha=0.01)
         boot = res.analysis_settings.input_interpretation["bootstrap_ci"]
-        self.assertEqual({b["confidence_level"] for b in boot.values()}, {0.95})
+        level = res.analysis_settings.multiple_comparisons["credible_level"]
+        self.assertAlmostEqual(level, 0.99)
+        for b in boot.values():
+            self.assertAlmostEqual(b["confidence_level"], level)
 
     def test_issue_166_correction_none_gives_99_percent_interval(self):
         runner = CliRunner()

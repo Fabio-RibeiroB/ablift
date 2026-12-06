@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from decimal import Decimal
 from typing import Any
 
 from .models import AnalysisResult, ComparisonResult, GuardrailResult
@@ -364,15 +363,6 @@ def _exec_status_bullet(result: AnalysisResult, focal: ComparisonResult | None) 
     )
 
 
-def _credible_label(alpha: float) -> str:
-    """'95%' for alpha 0.05: the level of every Bayesian credible interval.
-
-    Decimal arithmetic on alpha's shortest repr keeps 0.07 at '93%' and 1e-12 short of '100%'.
-    """
-    level = ((Decimal(1) - Decimal(repr(alpha))) * 100).normalize()
-    return f"{level:f}%"
-
-
 def _exec_lift_bullet(
     result: AnalysisResult, focal: ComparisonResult | None, is_winner: bool
 ) -> str:
@@ -394,7 +384,7 @@ def _exec_lift_bullet(
         lo = _fmt_exec_delta(focal.ci_low, metric)
         hi = _fmt_exec_delta(focal.ci_high, metric)
         if result.method == "bayesian":
-            level = _credible_label(result.analysis_settings.alpha)
+            level = _fmt_level(1.0 - result.analysis_settings.alpha)
             if focal.relative_ci_low is not None and focal.relative_ci_high is not None:
                 rel_lo = _fmt_exec_rel(focal.relative_ci_low)
                 rel_hi = _fmt_exec_rel(focal.relative_ci_high)
@@ -708,12 +698,12 @@ def _comparison_lines(comp: ComparisonResult, method: str, alpha: float) -> list
             )
     if method == "bayesian":
         lines.append(
-            f"  - {_credible_label(alpha)} credible interval (absolute lift): "
+            f"  - {_fmt_level(1.0 - alpha)} credible interval (absolute lift): "
             f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
         )
         if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
             lines.append(
-                f"  - {_credible_label(alpha)} credible interval (relative lift): "
+                f"  - {_fmt_level(1.0 - alpha)} credible interval (relative lift): "
                 f"[{_fmt_pct(comp.relative_ci_low)}, {_fmt_pct(comp.relative_ci_high)}]"
             )
     elif method == "fixed":
@@ -1218,7 +1208,7 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
     metric = result.analysis_settings.primary_metric
     rate_label = "CR" if metric == "conversion_rate" else ("Ratio" if metric == "ratio" else "ARPU")
     lines: list[str] = ["", "## Stratified Analysis", "", "### Stratum-Weighted Overall"]
-    level = _credible_label(result.analysis_settings.alpha)
+    level = _fmt_level(1.0 - result.analysis_settings.alpha)
 
     if method == "bayesian":
         lines.extend(
