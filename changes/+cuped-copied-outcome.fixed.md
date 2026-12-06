@@ -1,1 +1,0 @@
-A CUPED covariate that copies the outcome column is now caught when `--winsorize` caps the outcome or `--cuped-missing indicator` fills blank cells, both of which kept the copy under the 99% explained-variance threshold. Row-level input compares the raw covariate cells with the outcome, lists copies in `cuped.covariates_equal_to_outcome` and raises `covariate_leakage_suspected`.
