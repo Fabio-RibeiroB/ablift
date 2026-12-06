@@ -47,7 +47,7 @@ def test_a_run_whose_state_changed_mid_run_fails_and_writes_nothing(
 
     assert slow.exit_code == 1, slow.output
     assert f"State file {state} changed during this run" in slow.output
-    assert "re-run this look" in slow.output
+    assert "nothing was written. Re-run this look." in slow.output
     assert not output.exists() and not report.exists()
     ledger = json.loads(state.read_text(encoding="utf-8"))
     assert len(ledger["looks"]) == (1 if first_look else 2)

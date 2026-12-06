@@ -20,6 +20,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -86,6 +90,38 @@ _COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "significant"
 # A pinned default tau more than this factor away from the current look's default, either way,
 # is flagged stale_sequential_tau.
 STALE_TAU_RATIO = 10.0
+
+
+@contextmanager
+def _locked(path: str) -> Iterator[None]:
+    """Hold an exclusive advisory lock on ``.<name>.lock`` beside ``path``.
+
+    The lock file stays: deleting it would let a run waiting on the old file race a new one.
+    A directory that refuses the lock file (read-only, with ``path`` itself writable) gets no
+    lock, and the unchanged check alone guards the write.
+    """
+    lock_path = os.path.join(os.path.dirname(path), f".{os.path.basename(path)[:100]}.lock")
+    try:
+        fh = open(lock_path, "a+b")  # noqa: SIM115 -- closed below, after the lock is released
+    except OSError:
+        yield
+        return
+    with fh:
+        if sys.platform == "win32":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            yield  # closing the file releases the lock
 
 
 class StateError(ValueError):
@@ -160,8 +196,12 @@ class LookHistory:
 
     Use: ``load`` the file, ``check`` this look against it, pass the history to
     ``engine.analyze`` (which asks for ``sequential_taus``, ``decision_e_values`` and
-    ``settings``), then ``record`` the result and write the returned JSON to ``path``.
+    ``settings``), then ``record`` the result and write the returned JSON to ``path``, calling
+    ``check_unchanged`` just before the write lands.
     """
+
+    # The file's text as ``load`` read it; None when it did not exist (the first look).
+    _read_text: str | None = None
 
     def __init__(self, path: str, data: dict[str, Any] | None) -> None:
         self.path = path
@@ -192,7 +232,35 @@ class LookHistory:
         except ValueError as exc:
             raise StateError(f"Could not read state file {path}: {exc}") from exc
         cls._validate_data(data, path)
-        return cls(path, data)
+        history = cls(path, data)
+        history._read_text = text
+        return history
+
+    @contextmanager
+    def unchanged(self) -> Iterator[None]:
+        """Hold the state file's lock while the body writes, once ``path`` is checked unchanged.
+
+        Raises ``StateError`` if ``path`` no longer holds what ``load`` read: another run
+        recorded a look in the meantime, and writing this look's state would drop that one. The
+        lock makes the check and the write one step, so two runs cannot both pass the check.
+        """
+        with _locked(self.path):
+            self._check_unchanged()
+            yield
+
+    def _check_unchanged(self) -> None:
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                now: str | None = fh.read()
+        except FileNotFoundError:
+            now = None
+        except (OSError, UnicodeDecodeError):
+            now = ""  # unreadable now: it changed, since load could read it (or it was missing)
+        if now != self._read_text:
+            raise StateError(
+                f"State file {self.path} changed during this run (another run wrote to it), so "
+                "nothing was written. Re-run this look."
+            )
 
     @staticmethod
     def _validate_data(data: Any, path: str) -> None:
