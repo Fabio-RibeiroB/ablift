@@ -184,11 +184,43 @@ def test_cutoff_scales_with_the_number_of_strata() -> None:
 
 def test_pooled_srm_keeps_the_uncorrected_threshold() -> None:
     """The top-level ``srm`` check is one test, whatever the number of strata."""
-    # Every stratum is 70 short in treatment: each passes, the pool of 20 does not.
-    counts = [(2000, 1930)] * 20
-    result = analyze(parse_payload(_payload(counts)))
+    # Every stratum is 50 short in treatment: each passes, and the pool of 20 has
+    # p = 3.7e-4, which fails at 0.001 and would pass at 0.001 / 20.
+    counts = [(2000, 1950)] * 20
+    pooled_p = float(chi2.sf((1000**2) / 79000, df=1))
+    assert 0.001 / 20 < pooled_p < 0.001
+    inp = parse_payload(_payload(counts))
+    result = analyze(inp)
     assert result.stratified is not None
     assert all(s.srm.passed for s in result.stratified.strata)
+    assert result.srm.p_value == pytest.approx(pooled_p, rel=1e-9)
     assert result.srm.passed is False
     assert result.srm.reason.endswith("< 0.001, the SRM threshold.")
     assert "srm_detected" in result.risk_flags
+    assert "stratum_srm_detected" not in result.risk_flags
+    assert validate_analysis_input(inp)["risk_flags"] == ["srm_detected"]
+
+
+@pytest.mark.parametrize("n_strata", [2, 20, 100])
+def test_three_arm_stratum_matches_scipy(n_strata: int) -> None:
+    observed = [1480, 1300, 1220]
+    split = [0.4, 0.3, 0.3]
+    arms = [
+        VariantInput(name="control", visitors=observed[0], is_control=True),
+        VariantInput(name="a", visitors=observed[1]),
+        VariantInput(name="b", visitors=observed[2]),
+    ]
+    result = evaluate_srm(arms, split, n_strata=n_strata)
+    expected = [sum(observed) * share for share in split]
+    statistic = sum((o - e) ** 2 / e for o, e in zip(observed, expected, strict=True))
+    p_value = float(chi2.sf(statistic, df=2))
+    assert 0.001 / 100 < p_value < 0.001 / 2
+    assert result.p_value == pytest.approx(p_value, rel=1e-9)
+    assert result.passed is (p_value >= 0.001 / n_strata)
+
+
+def test_reason_tells_a_p_value_from_the_cutoff_it_rounds_to() -> None:
+    """p = 4.99992e-05 against 5e-05 must not read ``p = 5e-05 < 5e-05``."""
+    result = evaluate_srm(_arms(1380, 1175), n_strata=20)
+    assert result.passed is False
+    assert "p = 4.9999e-05 < 5e-05, the SRM threshold for each of 20 strata" in result.reason

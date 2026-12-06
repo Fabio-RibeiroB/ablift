@@ -45,10 +45,21 @@ def stratum_srm_threshold(n_strata: int) -> float:
 
     Any failing stratum gates the recommendation and ``--aa``, so the gate is one test of
     "no stratum is mismatched" across the whole family. Bonferroni keeps the chance that a
-    correctly split experiment trips it at or below ``SRM_THRESHOLD`` for any number of strata,
-    where an uncorrected cutoff gives ``1 - (1 - SRM_THRESHOLD) ** n_strata``.
+    correctly split experiment trips it near ``SRM_THRESHOLD`` for any number of strata (at or
+    below it where the chi-square p-values are exact; small strata on an unequal split run
+    above it), where an uncorrected cutoff gives ``1 - (1 - SRM_THRESHOLD) ** n_strata``.
     """
     return SRM_THRESHOLD / max(n_strata, 1)
+
+
+def _format_p_and_cutoff(p_value: float, threshold: float) -> tuple[str, str]:
+    """Both to 3 significant digits, or as many more as it takes to tell them apart."""
+    p_text, cutoff_text = f"{p_value:.3g}", f"{threshold:.3g}"
+    digits = 3
+    while p_text == cutoff_text and p_value != threshold and digits < 17:
+        digits += 1
+        p_text, cutoff_text = f"{p_value:.{digits}g}", f"{threshold:.{digits}g}"
+    return p_text, cutoff_text
 
 
 def evaluate_srm(
@@ -75,10 +86,11 @@ def evaluate_srm(
     p_value = chi2_survival(chi2, max(len(observed) - 1, 1))  # already in [0, 1]
     threshold = stratum_srm_threshold(n_strata)
     passed = p_value >= threshold
+    p_text, cutoff_text = _format_p_and_cutoff(p_value, threshold)
     cutoff = (
-        f"{threshold:.3g}, the SRM threshold"
+        f"{cutoff_text}, the SRM threshold"
         if n_strata <= 1
-        else f"{threshold:.3g}, the SRM threshold for each of {n_strata} strata "
+        else f"{cutoff_text}, the SRM threshold for each of {n_strata} strata "
         f"({SRM_THRESHOLD:.3g} / {n_strata})"
     )
     return SrmResult(
@@ -88,9 +100,9 @@ def evaluate_srm(
         expected=expected,
         expected_proportions=proportions,
         reason=(
-            f"No strong SRM evidence: p = {p_value:.3g} >= {cutoff}."
+            f"No strong SRM evidence: p = {p_text} >= {cutoff}."
             if passed
-            else f"Potential sample ratio mismatch: p = {p_value:.3g} < {cutoff}."
+            else f"Potential sample ratio mismatch: p = {p_text} < {cutoff}."
         ),
     )
 
