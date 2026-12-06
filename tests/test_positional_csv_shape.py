@@ -1,0 +1,93 @@
+"""Positional CSV/XLSX reads reject repeated headers and rows of the wrong width (issue #236).
+
+Without --columns, columns are read by position, so a repeated header must not collapse two
+columns into one, and a row with a stray comma must not drop or shift a cell.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from click.testing import CliRunner
+from openpyxl import Workbook
+
+from ablift.cli import cli
+
+
+def run(*args: str, input: str | None = None) -> tuple[int, str]:
+    result = CliRunner().invoke(cli, list(args), input=input)
+    return result.exit_code, result.output
+
+
+def assert_fails(args: list[str], text: str, want: str, tmp_path, name: str = "in.csv") -> None:
+    path = tmp_path / name
+    path.write_text(text)
+    for call in ([*args, str(path)], [*args, "-"]):
+        code, out = run(*call, input=text)
+        assert code == 1, out
+        assert want in out, out
+
+
+DUP = "variant,visitors,visitors,conversions\ncontrol,28000,30000,1200\nb,28000,30000,1410\n"
+LONG = "variant,visitors,conversions\ncontrol,30000,1200,55\nb,30000,1410\n"
+SHORT = "variant,visitors,conversions\ncontrol,30000,1200\nb,30000\n"
+ROW_LEVEL_LONG = "variant,outcome\ncontrol,1\nb,0\ncontrol,0,7\nb,1\n"
+
+
+@pytest.mark.parametrize(
+    "text", [DUP, DUP.replace("control", '"control"')], ids=["fast-path", "csv-reader-path"]
+)
+def test_analyze_rejects_repeated_header(tmp_path, text):
+    assert_fails(["analyze", "--method", "fixed"], text, "repeats 'visitors'", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (LONG, "line 2 has 4 cells but the header has 3"),
+        (SHORT, "line 3 has 2 cells but the header has 3"),
+        (LONG.replace("control", '"control"'), "line 2 has 4 cells but the header has 3"),
+        ("variant,visitors,conversions\n\ncontrol,30000,1200\nb,1,2,3\n", "line 4 has 4"),
+        (ROW_LEVEL_LONG, "line 4 has 3 cells but the header has 2"),
+    ],
+    ids=["long-row", "short-row", "csv-reader-path", "blank-lines-count", "row-level"],
+)
+def test_analyze_rejects_row_of_wrong_width(tmp_path, text, want):
+    assert_fails(["analyze", "--method", "fixed"], text, want, tmp_path)
+
+
+def test_duration_rejects_unquoted_thousands_separator(tmp_path):
+    text = "method,baseline_rate,relative_mde,daily_traffic\nfixed,0.04,0.05,50,000\n"
+    assert_fails(["duration", "--input"], text, "line 2 has 5 cells but the header has 4", tmp_path)
+
+
+def test_duration_rejects_repeated_header(tmp_path):
+    text = (
+        "method,baseline_rate,relative_mde,relative_mde,daily_traffic\nfixed,0.04,0.05,0.5,5000\n"
+    )
+    assert_fails(["duration", "--input"], text, "repeats 'relative_mde'", tmp_path)
+
+
+def test_xlsx_rejects_repeated_header(tmp_path):
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    for row in DUP.splitlines():
+        ws.append([int(c) if c.isdigit() else c for c in row.split(",")])
+    wb.save(tmp_path / "dup.xlsx")
+    code, out = run("analyze", str(tmp_path / "dup.xlsx"), "--method", "fixed")
+    assert code == 1, out
+    assert "repeats 'visitors'" in out
+
+
+def test_blank_lines_and_blank_rows_are_still_skipped(tmp_path):
+    clean = "variant,visitors,conversions\ncontrol,30000,1200\nb,30000,1410\n"
+    messy = "variant,visitors,conversions\n\ncontrol,30000,1200\n,,\n\nb,30000,1410\n\n"
+    (tmp_path / "clean.csv").write_text(clean)
+    (tmp_path / "messy.csv").write_text(messy)
+    want = run("analyze", str(tmp_path / "clean.csv"), "--method", "fixed")
+    got = run("analyze", str(tmp_path / "messy.csv"), "--method", "fixed")
+    assert want[0] == 0
+    assert got[0] == 0
+    assert json.loads(got[1])["comparisons"] == json.loads(want[1])["comparisons"]
