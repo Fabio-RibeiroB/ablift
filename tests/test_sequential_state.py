@@ -745,6 +745,15 @@ class TestStaleTau:
         out = ok(run_look(tmp_path, {"control": (50000, 2500), "B": (50000, 3500)}))
         assert "stale_sequential_tau" not in out["risk_flags"]
 
+    def test_forcing_a_different_tau_does_not_mark_the_pinned_default_as_chosen(self, tmp_path):
+        # A forced tau other than the pin leaves the pin a default, so it can still go stale.
+        ok(run_look(tmp_path, SMALL_FIRST_LOOK))
+        pinned = read_state(tmp_path)["sequential_tau"]["B"]
+        ok(run_look(tmp_path, SMALL_FIRST_LOOK, "--sequential-tau", repr(pinned * 3), "--force"))
+        assert read_state(tmp_path)["sequential_tau_explicit"] == []
+        out = ok(run_look(tmp_path, {"control": (50000, 2500), "B": (50000, 3500)}))
+        assert "stale_sequential_tau" in out["risk_flags"]
+
     def test_the_report_says_how_to_fix_a_stale_tau(self, tmp_path):
         ok(run_look(tmp_path, SMALL_FIRST_LOOK))
         report = tmp_path / "look2.md"
