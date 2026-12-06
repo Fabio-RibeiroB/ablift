@@ -2162,7 +2162,11 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "items": {"type": "string"},
                 "description": (
                     "Experiment and data-quality risk flags (always present, possibly empty, even when "
-                    "recommendation is null)."
+                    "recommendation is null). Flags meaning the data is broken, such as "
+                    "'srm_detected', 'covariate_imbalance' and 'covariate_leakage_suspected' "
+                    "(CUPED covariates explain at least 99% of the outcome's variance, as a copy "
+                    "of the outcome or a value measured after assignment would), make an opted-in "
+                    "recommendation 'investigate_data_quality' and fail --aa."
                 ),
             },
             "recommendation": _nullable({"$ref": "#/$defs/Recommendation"}),
@@ -2275,7 +2279,16 @@ def build_validate_output_schema() -> dict[str, Any]:
                 ),
             },
             "srm": {"$ref": "#/$defs/SrmResult"},
-            "cuped": _nullable({"type": "object"}),
+            "cuped": _nullable(
+                {
+                    "type": "object",
+                    "description": (
+                        "CUPED diagnostics, including 'covariate_imbalanced' and "
+                        "'covariate_leakage_suspected' (the covariates explain at least 99% of "
+                        "the outcome's variance)."
+                    ),
+                }
+            ),
             "arpu_tail_diagnostics": _nullable({"type": "object"}),
             "risk_flags": {
                 "type": "array",

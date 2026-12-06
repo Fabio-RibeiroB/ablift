@@ -102,11 +102,13 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
     unit_checks_passed: bool | None = (not unit_flags) if isinstance(unit_checks, dict) else None
     null_preserved = len(flagged_variants) == 0
     srm_failed_strata = _srm_failed_strata(result.stratified)
+    covariate_leakage = isinstance(cuped, dict) and bool(cuped.get("covariate_leakage_suspected"))
     passed = (
         srm_passed
         and not srm_failed_strata
         and null_preserved
         and (covariate_balanced is not False)
+        and not covariate_leakage
         and (unit_checks_passed is not False)
     )
     if passed:
@@ -128,6 +130,11 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
             failures.append(f"SRM detected within {_describe_failed_strata(result.stratified)}")
         if covariate_balanced is False:
             failures.append("CUPED pre-experiment covariate imbalance detected")
+        if covariate_leakage:
+            failures.append(
+                "CUPED covariate explains nearly all of the outcome's variance "
+                "(covariate_leakage_suspected)"
+            )
         if unit_checks_passed is False:
             unit_issues = [
                 label
@@ -784,6 +791,36 @@ def _assignment_imbalance(
     )
 
 
+def _covariate_leakage(
+    cuped: dict[str, Any] | None, gate: Recommendation | None
+) -> Recommendation | None:
+    """``gate`` with the CUPED leakage gate added (or alone) when the covariates explain nearly
+    all of the outcome's variance, as the outcome itself or a value measured after assignment
+    would. Returns ``gate`` unchanged otherwise."""
+    if cuped is None or not cuped.get("covariate_leakage_suspected"):
+        return gate
+    r_squared = cuped.get("r_squared")
+    share = f" (R^2={r_squared:.4g})" if isinstance(r_squared, (int, float)) else ""
+    rationale = (
+        f"The CUPED covariates explain nearly all of the outcome's variance{share}, as the "
+        "outcome itself or a value measured after assignment would, so the adjustment can "
+        "remove the treatment effect and the interval is far too narrow."
+    )
+    audit = "confirm every CUPED covariate was measured before assignment (or drop it)"
+    if gate is None:
+        return Recommendation(
+            action="investigate_data_quality",
+            rationale=rationale,
+            evidence=DecisionEvidence("rule", None),
+            next_best_action=f"Before shipping, {audit}.",
+            risk_flags=["covariate_leakage_suspected"],
+        )
+    gate.rationale = f"{gate.rationale} {rationale}"
+    gate.next_best_action = f"{gate.next_best_action.removesuffix('.')}; {audit}."
+    gate.risk_flags.append("covariate_leakage_suspected")
+    return gate
+
+
 # What each frequentist method's adjusted p-value is. A method missing here must fail rather
 # than borrow another's label. A group-sequential p-value is neither fixed-horizon nor always
 # valid: it is the repeated p-value from the alpha-spending boundary, valid at the planned looks.
@@ -854,7 +891,8 @@ def recommend(
     """``decision_e_values``: the e-values the sequential verdicts were decided on, when they
     are not each comparison's own (the running maxima of a ``--state`` history).
     ``stratified`` and ``cuped`` gate the decision on within-stratum SRM and CUPED covariate
-    imbalance, which mean the arms differ in who they hold."""
+    imbalance, which mean the arms differ in who they hold, and on a CUPED covariate that
+    explains nearly all of the outcome's variance."""
     rec = _recommend(
         inp,
         comparisons,
@@ -917,7 +955,7 @@ def _recommend(
             ),
             risk_flags=unit_flags + guardrail_flags,
         )
-    imbalance = _assignment_imbalance(stratified, cuped)
+    imbalance = _covariate_leakage(cuped, _assignment_imbalance(stratified, cuped))
     if imbalance is not None:
         imbalance.risk_flags.extend(guardrail_flags)
         return imbalance
