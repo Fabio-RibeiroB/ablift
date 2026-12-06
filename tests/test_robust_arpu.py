@@ -445,6 +445,16 @@ class BootstrapIntervalLevelTests(unittest.TestCase):
             seq,
         )
 
+    def test_report_never_rounds_the_level_up_to_100_percent(self):
+        res = self._analyze(self._three_arm_rows(), method="fixed", alpha=0.0001)
+        report = build_markdown_report(res)
+        self.assertIn("Bootstrap CI (absolute lift, 99.995%, 400 resamples):", report)
+        self.assertNotIn("100%", report)
+        res = self._analyze(self._three_arm_rows(), method="fixed", alpha=0.05)
+        self.assertIn(
+            "Bootstrap CI (absolute lift, 97.5%, 400 resamples):", build_markdown_report(res)
+        )
+
     def test_issue_167_bootstrap_with_covariate_is_a_usage_error(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmp:

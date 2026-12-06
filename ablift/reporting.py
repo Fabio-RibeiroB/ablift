@@ -12,6 +12,17 @@ def _fmt_pct(value: float | None) -> str:
     return f"{value * 100:.3f}%"
 
 
+def _fmt_level(level: float) -> str:
+    """Confidence level as a percentage, never rounded up to 100% (0.99995 -> 99.995%, not 100%)."""
+    pct = level * 100
+    text = f"{pct:.4g}"
+    for digits in range(5, 16):
+        if pct >= 100 or float(text) < 100:
+            break
+        text = f"{pct:.{digits}g}"
+    return f"{text}%"
+
+
 def _fmt_float(value: float | None, digits: int = 6) -> str:
     if value is None:
         return "n/a"
@@ -1002,7 +1013,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         if isinstance(bootstrap_ci, dict) and isinstance(bootstrap_ci.get(comp.treatment), dict):
             bci = bootstrap_ci[comp.treatment]
             level = bci.get("confidence_level")
-            level_text = f"{level * 100:.4g}%, " if isinstance(level, (int, float)) else ""
+            level_text = f"{_fmt_level(level)}, " if isinstance(level, (int, float)) else ""
             single_look = (
                 "; single-look, not valid across repeated looks"
                 if result.method == "sequential"
