@@ -1193,7 +1193,27 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         },
                         "required": ["enabled", "source", "thresholds"],
                     },
-                    "input_interpretation": {"type": "object"},
+                    "input_interpretation": {
+                        "type": "object",
+                        "properties": {
+                            "unit_checks": {
+                                "type": "object",
+                                "description": (
+                                    "Present when --columns maps a unit= column. Counts units, "
+                                    "duplicate_rows (rows repeating a unit within an arm), "
+                                    "cross_arm_units (units in more than one arm) and "
+                                    "blank_units (rows with a blank unit id, not checked)."
+                                ),
+                                "properties": {
+                                    "unit_column": {"type": "string"},
+                                    "units": {"type": "integer", "minimum": 0},
+                                    "duplicate_rows": {"type": "integer", "minimum": 0},
+                                    "cross_arm_units": {"type": "integer", "minimum": 0},
+                                    "blank_units": {"type": "integer", "minimum": 0},
+                                },
+                            },
+                        },
+                    },
                     "input_hash": {
                         "type": "string",
                         "minLength": 1,

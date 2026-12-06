@@ -9,6 +9,7 @@ from pathlib import Path
 from openpyxl import Workbook
 
 from ablift.connectors import (
+    UsageOptionError,
     build_duration_request_from_rows,
     build_payload_from_rows,
     read_table,
@@ -556,14 +557,16 @@ class RowLevelInput(unittest.TestCase):
         )
         self.assertEqual(by_name(payload)["v"]["conversions"], 2)
 
-    def test_override_arpu_on_binary_outcomes_errors(self):
-        with self.assertRaisesRegex(ValueError, "binary; use primary_metric conversion_rate"):
-            build_payload_from_rows(
-                self.rows(("c", "1"), ("c", "0"), ("v", "1")), {"primary_metric": "arpu"}
-            )
+    def test_override_arpu_on_binary_outcomes_is_a_mean(self):
+        payload = build_payload_from_rows(
+            self.rows(("c", "1"), ("c", "0"), ("v", "1")), {"primary_metric": "arpu"}
+        )
+        self.assertEqual(payload["primary_metric"], "arpu")
+        self.assertEqual(by_name(payload)["c"]["revenue_sum"], 1.0)
+        self.assertEqual(by_name(payload)["c"]["revenue_sum_squares"], 1.0)
 
     def test_override_conversion_on_continuous_outcomes_errors(self):
-        with self.assertRaisesRegex(ValueError, "continuous; conversion_rate needs 0/1"):
+        with self.assertRaisesRegex(UsageOptionError, "continuous; conversion_rate needs 0/1"):
             build_payload_from_rows(
                 self.rows(("c", "1.5"), ("c", "0"), ("v", "7")),
                 {"primary_metric": "conversion_rate"},

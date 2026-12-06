@@ -1469,7 +1469,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
         md_rope = build_markdown_report(with_rope)
         self.assertIn("ROPE (absolute lift):", md_rope)
         self.assertIn("P(< ROPE / in ROPE / > ROPE):", md_rope)
-        self.assertIn("alpha_prior", md_rope)
+        self.assertIn("- Prior: Beta(2, 18) on each arm's conversion rate", md_rope)
 
 
 if __name__ == "__main__":
