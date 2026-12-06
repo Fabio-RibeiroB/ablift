@@ -366,6 +366,18 @@ cli.add_command(power)
     ),
 )
 @_option(
+    METHOD,
+    "--aa-resamples",
+    "aa_resamples",
+    type=int,
+    default=None,
+    help=(
+        "With --aa on row-level input: reassign rows to arms at random this many times "
+        "(>= 100, seeded by --random-seed) and report the false-positive rate and p-value "
+        "uniformity of the configured analysis in aa_check.resampling."
+    ),
+)
+@_option(
     ROBUST,
     "--winsorize",
     type=float,
@@ -605,6 +617,7 @@ def analyze(
     primary_metric: str | None,
     validate_only: bool,
     aa: bool,
+    aa_resamples: int | None,
     winsorize: float | None,
     bootstrap_samples: int | None,
     covariate_column: str | None,
@@ -660,6 +673,17 @@ def analyze(
             aa_conflicts.append("--max-relative-expected-loss")
         if aa_conflicts:
             raise click.UsageError(f"--aa cannot be combined with {', '.join(aa_conflicts)}.")
+    if aa_resamples is not None:
+        if not aa:
+            raise click.UsageError("--aa-resamples requires --aa.")
+        if aa_resamples < 100:
+            raise click.UsageError("--aa-resamples must be an integer >= 100.")
+        for flag, value in (
+            ("--bootstrap-samples", bootstrap_samples),
+            ("--stratum-column", stratum_column),
+        ):
+            if value is not None:
+                raise click.UsageError(f"--aa-resamples cannot be combined with {flag}.")
 
     if stratum_column is not None:
         strat_conflicts: list[str] = []
@@ -767,7 +791,7 @@ def analyze(
     }
     config_payload, config_source = _load_project_config(use_config=not no_config)
     try:
-        input_payload = _load_analysis_payload(
+        input_payload, table_source = _load_analysis_payload(
             input_path=input_path,
             input_format=input_format,
             sheet=sheet,
@@ -782,6 +806,10 @@ def analyze(
     except MemoryError as exc:
         raise click.ClickException(_OUT_OF_MEMORY) from exc
 
+    if aa_resamples is not None and table_source is None:
+        raise click.UsageError(
+            "--aa-resamples needs row-level CSV, XLSX, or stdin input, not JSON."
+        )
     if state_path is not None and input_payload.get("strata"):
         raise click.UsageError("Stratified analysis cannot be combined with --state.")
 
@@ -801,9 +829,14 @@ def analyze(
         prior_beta=prior_beta,
         prior_nig=prior_nig,
         rope=rope,
+        aa_resamples=aa_resamples,
     )
 
     try:
+        if aa_resamples is not None:
+            from .aa_resampling import split_resample_seed
+
+            input_payload, aa_seed = split_resample_seed(input_payload)
         inp = parse_payload(input_payload)
         if validate_only:
             from .engine import validate_analysis_input, validate_input
@@ -824,6 +857,21 @@ def analyze(
         if state_path is None:
             result = run_analysis(inp, aa_mode=aa)
             state_write = None
+            if aa_resamples is not None:
+                from .aa_resampling import attach_aa_resampling
+
+                assert table_source is not None
+                rows, build = table_source
+                attach_aa_resampling(
+                    result,
+                    inp,
+                    rows,
+                    lambda table: run_analysis(
+                        parse_payload(split_resample_seed(build(table))[0]), aa_mode=True
+                    ),
+                    resamples=aa_resamples,
+                    seed=aa_seed,
+                )
         else:
             from .engine import effective_correction
             from .state import LookHistory

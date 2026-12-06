@@ -540,6 +540,13 @@ def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None
 
 def _exec_next_step_bullet(result: AnalysisResult) -> str:
     if result.aa_check is not None:
+        resampling = result.aa_check.get("resampling")
+        if resampling is not None and not resampling["passed"]:
+            return (
+                "- **Next step**: The analysis flags more A/A differences than alpha on this "
+                "data; do not trust its p-values here until a more robust setup (more data, "
+                "winsorization, a different metric) passes A/A resampling."
+            )
         if result.aa_check["passed"]:
             return (
                 "- **Next step**: Pre-period A/A checks passed; randomization and metric "
@@ -1031,6 +1038,11 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.append(
             f"- A/A validation passed: `{result.aa_check['passed']}` ({result.aa_check['reason']})"
         )
+        resampling = result.aa_check.get("resampling")
+        if resampling is not None:
+            lines.append(
+                f"- A/A resampling passed: `{resampling['passed']}` ({resampling['reason']})"
+            )
     if result.recommendation is not None:
         lines += [
             f"- Recommendation: `{result.recommendation.action}`",

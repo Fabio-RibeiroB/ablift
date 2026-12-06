@@ -207,6 +207,26 @@ printf 'variant,visitors,conversions\ncontrol,20000,800\ntreatment,20000,805\n' 
 - **Failure handling:** when `aa_check.passed` is `false`, `aa_validation_failed` is added to `risk_flags`. The command still exits `0` on valid input (consistent with `ablift srm`), so inspect `aa_check.passed`.
 - **Disabled recommendations and incompatible flags:** `--aa` forces `recommendation` to `null` (even if the input JSON or `pyproject.toml` enabled `decision_policy`), and exits `2` if combined with `--validate-only`, `--state`, `--force`, `--recommend` / `--no-recommend`, `--prob-threshold`, `--max-expected-loss`, or `--max-relative-expected-loss`.
 
+### Repeated A/A resampling (`--aa-resamples N`)
+
+One A/A run cannot show whether the analysis is calibrated on your data: a calibrated test still flags `alpha` of A/A runs, and one whose true false-positive rate is 12% passes 88% of them. On row-level input (one row per unit), `--aa-resamples N` (`N >= 100`) adds the standard check (Kohavi, Tang & Xu 2020, ch. 19). It ignores the real assignment, reassigns the rows to arms at random `N` times, reruns the configured analysis on each reassignment (method, metric, `--winsorize`, CUPED), and reports how often it came out significant:
+
+```bash
+awk 'BEGIN { srand(1); print "variant,revenue"; for (i = 0; i < 2000; i++) printf "%s,%.2f\n", (i % 2 ? "treatment" : "control"), (rand() < 0.1 ? 100 * rand() * rand() : 0) }' \
+  | ablift analyze - --method fixed --aa --aa-resamples 200 --random-seed 1
+```
+
+- **Assignment:** each resample shuffles all rows into arms of fixed sizes from `--expected-split` (equal by default), so every arm keeps its name and control flag and only the outcomes move. The rows are units: input with `--columns unit=...` that repeats a unit is rejected.
+- **What counts as a false positive:** a comparison whose unadjusted p-value is `<= alpha`. For `fixed` that is the test's p-value; for `sequential` the always-valid p-value, which is conservative at a single look, so expect a rate well below `alpha`; for `bayesian`, `2 * min(P, 1 - P)` with `P = probability_beats_control`, the quantity single-run `--aa` flags at `alpha`.
+- **Output:** `aa_check.resampling` (`ablift schema analyze-output`, `AaResampling`) holds `resamples`, `random_seed`, `arm_sizes`, `p_value_type`, `flagged_resamples` / `flagged_resample_rate` (resamples in which single-run `--aa` would flag any variant, after the configured correction), and per treatment in `comparisons`:
+  - `false_positives`, `false_positive_rate`, and its 95% Wilson interval `ci_low` / `ci_high`.
+  - `calibration`: `inflated` when the interval lies above `alpha`, `conservative` when it lies below, else `consistent`.
+  - `p_value_quantiles`: empirical quantiles at 0.01, 0.05, 0.1, 0.25, 0.5, 0.75 and 0.9; a calibrated test has each near its quantile, so values below show p-values that are too small and values above a conservative test.
+  - `ks_statistic`, `ks_p_value`, `p_values_too_small`: a one-sided Kolmogorov-Smirnov test that the p-values are no smaller than uniform (`D+ = max(F_n(u) - u)`, flagged at the 0.01 level). One-sided, because valid but discrete (conversion counts) or conservative (always-valid) p-values are not too small. Very skewed revenue can pass at `alpha` and still fail this: Welch's t is then conservative in the tail but too liberal at moderate p-values, so other `alpha` levels are not calibrated.
+- **Failure handling:** `aa_check.resampling.passed` is `false` when any comparison's calibration is `inflated`; `aa_resampling_failed` is then added to `risk_flags`, and the command still exits `0`. `aa_check.passed` keeps describing the run on the real assignment.
+- **Seed and cost:** `--random-seed` (default `7`, allowed with every method here) seeds the reassignments, so a run is reproducible. Every resample reruns the full analysis: roughly 3 s per 1,000 resamples of 4,000 rows for `fixed`, longer for `bayesian`, which draws posterior samples each time (lower `--samples`).
+- **Not supported:** JSON or aggregated per-variant input (exit `2` for JSON, `1` for aggregated tables), `--stratum-column`, and `--bootstrap-samples` (exit `2`).
+
 ## Stratified analysis and interaction tests
 
 Pass `--stratum-column <name|index>` (or `--columns ...,stratum=<header>`) for CSV/XLSX input, or top-level `strata` in JSON input, to run a stratified analysis across $S \ge 2$ disjoint subgroups (such as platform, region, or user tier).

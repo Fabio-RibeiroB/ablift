@@ -102,7 +102,7 @@ Run `ablift <command> --help` for every option.
 
 - `recommendation` is `null` by default across all methods (including `bayesian`) until opted in via `--recommend` or `decision_policy.enabled = true`.
 - `ablift analyze` inputs are snapshots without a time dimension (novelty effects and time trends are not modeled); for repeated looks over cumulative snapshots, use `--method sequential --state`. Only `ablift did` reads a time panel, and it rejects staggered rollouts.
-- Aggregated ARPU inputs cannot be winsorized after aggregation (only a CV-based `heavy_tailed_revenue` warning is emitted); pass row-level revenue with `--winsorize Q` (and optionally `--bootstrap-samples N`) when whale outliers are present.
+- Aggregated ARPU inputs cannot be winsorized after aggregation (only a CV-based `heavy_tailed_revenue` warning is emitted); pass row-level revenue with `--winsorize Q` (and optionally `--bootstrap-samples N`) when whale outliers are present. To see whether the test is calibrated on such data, run `ablift analyze <pre-period rows> --aa --aa-resamples 1000` ([Repeated A/A resampling](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#repeated-aa-resampling---aa-resamples-n)).
 - CUPED variance reduction currently supports `conversion_rate` and `arpu` primary metrics (not `ratio`).
 
 ## Development
