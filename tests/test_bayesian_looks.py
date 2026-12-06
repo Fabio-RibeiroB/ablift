@@ -243,6 +243,45 @@ class TestStateFilesDoNotCross:
         assert "'checkout_exp' in the state file, 'pricing_exp' now" in result.output
         assert state.read_text(encoding="utf-8") == before
 
+    @pytest.mark.parametrize(
+        ("first", "second", "expected"),
+        [
+            (["treatment"], ["variant_b"], "['treatment'] in the state file, ['variant_b'] now"),
+            (
+                ["treatment"],
+                ["treatment", "variant_b"],
+                "['treatment'] in the state file, ['treatment', 'variant_b'] now",
+            ),
+            (
+                ["treatment", "variant_b"],
+                ["treatment"],
+                "['treatment', 'variant_b'] in the state file, ['treatment'] now",
+            ),
+        ],
+        ids=["renamed", "added", "removed"],
+    )
+    def test_changed_arms_are_rejected(
+        self, first: list[str], second: list[str], expected: str, tmp_path: Path
+    ):
+        def arms(names: list[str], visitors: int) -> dict[str, Any]:
+            variants = [{"name": "control", "visitors": visitors, "conversions": 800}]
+            variants[0]["is_control"] = True
+            for n in names:
+                variants.append(
+                    {"name": n, "visitors": visitors, "conversions": 850, "is_control": False}
+                )
+            return _payload(variants=variants)
+
+        state = tmp_path / "exp.bayes.json"
+        src = _write(tmp_path, "a.json", arms(first, 20000))
+        assert _run(src, "--state", str(state)).exit_code == 0
+        before = state.read_text(encoding="utf-8")
+
+        result = _run(_write(tmp_path, "b.json", arms(second, 21000)), "--state", str(state))
+        assert result.exit_code == 1, result.output
+        assert f"treatments: {expected}" in result.output
+        assert state.read_text(encoding="utf-8") == before
+
     def test_engine_rejects_a_bayesian_history_for_another_method(self, tmp_path: Path):
         history = BayesianLookHistory.load(str(tmp_path / "missing.json"))
         sequential = {**_payload(), "method": "sequential"}
