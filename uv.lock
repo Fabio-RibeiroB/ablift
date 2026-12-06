@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -14,7 +14,6 @@ resolution-markers = [
 name = "ablift"
 version = "0.8.0"
 source = { editable = "." }
-default-groups = ["lint", "test"]
 dependencies = [
     { name = "click" },
     { name = "numpy" },
@@ -40,8 +39,8 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "click", specifier = ">=8.0" },
-    { name = "numpy", specifier = ">=1.22" },
+    { name = "click", specifier = ">=8.2" },
+    { name = "numpy", specifier = ">=1.25.2" },
     { name = "openpyxl", specifier = ">=3.1.0" },
 ]
 
@@ -58,8 +57,8 @@ test = [
     { name = "pytest-cov", specifier = ">=5.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "rich", specifier = ">=13" },
-    { name = "scipy", specifier = ">=1.11" },
-    { name = "statsmodels", specifier = ">=0.14" },
+    { name = "scipy", specifier = ">=1.16" },
+    { name = "statsmodels", specifier = ">=0.14.5" },
 ]
 
 [[package]]

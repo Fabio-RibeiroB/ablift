@@ -48,6 +48,23 @@ jobs:
       - run: uv run ablift doctor --strict
       - run: make demo
 
+  # The lowest versions pyproject.toml allows for direct dependencies, so the declared
+  # floors stay true (#228). Unlocked on purpose: it resolves fresh on every run.
+  lowest-deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.11"
+      # Deselected until fixed: #287, #288 (examples only the hypothesis floor generates)
+      # and #289 (the test's own np.sum rounds differently before numpy 2.3).
+      - run: >-
+          uv run --resolution lowest-direct --python 3.11 pytest -n auto
+          --deselect tests/test_properties.py::test_default_tau_rescales_with_the_data
+          --deselect tests/test_properties.py::test_fixed_conversion_sample_size_is_monotone
+          --deselect tests/test_engine_edge_cases.py::DegenerateData::test_tiny_real_variance_at_ab_scale_is_not_collapsed_to_zero
+
   package:
     runs-on: ubuntu-latest
     steps:
