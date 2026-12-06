@@ -286,3 +286,35 @@ def test_constant_outcome_or_covariate_is_not_flagged() -> None:
         [("control", True, y, flat), ("treatment", False, y[::-1].copy(), flat)], n_folds=2
     )
     assert diag[FLAG] is False
+
+
+@pytest.mark.parametrize(("n", "folds"), [(10, 5), (20, 2), (40, 2)])
+def test_cross_fitted_exact_copy_is_flagged_on_small_arms(
+    tmp_path: Path, n: int, folds: int
+) -> None:
+    # Each fold's training-set covariate mean shifts an exact copy's residual by a different
+    # constant, which out-of-fold R^2 counts as unexplained; the leakage check must not.
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        lines = ["variant,revenue,post_outcome"]
+        for arm, mean in (("control", 10.0), ("treatment", 10.5)):
+            lines += [f"{arm},{y:.4f},{y:.4f}" for y in np.round(rng.normal(mean, 2.0, n), 4)]
+        path = tmp_path / f"copy-{seed}.csv"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        data = _analyze(path, "post_outcome", "--cuped-folds", str(folds))
+        assert _cuped(data)["covariate_leakage_suspected"] is True, seed
+        assert "covariate_leakage_suspected" in data["risk_flags"], seed
+
+
+def test_cross_fitted_genuine_covariate_is_not_flagged_on_small_arms(tmp_path: Path) -> None:
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        lines = ["variant,revenue,pre"]
+        for arm, mean in (("control", 10.0), ("treatment", 10.5)):
+            y = rng.normal(mean, 2.0, 40)
+            x = _noisy_copy(rng, y, 0.9)
+            lines += [f"{arm},{a:.6f},{b:.6f}" for a, b in zip(y, x, strict=True)]
+        path = tmp_path / f"pre-{seed}.csv"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        data = _analyze(path, "pre", "--cuped-folds", "2")
+        assert _cuped(data)["covariate_leakage_suspected"] is False, seed

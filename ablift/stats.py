@@ -2020,6 +2020,10 @@ def compute_cross_fitted_cuped(
     control_terms = _control_terms(arms, thetas, total_n)
     arm_stats: dict[str, CupedArm] = {}
     total_adj_ss = 0.0
+    # Each fold adjusts about its own training means, which shifts every residual in that fold
+    # by the same constant. That shift is cross-fitting noise, not outcome the covariates
+    # missed, so the leakage check sums residuals centred within each validation fold.
+    total_within_fold_ss = 0.0
     control: _CentredArm | None = None
     treatments: list[_CentredArm] = []
 
@@ -2048,6 +2052,16 @@ def compute_cross_fitted_cuped(
             control_spread=c_spread,
         )
         total_adj_ss += oof_ss
+        if n_k > n_folds:
+            within_ss = 0.0
+            for f in range(n_folds):
+                _, fold_c = _centre_values(y_adj[fold_ids[arm.name] == f])
+                within_ss += float(fold_c @ fold_c)
+            # Centring each fold spends one degree of freedom per fold; rescale to n - 1
+            # like the pooled outcome sum of squares it is compared with.
+            total_within_fold_ss += within_ss * (n_k - 1) / (n_k - n_folds)
+        else:
+            total_within_fold_ss += oof_ss
 
         if arm.is_control:
             control = arm
@@ -2062,7 +2076,7 @@ def compute_cross_fitted_cuped(
         oof_r2 = 1.0 - total_adj_ss / pooled_s_yy
         r_squared = min(max(oof_r2, 0.0), 1.0)
         var_red_pct = _variance_reduction_pct(arms, arm_stats)
-        leakage = _covariate_leakage_suspected(total_adj_ss, pooled_s_yy)
+        leakage = _covariate_leakage_suspected(total_within_fold_ss, pooled_s_yy)
     else:
         oof_r2 = 0.0
         r_squared = 0.0
