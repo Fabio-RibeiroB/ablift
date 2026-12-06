@@ -78,8 +78,15 @@ def test_every_documented_ablift_command_runs(tmp_path: Path) -> None:
     (tmp_path / "examples").symlink_to(ROOT / "examples")
     commands = [p.values[0] for p in DOC_COMMANDS]
     assert commands, "no runnable ablift examples found in the docs"
+    # Looks that share a --state file are a sequence: run them in document order, since two
+    # runs writing one state file at once is an error (#250). Everything else runs in parallel.
+    chains: dict[str, list[str]] = {}
+    for i, cmd in enumerate(commands):
+        state = re.search(r"--state[ =](\S+)", cmd)
+        chains.setdefault(state.group(1) if state else f"#{i}", []).append(cmd)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda c: (c, _run(c, tmp_path)), commands))
+        runs = pool.map(lambda chain: [(c, _run(c, tmp_path)) for c in chain], chains.values())
+        results = [result for chain in runs for result in chain]
     failures = [
         f"$ {cmd}\n  exit {res.returncode}: {res.stderr.strip()[-400:]}"
         for cmd, res in results
