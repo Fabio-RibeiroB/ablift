@@ -120,6 +120,7 @@ def test_sequential_needs_bigger_effects_than_fixed():
         ).relative_mde
         for m in ("fixed", "sequential")
     )
+    assert seq is not None and fixed is not None
     assert seq > fixed
 
 

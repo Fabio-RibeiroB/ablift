@@ -26,6 +26,10 @@ ablift duration --metric arpu --method bayesian --baseline-mean 12.5 --baseline-
 # Same rule, scale-free: expected loss up to 1% of the baseline mean ($0.125 here)
 ablift duration --metric arpu --method bayesian --baseline-mean 12.5 --baseline-sd 25.0 --relative-mde 0.1 --daily-traffic 50000 --max-relative-expected-loss 0.01
 
+# Absolute MDE: +0.2 pp conversion, or a difference in means for a metric whose baseline is 0
+ablift duration --method fixed --baseline-rate 0.04 --absolute-mde 0.002 --daily-traffic 50000
+ablift duration --metric arpu --method fixed --baseline-mean 0 --baseline-sd 5 --absolute-mde 0.25 --daily-traffic 1000
+
 # From a CSV/XLSX/JSON file or stdin (the file's `method` field counts; --method overrides it)
 ablift duration --input examples/duration_inputs.csv
 ablift duration --input examples/duration_inputs.xlsx --sheet Sheet1
@@ -43,12 +47,13 @@ Both `sequential` and `fixed` apply a Bonferroni correction across `n_variants -
 
 Inputs:
 - `--metric` chooses `conversion_rate` (default) or `arpu`.
-- For `conversion_rate`: `--baseline-rate`, `--relative-mde`, and `--daily-traffic` are required. The planned treatment rate `baseline_rate * (1 + relative_mde)` must stay inside `(0, 1)`; a lift past either end is an error rather than being clamped (the same rule applies to `ablift power`).
-- For `arpu`: `--baseline-mean`, either `--baseline-sd` or `--baseline-cv` (`sd = |mean| * cv`, not both), `--relative-mde`, and `--daily-traffic` are required.
+- For `conversion_rate`: `--baseline-rate`, `--relative-mde` or `--absolute-mde`, and `--daily-traffic` are required. The planned treatment rate `baseline_rate * (1 + relative_mde)` (or `baseline_rate + absolute_mde`) must stay inside `(0, 1)`; a lift past either end is an error rather than being clamped (the same rule applies to `ablift power`).
+- For `arpu`: `--baseline-mean`, either `--baseline-sd` or `--baseline-cv` (`sd = |mean| * cv`, not both), `--relative-mde` or `--absolute-mde`, and `--daily-traffic` are required.
+- The effect size is either `--relative-mde` (a fraction of the baseline, e.g. `0.05` for +5%) or `--absolute-mde` (in metric units: a rate difference for `conversion_rate`, so `0.002` is +0.2 pp, or a difference in means for `arpu`), exactly one of them. The sample size depends only on the absolute difference and the standard deviation, so `--absolute-mde` also plans a metric whose baseline is 0 or signed (net revenue change, margin): `--baseline-mean 0` is accepted with `--absolute-mde` and `--baseline-sd` (`--baseline-cv` needs a non-zero mean). At a zero baseline, `assumptions.relative_mde` is `null`; `--method sequential` needs an explicit `--sequential-tau` in metric units, because the default (10% of the average mean) has no scale there, so pass the same value to `analyze`; and `--max-relative-expected-loss` is rejected in favour of `--max-expected-loss`. An `absolute_mde` from `--input` is dropped when `--metric` overrides the file's metric, since its units belong to that metric.
 - Required assumptions can come from flags or `--input`. The command never prompts; missing values are a usage error (exit code 2).
 - `--method` is required, as a flag or a `method` field in `--input`. Use `sequential` if you will check results as they come in, `fixed` for a single planned look, `bayesian` to plan a Bayesian analysis. Pick the method you will analyze with, since `analyze` defaults to `bayesian`.
 - Optional: `--n-variants` (default 2, including control), `--expected-split` (comma-separated positive weights in variant order, control first, e.g. `0.9,0.1` or `80,10,10`; must have length `n_variants` and are normalized to sum to 1), `--cuped-r-squared` (expected CUPED/CUPAC variance-reduction $R^2 \in [0, 1)$, default `0.0`; scales outcome variance by $(1 - R^2)$ across all methods and metrics, and can also be defaulted via `cuped_r_squared` in `[tool.ablift]`), `--alpha` (0.05), `--power` (0.8), `--sequential-tau` (defaults to 10% of the average planned rate or mean, i.e. of the baseline and the baseline with the MDE applied, the same rule `analyze` uses), `--prob-threshold`, `--max-expected-loss` (default `0.001`, in metric units) or `--max-relative-expected-loss` (a fraction of `|baseline_rate|` or `|baseline_mean|`, not both; see [Expected-loss thresholds](methods.md#expected-loss-thresholds)), `--assurance-target`, `--max-days`, `--input-format {json,csv}`, `--output`.
-- `--input` takes a CSV/XLSX/JSON file or `-` for stdin with **named** fields/columns: `metric`, `method`, `baseline_rate`, `baseline_mean`, `baseline_sd`, `baseline_cv`, `relative_mde`, `daily_traffic`, `n_variants`, `expected_split` (JSON array of positive numbers like `[0.9, 0.1]` or comma-separated string like `"0.9,0.1"` in CSV/XLSX), `cuped_r_squared`, `alpha`, `power`, `sequential_tau`, `prob_threshold`, `max_expected_loss`, `max_relative_expected_loss`, `assurance_target`, `max_days`. Unknown columns or fields are an error. CLI flags override input values (which override `[tool.ablift]` `cuped_r_squared`); either expected-loss flag replaces both expected-loss fields from the file, and a file setting both is a usage error.
+- `--input` takes a CSV/XLSX/JSON file or `-` for stdin with **named** fields/columns: `metric`, `method`, `baseline_rate`, `baseline_mean`, `baseline_sd`, `baseline_cv`, `relative_mde` or `absolute_mde`, `daily_traffic`, `n_variants`, `expected_split` (JSON array of positive numbers like `[0.9, 0.1]` or comma-separated string like `"0.9,0.1"` in CSV/XLSX), `cuped_r_squared`, `alpha`, `power`, `sequential_tau`, `prob_threshold`, `max_expected_loss`, `max_relative_expected_loss`, `assurance_target`, `max_days`. Unknown columns or fields are an error. CLI flags override input values (which override `[tool.ablift]` `cuped_r_squared`); either expected-loss flag replaces both expected-loss fields from the file, either MDE flag replaces both MDE fields, and a file setting both of a pair is a usage error.
 - Settings the chosen metric or method does not use are a usage error rather than being silently ignored: `--baseline-rate` is rejected for `arpu`; `--baseline-mean`, `--baseline-sd`, and `--baseline-cv` are rejected for `conversion_rate`; `--alpha`, `--power` and `--sequential-tau` do not apply to `bayesian`; `--prob-threshold`, `--max-expected-loss`, `--max-relative-expected-loss`, `--assurance-target` and `--max-days` apply only to `bayesian`; `--sequential-tau` applies only to `sequential`.
 - Bayesian plans report `expected_loss_threshold` (`absolute` or `relative`), `max_relative_expected_loss` and `max_expected_loss` (the absolute cutoff simulated) in `assumptions`, matching `analyze`'s `analysis_settings.decision_policy.thresholds`. When `--cuped-r-squared > 0`, `assumptions.cuped_r_squared` is also included.
 - Output (`ablift schema duration-output`) reports `estimated_days` (`n_total / daily_traffic` for frequentist modes), `n_by_variant` (per-arm sample sizes in variant order), `n_total`, and `n_per_variant` (control arm sample size, equal to every arm under an equal split). With unequal splits, the plan sizes for the worst-case treatment arm so every treatment reaches target power.
@@ -71,8 +76,8 @@ arpu,sequential,12.5,25.0,0.05,50000,2,0.05,0.8
 
 `ablift power` takes a fixed sample size (`--n-per-variant` for an equal split, or `--n-total` with optional `--expected-split`) and solves for whichever quantity you leave out:
 
-- give `--relative-mde` to get the **power**: the chance the test detects a lift of that size;
-- leave it out to get the **minimum detectable effect (MDE)**: the smallest relative lift detectable at `--power` (default `0.8`).
+- give `--relative-mde`, or `--absolute-mde` (in metric units, as in `duration`), to get the **power**: the chance the test detects a lift of that size;
+- leave both out to get the **minimum detectable effect (MDE)**: the smallest relative lift detectable at `--power` (default `0.8`), reported with the same difference in metric units as `absolute_mde`. At `--baseline-mean 0` no relative lift exists, so `solved_for` is `absolute_mde` and `relative_mde` is `null`.
 
 ```bash
 # What power do 10,000 users per variant give for a +10% lift on an 8% baseline?
@@ -91,6 +96,10 @@ ablift power --method fixed --baseline-rate 0.08 --n-total 100000 --n-variants 3
 # ARPU, 90% power
 ablift power --method fixed --metric arpu --baseline-mean 12.5 --baseline-sd 25 --n-per-variant 20000 --power 0.9
 
+# A signed metric whose baseline is 0: power for a +0.2 difference in means, then the smallest detectable one
+ablift power --method fixed --metric arpu --baseline-mean 0 --baseline-sd 5 --n-per-variant 20000 --absolute-mde 0.2
+ablift power --method fixed --metric arpu --baseline-mean 0 --baseline-sd 5 --n-per-variant 20000
+
 # The same questions for the always-valid sequential test
 ablift power --method sequential --baseline-rate 0.04 --n-per-variant 50000 --relative-mde 0.1
 ```
@@ -100,4 +109,4 @@ ablift power --method sequential --baseline-rate 0.04 --n-per-variant 50000 --re
 - `--cuped-r-squared` ($0 \le R^2 < 1$, default `0.0`, or `cuped_r_squared` from `[tool.ablift]`) scales outcome variance by $(1 - R^2)$ to compute CUPED-adjusted power or MDE, and is reported in `assumptions.cuped_r_squared` when positive.
 - For unequal splits, pass `--n-total` together with `--expected-split` (comma-separated positive weights in variant order, control first; `--n-per-variant` and `--n-total` are mutually exclusive). Power and MDE are evaluated for the worst-case treatment arm so every treatment meets the reported guarantee.
 - The formulas are shared with `duration`: feeding `duration`'s `n_per_variant` (for equal splits) or `n_total` with the same `--expected-split` and `--cuped-r-squared` back into `power` returns the planned power and MDE.
-- Output (`ablift schema power-output`) reports `solved_for` (`power` or `relative_mde`), `power`, `relative_mde`, `absolute_mde`, `n_per_variant` (control arm size), `n_by_variant`, `n_total`, and the `assumptions` used.
+- Output (`ablift schema power-output`) reports `solved_for` (`power`, `relative_mde`, or `absolute_mde` at a zero baseline), `power`, `relative_mde` (given, solved, or implied by `--absolute-mde`; `null` at a zero baseline), `absolute_mde` (the size of the difference in metric units), `n_per_variant` (control arm size), `n_by_variant`, `n_total`, and the `assumptions` used.

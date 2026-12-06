@@ -4,8 +4,9 @@
 questions with the same formulas, so the three always agree:
 
 - given a sample size (``n_per_variant`` or ``n_total`` with ``expected_split``) and
-  ``relative_mde`` -> the power of the test (worst-case treatment arm);
-- given a sample size and a target ``power`` -> the smallest detectable relative lift.
+  ``relative_mde`` or ``absolute_mde`` -> the power of the test (worst-case treatment arm);
+- given a sample size and a target ``power`` -> the smallest detectable relative lift, or the
+  smallest difference in means when an ARPU baseline is 0 and no relative lift exists.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import Any
 
 from .planning import (
     _arpu_effect,
+    _arpu_sd,
     _effect,
     _msprt_conversion_variances,
     _msprt_power_for_variance,
@@ -27,6 +29,8 @@ from .planning import (
     _validate_cuped_r_squared,
     _z,
     apportion_n,
+    implied_relative_mde,
+    reject_zero_baseline_default_tau,
     validate_sequential_tau,
 )
 from .stats import default_sequential_tau
@@ -36,10 +40,10 @@ _ND = NormalDist()
 
 @dataclass
 class PowerResult:
-    solved_for: str  # "power" or "relative_mde"
+    solved_for: str  # "power", "relative_mde", or "absolute_mde" (at a zero baseline)
     method: str  # "fixed_horizon" or "sequential"
     power: float
-    relative_mde: float
+    relative_mde: float | None  # None when the baseline is 0
     absolute_mde: float
     n_per_variant: int
     n_by_variant: list[int]
@@ -132,6 +136,7 @@ def power_analysis(
     n_total: int | None = None,
     expected_split: Sequence[float] | None = None,
     relative_mde: float | None = None,
+    absolute_mde: float | None = None,
     power: float | None = None,
     baseline_rate: float | None = None,
     baseline_mean: float | None = None,
@@ -142,9 +147,11 @@ def power_analysis(
     sequential_tau: float | None = None,
     cuped_r_squared: float = 0.0,
 ) -> PowerResult:
-    """Solve for power (when ``relative_mde`` is given) or for the MDE (when ``power`` is)."""
-    if (relative_mde is None) == (power is None):
-        raise ValueError("Give exactly one of relative_mde (to get power) or power (to get MDE).")
+    """Solve for power (given ``relative_mde`` or ``absolute_mde``) or the MDE (given ``power``)."""
+    if sum(x is not None for x in (relative_mde, absolute_mde, power)) != 1:
+        raise ValueError(
+            "Give exactly one of relative_mde or absolute_mde (to get power) or power (to get MDE)."
+        )
     if method not in {"fixed", "sequential"}:
         raise ValueError("method must be 'fixed' or 'sequential'.")
     if metric not in {"conversion_rate", "arpu"}:
@@ -163,6 +170,14 @@ def power_analysis(
     if sequential_tau is not None:
         validate_sequential_tau(sequential_tau)
 
+    # At a zero ARPU baseline no relative lift exists, so the MDE is solved as a difference.
+    absolute = absolute_mde is not None or (
+        power is not None and metric == "arpu" and baseline_mean == 0
+    )
+
+    def mde_args(mde: float) -> tuple[float | None, float | None]:
+        return (None, mde) if absolute else (mde, None)
+
     if metric == "conversion_rate":
         if baseline_rate is None:
             raise ValueError("baseline_rate is required for conversion_rate.")
@@ -172,11 +187,11 @@ def power_analysis(
         def tau_at(mde: float) -> float:
             if sequential_tau is not None:
                 return sequential_tau
-            p1, p2, _ = _effect(baseline_rate, mde)
+            p1, p2, _ = _effect(baseline_rate, *mde_args(mde))
             return default_sequential_tau("conversion_rate", p1, p2)
 
         def effect(mde: float) -> tuple[float, float]:
-            p1, p2, delta = _effect(baseline_rate, mde)
+            p1, p2, delta = _effect(baseline_rate, *mde_args(mde))
             tau = tau_at(mde)
             if method == "fixed":
                 achieved = min(
@@ -203,16 +218,22 @@ def power_analysis(
         if baseline_mean is None:
             raise ValueError("baseline_mean is required for arpu.")
         baseline = baseline_mean
+        if method == "sequential" and sequential_tau is None:
+            reject_zero_baseline_default_tau(baseline_mean)
+
+        def arpu_effect(mde: float) -> tuple[float, float, float, float]:
+            rel, abs_ = mde_args(mde)
+            return _arpu_effect(baseline_mean, rel, baseline_sd, baseline_cv, absolute_mde=abs_)
 
         def tau_at(mde: float) -> float:
             if sequential_tau is not None:
                 return sequential_tau
             # The analysis default at the planned means, so the plan is for the test that runs.
-            mu1, mu2, _, _ = _arpu_effect(baseline_mean, mde, baseline_sd, baseline_cv)
+            mu1, mu2, _, _ = arpu_effect(mde)
             return default_sequential_tau("arpu", mu1, mu2)
 
         def effect(mde: float) -> tuple[float, float]:
-            _, _, delta, sd = _arpu_effect(baseline_mean, mde, baseline_sd, baseline_cv)
+            _, _, delta, sd = arpu_effect(mde)
             sd_eff = sd * math.sqrt(vf) if r2 > 0.0 else sd
             # In units of sd_eff the power is unit-free, and sd_eff**2 cannot under- or
             # overflow (#160: a mean of 1e160 used to give power NaN).
@@ -230,9 +251,14 @@ def power_analysis(
             )
             return achieved, delta
 
-        # Search no further than a planned mean the float range holds (a 1e303 baseline
-        # cannot grow by +1e6x).
-        max_mde = min(1e6, sys.float_info.max / abs(baseline_mean) * (1 - 1e-12) - 1)
+        if baseline_mean == 0:
+            # A difference up to 1e6 sd, as a lift up to +1e6x elsewhere.
+            sd = _arpu_sd(baseline_mean, baseline_sd, baseline_cv)
+            max_mde = min(1e6 * sd, sys.float_info.max * (1 - 1e-12))
+        else:
+            # Search no further than a planned mean the float range holds (a 1e303 baseline
+            # cannot grow by +1e6x).
+            max_mde = min(1e6, sys.float_info.max / abs(baseline_mean) * (1 - 1e-12) - 1)
 
     unchecked_effect = effect
 
@@ -247,9 +273,11 @@ def power_analysis(
             )
         return achieved, delta
 
-    if relative_mde is not None:
-        achieved, delta = effect(relative_mde)
-        solved_for, mde, target = "power", relative_mde, achieved
+    if relative_mde is not None or absolute_mde is not None:
+        mde = absolute_mde if absolute_mde is not None else relative_mde
+        assert mde is not None
+        achieved, delta = effect(mde)
+        solved_for, target = "power", achieved
     else:
         assert power is not None
         if max_mde <= 0:
@@ -264,9 +292,9 @@ def power_analysis(
                 if n_per_variant is not None
                 else f"{resolved_n_total:,} total users ({n_by_variant})"
             )
+            up_to = f"difference up to {max_mde:g}" if absolute else f"lift up to {max_mde:+.0%}"
             raise ValueError(
-                f"No lift up to {max_mde:+.0%} reaches power {power:.0%} with "
-                f"{size_desc}; increase the sample size."
+                f"No {up_to} reaches power {power:.0%} with {size_desc}; increase the sample size."
             )
         lo, hi = 0.0, max_mde
         for _ in range(200):  # power rises with the lift; bisect to float precision
@@ -279,7 +307,7 @@ def power_analysis(
                 lo = mid
         mde = hi
         achieved, delta = effect(mde)
-        solved_for, target = "relative_mde", achieved
+        solved_for, target = ("absolute_mde" if absolute else "relative_mde"), achieved
 
     assumptions: dict[str, Any] = {
         "metric": metric,
@@ -296,7 +324,7 @@ def power_analysis(
     else:
         assumptions["baseline_mean"] = baseline
         # At the solved lift: re-deriving it at +100% overflowed a mean near the float max.
-        assumptions["baseline_sd"] = _arpu_effect(baseline, mde, baseline_sd, baseline_cv)[3]
+        assumptions["baseline_sd"] = arpu_effect(mde)[3]
     if method == "sequential":
         assumptions["sequential_tau"] = tau_at(mde)
     if power is not None:
@@ -308,7 +336,7 @@ def power_analysis(
         solved_for=solved_for,
         method="fixed_horizon" if method == "fixed" else "sequential",
         power=float(target),
-        relative_mde=float(mde),
+        relative_mde=implied_relative_mde(mde, baseline) if absolute else float(mde),
         absolute_mde=float(delta),
         n_per_variant=resolved_n_per_variant,
         n_by_variant=n_by_variant,
