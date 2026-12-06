@@ -366,7 +366,7 @@ def test_bh_ships_where_holm_cannot() -> None:
     assert bh.recommendation.action.startswith("ship_")
 
 
-def test_secondary_metrics_use_the_correction_and_guardrails_bonferroni() -> None:
+def test_secondary_metrics_use_the_correction_and_guardrails_none() -> None:
     sub_variants = [
         {"name": f"arm{i}", "conversions": x} for i, x in enumerate([5_000, 4_750, 5_200])
     ]
@@ -388,12 +388,13 @@ def test_secondary_metrics_use_the_correction_and_guardrails_bonferroni() -> Non
     expected = adjust_p_values(raw_p_values(secondary), "holm")
     assert [c.p_value for c in secondary] == pytest.approx(expected, rel=1e-12)
     guardrail = [g.comparison for g in result.guardrails]
-    expected = adjust_p_values(raw_p_values(guardrail), "bonferroni")
-    assert [c.p_value for c in guardrail if c is not None] == pytest.approx(expected, rel=1e-12)
-    # arm2's 4% rise (raw p ~0.042) is significant under Holm (0.042), and the secondary metric
-    # says so, but the guardrail stays on Bonferroni (0.084) and passes.
+    raw = raw_p_values(guardrail)
+    assert [c.p_value for c in guardrail if c is not None] == pytest.approx(raw, rel=1e-12)
+    # Issue #173: each arm's guardrail is tested one-sided at alpha, uncorrected across arms.
+    # arm2's 4% rise (raw two-sided p ~0.042, one-sided ~0.021) fails it; under the old
+    # Bonferroni rule (0.084 against 0.05) it passed.
     assert [c.significant for c in secondary] == [True, True]
-    assert [g.passed for g in result.guardrails] == [True, True]
+    assert [g.passed for g in result.guardrails] == [True, False]
 
 
 GUARDRAIL_CORRECTIONS = [("fixed", c) for c in ("none", "bonferroni", "holm", "bh")] + [
@@ -430,7 +431,8 @@ def test_guardrail_verdict_does_not_jump_as_the_margin_leaves_zero(
 
     at_zero, just_above = guardrails(0.0), guardrails(0.0001)
     assert [passed for passed, _ in at_zero] == [passed for passed, _ in just_above]
-    arm2_fails = method == "fixed" and correction == "none"
+    # Issue #173: the guardrail ignores the correction, so only the method matters.
+    arm2_fails = method == "fixed"
     assert [passed for passed, _ in at_zero] == [False, not arm2_fails]
     # The reason quotes what decided: the p-value at margin 0, the interval bound otherwise.
     for passed, reason in at_zero:
