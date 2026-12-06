@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 from pathlib import Path
@@ -10,6 +11,8 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 from scipy import stats as sps
+from statsmodels.regression.linear_model import OLS
+from statsmodels.stats.weightstats import CompareMeans
 from test_schema import validate_json_schema
 
 from ablift.cli import cli
@@ -203,6 +206,186 @@ def test_switchback_false_positive_rate_holds():
     assert hits / 2000 < 0.07
 
 
+def _without(panel: Panel, unit: str) -> Panel:
+    keep = [i for i, name in enumerate(panel.units) if name != unit]
+    names = [panel.units[i] for i in keep]
+    return Panel(names, panel.periods, panel.outcome[keep], panel.treated[keep])
+
+
+def _statsmodels_twfe(panel: Panel) -> float:
+    """The treatment coefficient of an OLS on unit and period dummies, fitted by statsmodels."""
+    n, t = panel.outcome.shape
+    x = np.column_stack(
+        [
+            panel.treated.ravel().astype(float),
+            np.repeat(np.eye(n), t, axis=0),
+            np.tile(np.eye(t), (n, 1))[:, 1:],
+        ]
+    )
+    return float(OLS(panel.outcome.ravel(), x).fit().params[0])
+
+
+def _geo_example() -> Panel:
+    with open(GEO_CSV, newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    columns = {"unit": "region", "period": "week", "outcome": "sales", "treated": "live"}
+    return build_panel(rows, columns)
+
+
+@pytest.mark.parametrize(
+    "panel",
+    [
+        _geo_example(),
+        _geo(np.random.default_rng(3), n_treated=3, n_control=5),
+        _switchback(np.random.default_rng(7)),
+    ],
+    ids=["geo-example", "geo", "switchback"],
+)
+def test_each_refit_matches_statsmodels_on_the_reduced_panel(panel):
+    alpha = 0.1
+    loo = analyze_panel(panel, alpha=alpha)["leave_one_out"]
+    assert loo["n_refits"] + len(loo["skipped_units"]) == len(panel.units)
+    assert [refit["unit"] for refit in loo["refits"]] == [
+        unit for unit in panel.units if unit not in loo["skipped_units"]
+    ]
+    for refit in loo["refits"]:
+        reduced = _without(panel, refit["unit"])
+        assert refit["estimate"] == pytest.approx(_statsmodels_twfe(reduced), rel=1e-9)
+        beta, se, df = _dense_cr2(reduced)
+        assert refit["standard_error"] == pytest.approx(se, rel=1e-8)
+        assert refit["df"] == pytest.approx(df, rel=1e-8)
+        assert refit["p_value"] == pytest.approx(2 * sps.t.sf(abs(beta / se), df), rel=1e-6)
+        half = sps.t.ppf(1 - alpha / 2, df) * se
+        assert refit["ci_low"] == pytest.approx(beta - half, rel=1e-8)
+        assert refit["ci_high"] == pytest.approx(beta + half, rel=1e-8)
+        assert refit["significant"] == (refit["p_value"] < alpha)
+        if panel.treated[:, 0].any():
+            continue
+        # One treatment window: CR2 is the unpooled two-sample standard error of unit changes.
+        ever = reduced.treated.any(axis=1)
+        start = int(np.argmax(reduced.treated[ever][0]))
+        change = reduced.outcome[:, start:].mean(axis=1) - reduced.outcome[:, :start].mean(axis=1)
+        compare = CompareMeans.from_data(change[ever], change[~ever])
+        assert refit["standard_error"] == pytest.approx(compare.std_meandiff_separatevar)
+
+
+def test_leave_one_out_on_the_example_panel():
+    result = analyze_panel(_geo_example())
+    loo = result["leave_one_out"]
+    assert validate_json_schema(result, get_schema("did-output")) == []
+    assert loo["n_refits"] == 12 and loo["skipped_units"] == []
+    estimates = [refit["estimate"] for refit in loo["refits"]]
+    assert (loo["estimate_min"], loo["estimate_max"]) == (min(estimates), max(estimates))
+    assert loo["estimate_min"] == pytest.approx(7.4598, abs=1e-4)
+    assert loo["estimate_max"] == pytest.approx(8.1596, abs=1e-4)
+    shifts = {
+        refit["unit"]: abs(refit["estimate"] - result["effect"]["estimate"])
+        for refit in loo["refits"]
+    }
+    assert loo["most_influential_unit"] == max(shifts, key=shifts.__getitem__) == "dover"
+    assert loo["estimate_without_most_influential"] == loo["estimate_max"]
+    assert not loo["sign_changes"] and not loo["significance_changes"]
+    assert loo["overturning_units"] == [] and result["risk_flags"] == []
+
+
+def _one_unit_driven(shock: float) -> Panel:
+    """Five treated and eight untreated units, where treated unit ``big`` has a local event."""
+    change = np.array([shock, 0.2, 0.1, 0.15, 0.15, -0.2, 0.1, -0.1, 0.2, 0.0, -0.05, 0.05, 0.1])
+    n = change.size
+    after = np.arange(6) >= 4
+    period = np.array([0.0, 0.5, -0.2, 0.3, 1.0, 0.7])
+    wobble = np.outer(np.cos(np.arange(n)), [0.1, -0.1, 0.05, -0.05, 0.0, 0.0])
+    y = 100 + 10 * np.arange(n)[:, None] + period + np.outer(change, after) + wobble
+    d = np.outer(np.arange(n) < 5, after)
+    units = ["big", *(f"u{i}" for i in range(1, n))]
+    return Panel(units, [str(t + 1) for t in range(6)], y, d)
+
+
+def test_leave_one_out_finds_the_unit_that_drives_the_estimate():
+    result = analyze_panel(_one_unit_driven(shock=2.0))
+    effect, loo = result["effect"], result["leave_one_out"]
+    # The other treated units change by 0.15 on average and the untreated by 0.0125, so the
+    # effect without "big" is 0.1375; its change of 2 pulls the estimate up to 0.5075.
+    assert effect["estimate"] == pytest.approx(0.5075)
+    assert loo["most_influential_unit"] == "big"
+    assert loo["estimate_without_most_influential"] == pytest.approx(0.1375)
+    assert loo["estimate_min"] == pytest.approx(0.1375)
+    # The shock widens the interval as much as it moves the estimate, so the full panel is
+    # inconclusive while the panel without "big" is significant.
+    without_big = loo["refits"][0]
+    assert not effect["significant"] and without_big["significant"]
+    assert loo["significance_changes"] and not loo["sign_changes"]
+    assert loo["overturning_units"] == [] and "influential_unit" not in result["risk_flags"]
+
+
+def test_a_significant_result_that_rests_on_one_unit_is_flagged():
+    base = _geo(np.random.default_rng(40), effect=1.0)
+    outcome = base.outcome.copy()
+    outcome[0, 6:] += 4.0  # a local event in one treated region after launch
+    result = analyze_panel(_panel(outcome, base.treated))
+    effect, loo = result["effect"], result["leave_one_out"]
+    assert validate_json_schema(result, get_schema("did-output")) == []
+    assert effect["significant"] and "influential_unit" in result["risk_flags"]
+    assert loo["most_influential_unit"] == "u0" and loo["overturning_units"] == ["u6"]
+    margin = effect["ci_high"] - effect["estimate"]
+    for refit in loo["refits"]:
+        overturned = not refit["significant"] and abs(refit["estimate"]) < margin
+        assert overturned == (refit["unit"] == "u6")
+    # Without u0 the estimate falls but so does its standard error: the result still stands.
+    assert loo["refits"][0]["significant"]
+    assert "`u6`" in render_did_report(result)
+
+
+def test_losing_a_cluster_alone_does_not_flag_the_result():
+    # Three treated units: dropping any one leaves two and a much wider interval, but the
+    # estimates without each unit stay well away from zero.
+    result = analyze_panel(_geo(np.random.default_rng(1), n_treated=3, effect=3.0, noise=1.0))
+    loo = result["leave_one_out"]
+    assert result["effect"]["significant"]
+    margin = result["effect"]["ci_high"] - result["effect"]["estimate"]
+    assert all(abs(refit["estimate"]) > margin for refit in loo["refits"])
+    assert loo["overturning_units"] == [] and "influential_unit" not in result["risk_flags"]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_one_unit_moves_a_common_timing_estimate_by_at_most_one_standard_error(seed):
+    rng = np.random.default_rng(seed)
+    panel = _geo(rng, n_treated=int(rng.integers(3, 7)), n_control=int(rng.integers(3, 7)))
+    outcome = panel.outcome.copy()
+    outcome[rng.integers(len(panel.units)), 6:] += rng.normal(0, 20)  # any one unit's shock
+    result = analyze_panel(_panel(outcome, panel.treated), alpha=0.3)
+    effect, refits = result["effect"], result["leave_one_out"]["refits"]
+    for refit in refits:
+        assert abs(refit["estimate"] - effect["estimate"]) <= effect["standard_error"] * (1 + 1e-9)
+        assert effect["ci_low"] <= refit["estimate"] <= effect["ci_high"]
+    assert not (effect["significant"] and result["leave_one_out"]["sign_changes"])
+
+
+def test_units_that_cannot_be_dropped_are_skipped():
+    panel = _geo(np.random.default_rng(4), n_treated=2, n_control=4)
+    loo = analyze_panel(panel)["leave_one_out"]
+    assert loo["skipped_units"] == ["u0", "u1"]
+    assert [refit["unit"] for refit in loo["refits"]] == ["u2", "u3", "u4", "u5"]
+
+    result = analyze_panel(_geo(np.random.default_rng(4), n_treated=2, n_control=2))
+    assert validate_json_schema(result, get_schema("did-output")) == []
+    loo = result["leave_one_out"]
+    assert loo["n_refits"] == 0 and loo["skipped_units"] == ["u0", "u1", "u2", "u3"]
+    assert loo["estimate_min"] is None and loo["most_influential_unit"] is None
+    assert not loo["sign_changes"] and not loo["significance_changes"]
+    assert "influential_unit" not in result["risk_flags"]
+    assert "- Refits: 0 (skipped: `u0`, `u1`, `u2`, `u3`)" in render_did_report(result)
+
+
+def test_zero_variance_refits_have_no_test():
+    result = analyze_panel(_geo(np.random.default_rng(0), noise=0.0))
+    assert validate_json_schema(result, get_schema("did-output")) == []
+    for refit in result["leave_one_out"]["refits"]:
+        assert refit["estimate"] == pytest.approx(3.0)
+        assert refit["standard_error"] == 0.0 and refit["p_value"] is None
+        assert refit["ci_low"] is None and not refit["significant"]
+
+
 def _rows(panel: Panel, dates: bool = False) -> list[dict[str, object]]:
     return [
         {
@@ -357,6 +540,11 @@ def test_results_do_not_depend_on_the_unit(scale):
     expected = base["effect"]["estimate"] * scale
     assert other["effect"]["estimate"] == pytest.approx(expected, rel=1e-9, abs=0)
     assert other["pre_trend"]["p_value"] == pytest.approx(base["pre_trend"]["p_value"], rel=1e-9)
+    for mine, theirs in zip(
+        other["leave_one_out"]["refits"], base["leave_one_out"]["refits"], strict=True
+    ):
+        assert mine["estimate"] == pytest.approx(theirs["estimate"] * scale, rel=1e-9, abs=0)
+        assert mine["p_value"] == pytest.approx(theirs["p_value"], rel=1e-9)
 
 
 def test_real_noise_on_a_huge_common_offset_is_not_zero_variance():
@@ -498,7 +686,13 @@ def test_cli_validate_only_exits_one_on_a_bad_panel(tmp_path):
     assert isinstance(res.exception, SystemExit) and not out.exists()
 
 
-SECTIONS = ("Executive Summary", "Panel Summary", "Treatment Effect", "Pre-Trend Check")
+SECTIONS = (
+    "Executive Summary",
+    "Panel Summary",
+    "Treatment Effect",
+    "Pre-Trend Check",
+    "Leave-One-Unit-Out",
+)
 
 
 def _status(report: str) -> str:

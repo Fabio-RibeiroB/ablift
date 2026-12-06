@@ -7,6 +7,9 @@ treatment, so nothing here builds the dummy matrix.
 Standard errors are cluster-robust by unit with the CR2 small-sample correction, and the t test
 uses Bell-McCaffrey (Satterthwaite) degrees of freedom (Pustejovsky & Tipton, 2018). With a
 common treatment window this is the unpooled two-sample variance of each unit's mean change.
+
+The same model is refitted once per unit with that unit left out, to show whether one unit
+carries the result (MacKinnon, Nielsen & Webb, 2023).
 """
 
 from __future__ import annotations
@@ -488,6 +491,100 @@ def validate_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     }
 
 
+def _inference(fit: _Fit, alpha: float) -> dict[str, Any]:
+    """The estimate with its standard error, t test and interval, on the fitted panel's scale."""
+    result: dict[str, Any] = {
+        "estimate": fit.estimate,
+        "standard_error": 0.0 if fit.zero_variance else fit.standard_error,
+        "df": fit.df,
+        "t_statistic": None,
+        "p_value": None,
+        "ci_low": None,
+        "ci_high": None,
+        "significant": False,
+    }
+    if not fit.zero_variance:
+        t_stat = fit.estimate / fit.standard_error
+        p_value = student_t_two_sided_p(t_stat, fit.df)
+        margin = student_t_ppf(1.0 - alpha / 2.0, fit.df) * fit.standard_error
+        result.update(
+            t_statistic=t_stat,
+            p_value=p_value,
+            ci_low=fit.estimate - margin,
+            ci_high=fit.estimate + margin,
+            significant=p_value < alpha,
+        )
+    return result
+
+
+def _leave_one_out(
+    panel: Panel, effect: Mapping[str, Any], alpha: float, scale: float
+) -> dict[str, Any]:
+    """Refit without each unit in turn: does the result rest on one unit?
+
+    ``effect`` is the full-panel effect in the outcome's unit. A unit is skipped when the panel
+    without it no longer identifies the effect with a cluster-robust standard error (for one
+    treatment window, fewer than 2 treated or 2 never-treated units left) or has an unsupported
+    design.
+    """
+    refits: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for i, unit in enumerate(panel.units):
+        keep = np.arange(len(panel.units)) != i
+        reduced = Panel(
+            [name for j, name in enumerate(panel.units) if j != i],
+            panel.periods,
+            panel.outcome[keep],
+            panel.treated[keep],
+        )
+        try:
+            _design(reduced)
+            inference = _inference(_fit(reduced), alpha)
+        except ValueError:
+            skipped.append(unit)
+            continue
+        names = ("estimate", "standard_error", "df", "p_value", "ci_low", "ci_high", "significant")
+        refit: dict[str, Any] = {"unit": unit, **{name: inference[name] for name in names}}
+        for name in ("estimate", "standard_error", "ci_low", "ci_high"):
+            if refit[name] is not None:
+                refit[name] *= scale
+        if all(math.isfinite(v) for v in refit.values() if isinstance(v, float)):
+            refits.append(refit)
+        else:
+            skipped.append(unit)
+
+    estimate, significant = effect["estimate"], effect["significant"]
+    estimates = [refit["estimate"] for refit in refits]
+    influential = None
+    if refits:
+        influential = refits[int(np.argmax([abs(e - estimate) for e in estimates]))]
+    overturning = []
+    if significant:
+        # A refit has one unit fewer, so it loses significance easily: with 3 treated units it
+        # usually does even when the dropped unit is typical. Count it only when the estimate
+        # itself moved inside the full panel's margin, or flipped sign.
+        margin = effect["ci_high"] - estimate
+        for refit in refits:
+            flipped = np.sign(refit["estimate"]) != np.sign(estimate)
+            moved = not refit["significant"] and abs(refit["estimate"]) < margin
+            if flipped or moved:
+                overturning.append(refit["unit"])
+    return {
+        "n_refits": len(refits),
+        "skipped_units": skipped,
+        "estimate_min": min(estimates, default=None),
+        "estimate_max": max(estimates, default=None),
+        "most_influential_unit": None if influential is None else influential["unit"],
+        "estimate_without_most_influential": (
+            None if influential is None else influential["estimate"]
+        ),
+        "sign_changes": any(np.sign(e) != np.sign(estimate) for e in estimates),
+        "significance_changes": any(refit["significant"] != significant for refit in refits),
+        "overturning_units": overturning,
+        "refits": refits,
+    }
+
+
 def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     """The ``ablift did`` result for a validated panel (``ablift schema did-output``)."""
     panel, scale = _normalise(panel, alpha)
@@ -497,31 +594,13 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     counterfactual = treated_mean - fit.estimate
 
     effect: dict[str, Any] = {
-        "estimate": fit.estimate,
-        "standard_error": 0.0 if fit.zero_variance else fit.standard_error,
-        "df": fit.df,
-        "t_statistic": None,
-        "p_value": None,
-        "ci_low": None,
-        "ci_high": None,
-        "significant": False,
+        **_inference(fit, alpha),
         "treated_mean": treated_mean,
         "counterfactual_mean": counterfactual,
         "relative_lift": None,
     }
     if counterfactual > 64.0 * _EPS * float(np.abs(panel.outcome).max()):
         effect["relative_lift"] = fit.estimate / counterfactual
-    if not fit.zero_variance:
-        t_stat = fit.estimate / fit.standard_error
-        p_value = student_t_two_sided_p(t_stat, fit.df)
-        margin = student_t_ppf(1.0 - alpha / 2.0, fit.df) * fit.standard_error
-        effect.update(
-            t_statistic=t_stat,
-            p_value=p_value,
-            ci_low=fit.estimate - margin,
-            ci_high=fit.estimate + margin,
-            significant=p_value < alpha,
-        )
 
     summary = _panel_summary(panel, design, fit.negative_weight_share)
     pre_trend = _pre_trend_report(panel, design, alpha, scale)
@@ -532,8 +611,15 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     for name in (*in_unit, "treated_mean", "counterfactual_mean"):
         if effect[name] is not None:
             effect[name] *= scale
+    for name, value in effect.items():
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"The panel is too extreme to analyse: {name} is not finite.")
 
-    result = {
+    leave_one_out = _leave_one_out(panel, effect, alpha, scale)
+    if leave_one_out["overturning_units"]:
+        flags.append("influential_unit")
+
+    return {
         "schema_version": SCHEMA_VERSION,
         "method": "did",
         "design": design,
@@ -542,9 +628,6 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
         "effect": effect,
         "panel": summary,
         "pre_trend": pre_trend,
+        "leave_one_out": leave_one_out,
         "risk_flags": flags,
     }
-    for name, value in effect.items():
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ValueError(f"The panel is too extreme to analyse: {name} is not finite.")
-    return result

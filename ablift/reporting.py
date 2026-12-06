@@ -1241,6 +1241,7 @@ def _did_confidence(alpha: float) -> str:
 def _did_warnings(result: dict[str, Any]) -> dict[str, str]:
     """Plain-English text for every flag in the result, in the result's order."""
     share = result["panel"]["negative_weight_share"]
+    overturning = result["leave_one_out"]["overturning_units"]
     text = {
         "pre_trend_violation": (
             "the pre-trend check failed: treated and never-treated units were not moving in "
@@ -1259,6 +1260,11 @@ def _did_warnings(result: dict[str, Any]) -> dict[str, str]:
             f"{share:.1%} of the treatment weight is negative: if the effect differs between "
             "units or periods the estimate can be badly off, even in sign (check the schedule "
             "was not a staggered rollout)"
+        ),
+        "influential_unit": (
+            "the result rests on one unit: without "
+            f"{', '.join(f'`{unit}`' for unit in overturning)} the estimate is no longer "
+            "significant or changes sign"
         ),
     }
     return {flag: text[flag] for flag in result["risk_flags"]}
@@ -1349,6 +1355,17 @@ def render_did_report(result: dict[str, Any]) -> str:
         ("Significant", f"`{effect['significant']}`"),
     ]
     n_pre = pre_trend["n_pre_periods"]
+    loo = result["leave_one_out"]
+    loo_range = "n/a"
+    if loo["estimate_min"] is not None:
+        loo_range = f"{_fmt_did(loo['estimate_min'])} to {_fmt_did(loo['estimate_max'])}"
+    loo_influential = "n/a"
+    if loo["most_influential_unit"] is not None:
+        loo_influential = (
+            f"`{loo['most_influential_unit']}` "
+            f"(estimate without it: {_fmt_did(loo['estimate_without_most_influential'])})"
+        )
+    skipped = ", ".join(f"`{unit}`" for unit in loo["skipped_units"]) or "none"
     warnings = _did_warnings(result)
     lines = [
         "# Difference-in-Differences Report",
@@ -1378,6 +1395,13 @@ def render_did_report(result: dict[str, Any]) -> str:
         f"- Joint p-value: {_fmt_did(pre_trend['joint_p_value'])}",
         f"- Adjusted p-value: {_fmt_did(pre_trend['p_value'])}",
         f"- Reason: {pre_trend['reason'] or 'n/a'}",
+        "",
+        "## Leave-One-Unit-Out",
+        f"- Refits: {loo['n_refits']} (skipped: {skipped})",
+        f"- Estimate range: {loo_range}",
+        f"- Most influential unit: {loo_influential}",
+        f"- Sign changes: `{loo['sign_changes']}`",
+        f"- Significance changes: `{loo['significance_changes']}`",
         "",
         "## Risk Flags",
         *([f"- `{flag}`: {text}." for flag, text in warnings.items()] or ["None"]),
