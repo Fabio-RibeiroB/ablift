@@ -2,114 +2,114 @@
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
   "northStar": "A feature-rich, fast, statistically rigorous A/B testing CLI \u2014 backed by a sleek, zero-bloat codebase \u2014 that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-04T10:52:32Z",
-  "headingDeg": 6,
-  "wind": "tailwind",
+  "updatedAt": "2026-12-06T16:15:06Z",
+  "headingDeg": 33,
+  "wind": "calm",
   "plan": {
     "done": 8,
     "total": 10,
-    "driftPrs": 0
+    "driftPrs": 2
   },
   "receipts": [
     {
-      "number": 159,
-      "title": "fix(planning): reject out-of-range power and lift inputs",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/159",
+      "number": 215,
+      "title": "fix(reporting,decision): align data-quality gating across reports, --aa, and docs",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/215",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Fix: planning rejects clamped lifts, power 0, unusable tau (R8)",
-      "additions": 157,
-      "deletions": 22
+      "reason": "Fix: align report/AA data-quality gates and docs drift (R11)",
+      "additions": 181,
+      "deletions": 14
     },
     {
-      "number": 158,
-      "title": "fix(parsing): reject JSON inputs the schema forbids",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/158",
+      "number": 200,
+      "title": "feat(analyze): opt-in false discovery rate control across secondary metrics (#174)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/200",
+      "bucket": "deviation",
+      "waypoint": null,
+      "reason": "New: opt-in BH FDR for secondary metrics; not on W9/W10",
+      "additions": 364,
+      "deletions": 7
+    },
+    {
+      "number": 195,
+      "title": "feat(ratio): report numerator and denominator movement for ratio metrics",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/195",
+      "bucket": "deviation",
+      "waypoint": null,
+      "reason": "New: ratio numerator/denominator breakdown; not on W9/W10",
+      "additions": 342,
+      "deletions": 2
+    },
+    {
+      "number": 191,
+      "title": "feat(analyze): flag repeated looks under --method bayesian",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/191",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Fix: analyze enforces its own schema; closes #155 (R8)",
-      "additions": 510,
-      "deletions": 32
+      "reason": "Fix: warn on repeated Bayesian looks and unsafe next step (R8)",
+      "additions": 67,
+      "deletions": 9
     },
     {
-      "number": 153,
-      "title": "docs(voyager): tick the W8 modular codebase waypoint",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/153",
+      "number": 192,
+      "title": "fix(decision): gate recommendations and A/A checks on stratum SRM and covariate imbalance",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/192",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Docs: ticked the W8 modular codebase waypoint",
-      "additions": 1,
-      "deletions": 1
-    },
-    {
-      "number": 152,
-      "title": "refactor: decompose engine.py and cli.py into focused internal modules (W8)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/152",
-      "bucket": "on_plan",
-      "waypoint": "W8",
-      "reason": "W8: decomposed engine.py and cli.py into focused modules",
-      "additions": 5912,
-      "deletions": 5627
-    },
-    {
-      "number": 151,
-      "title": "feat(did): add --validate-only and --report (#144)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/151",
-      "bucket": "on_plan",
-      "waypoint": "W5",
-      "reason": "W5: added did --validate-only and --report CLI symmetry",
-      "additions": 731,
-      "deletions": 127
-    },
-    {
-      "number": 150,
-      "title": "docs(voyager): tick the W7 hardening waypoint",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/150",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Docs: ticked the W7 hardening waypoint",
-      "additions": 1,
-      "deletions": 1
-    },
-    {
-      "number": 149,
-      "title": "chore(release): 0.7.1",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/149",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Release: published v0.7.1 bugfix and hardening release",
-      "additions": 20,
-      "deletions": 8
-    },
-    {
-      "number": 148,
-      "title": "fix(engine): let data-quality problems reach the verdict and flag a guessed control",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/148",
-      "bucket": "on_plan",
-      "waypoint": "W7",
-      "reason": "W7: data-quality verdict gate and control_inferred flag",
-      "additions": 98,
-      "deletions": 6
-    },
-    {
-      "number": 147,
-      "title": "feat(connectors): flag duplicate and cross-arm units with an optional unit column",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/147",
-      "bucket": "on_plan",
-      "waypoint": "W7",
-      "reason": "W7: duplicate and cross-arm unit exposure checks",
-      "additions": 139,
-      "deletions": 6
-    },
-    {
-      "number": 146,
-      "title": "fix(errors): make the errors and docs that misled the dogfooding agent explain the next step",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/146",
-      "bucket": "on_plan",
-      "waypoint": "W7",
-      "reason": "W7: actionable CLI errors and docs from dogfooding",
-      "additions": 41,
+      "reason": "Fix: gate verdicts and --aa on stratum SRM and imbalance (R8)",
+      "additions": 307,
       "deletions": 13
+    },
+    {
+      "number": 211,
+      "title": "docs(agents): record product direction and outside-contributor review rules",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/211",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs: record pre-1.0 hardening direction and review rules",
+      "additions": 10,
+      "deletions": 0
+    },
+    {
+      "number": 197,
+      "title": "fix(reporting): name the unit flag that fired and count blank unit ids",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/197",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Fix: name unit exposure flag and count blank unit IDs",
+      "additions": 177,
+      "deletions": 12
+    },
+    {
+      "number": 193,
+      "title": "fix(reporting): state the prior and decision policy in words (#189)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/193",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Fix: state Bayesian prior and decision policy clearly in reports",
+      "additions": 278,
+      "deletions": 17
+    },
+    {
+      "number": 194,
+      "title": "fix(bootstrap): match the interval level to alpha_per_comparison and reject CUPED",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/194",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Fix: align bootstrap CI level to alpha and reject CUPED (R8)",
+      "additions": 161,
+      "deletions": 5
+    },
+    {
+      "number": 196,
+      "title": "docs(srm): add a diagnosis checklist for a failed SRM check",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/196",
+      "bucket": "maintenance",
+      "waypoint": null,
+      "reason": "Docs: add SRM failure diagnosis checklist",
+      "additions": 32,
+      "deletions": 1
     }
   ]
 }
