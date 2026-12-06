@@ -2049,7 +2049,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "description": (
                             "Why the contrast is not tested: a stratum's effect variance is zero "
                             "or not estimable, so se, p-values, interval, and significant are "
-                            "null, as for omnibus_q. Null when the contrast is tested."
+                            "null, as for omnibus_q. Bayesian ARPU under a custom priors.nig "
+                            "and Bayesian or sequential conversion contrasts are always tested, "
+                            "since their posterior or smoothed SE never collapses. Null when "
+                            "the contrast is tested."
                         ),
                     },
                 },

@@ -536,11 +536,20 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
         variances = [c_moments[s][1] + t_moments[s][t_idx][1] for s in range(n_strata)]
         # A zero plug-in effect variance, or an ARPU arm under two units, leaves a stratum's
         # lift with no usable SE: a contrast against it would carry only the other stratum's
-        # SE. Such contrasts go untested, as omnibus_q does. Sequential and Bayesian
-        # conversion contrasts use smoothed SEs and Beta posteriors, which never collapse.
+        # SE. Such contrasts go untested, as omnibus_q does. Some lifts never collapse:
+        # sequential conversion SEs are smoothed, Bayesian conversion uses Beta posteriors,
+        # and a custom NIG prior has beta0 > 0, so the posterior of an ARPU mean stays spread
+        # even when the data are constant. The default NIG prior scales beta0 by the sample
+        # variance, so it has no spread of its own and the plug-in rule applies.
+        never_collapses = (metric == "conversion_rate" and inp.method != "fixed") or (
+            metric == "arpu"
+            and inp.method == "bayesian"
+            and inp.priors is not None
+            and inp.priors.nig is not None
+        )
         untestable = (
             set()
-            if metric == "conversion_rate" and inp.method != "fixed"
+            if never_collapses
             else {
                 s
                 for s in range(n_strata)
