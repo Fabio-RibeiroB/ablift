@@ -278,13 +278,17 @@ def _guardrail_reason(
     )
 
 
+def _agresti_caffo(v: VariantInput) -> tuple[float, float]:
+    """A conversion rate and its variance with one success and one failure added (Agresti &
+    Caffo 2000; Price & Bonett 2004 for linear contrasts), so a zero or full arm keeps a
+    positive variance."""
+    rate = (v.conversions + 1) / (v.visitors + 2)
+    return rate, rate * (1.0 - rate) / (v.visitors + 2)
+
+
 def _arm_mean_and_variance(v: VariantInput, metric: str) -> tuple[float, float] | None:
     """An arm's mean and the variance of that mean, for a relative-margin contrast; ``None``
-    when the variance cannot be estimated.
-
-    Conversion rates add one success and one failure to each arm (Agresti & Caffo 2000; Price
-    & Bonett 2004 for linear contrasts), so a zero or full arm keeps a positive variance.
-    """
+    when the variance cannot be estimated."""
     if metric == "ratio":
         return _ratio_mean_and_var(v)
     if metric == "arpu":
@@ -294,8 +298,40 @@ def _arm_mean_and_variance(v: VariantInput, metric: str) -> tuple[float, float] 
             v.visitors, float(v.revenue_sum or 0.0), float(v.revenue_sum_squares or 0.0)
         )
         return mean, var / v.visitors
-    rate = (v.conversions + 1) / (v.visitors + 2)
-    return rate, rate * (1.0 - rate) / (v.visitors + 2)
+    return _agresti_caffo(v)
+
+
+def _risk_ratio_score_se(control: VariantInput, treatment: VariantInput, k: float) -> float:
+    """Standard error of ``p_t - k * p_c`` at the boundary ``p_t = k * p_c``: the
+    Miettinen-Nurminen (1985) score test of the risk ratio against ``k``, as statsmodels'
+    ``test_proportions_2indep(compare="ratio", method="score")``."""
+    x_c, n_c, x_t, n_t = (
+        control.conversions,
+        control.visitors,
+        treatment.conversions,
+        treatment.visitors,
+    )
+    n = n_c + n_t
+    # The constrained maximum likelihood estimate of p_c, a root of a * p^2 + b * p + c.
+    a = n * k
+    b = -(n_t * k + x_t + n_c + x_c * k)
+    c = x_t + x_c
+    p_c = (-b - math.sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a)
+    p_t = min(p_c * k, 1.0)
+    var = (p_t * (1.0 - p_t) / n_t + k * k * p_c * (1.0 - p_c) / n_c) * n / (n - 1)
+    return math.sqrt(max(var, 0.0))
+
+
+def _control_sign_is_established(control: VariantInput, metric: str, level: float) -> bool:
+    """Whether the control's mean is shown to be non-zero, one-sided at ``level`` in its own
+    direction. A conversion rate cannot be negative, so its sign is always known."""
+    if metric == "conversion_rate":
+        return True
+    moments = _arm_mean_and_variance(control, metric)
+    if moments is None:
+        return False
+    mean, var = moments
+    return abs(mean) > NormalDist().inv_cdf(1.0 - level) * math.sqrt(var)
 
 
 def _relative_contrast_interval(
@@ -313,24 +349,48 @@ def _relative_contrast_interval(
     or ``1 - r``. Testing the contrast counts the control's noise ``k`` times over; comparing
     the interval for ``treatment - control`` with ``r`` times the observed control would count
     it once, and passes non-inferiority too often as ``r`` grows (issue #172).
+
+    A fixed conversion guardrail tests the risk ratio with the score test, whose standard error
+    is taken at the boundary, so ``estimate +/- z * se`` is beyond 0 exactly when the test
+    rejects; the Agresti-Caffo Wald interval passed non-inferiority up to 0.09 of the time at
+    alpha 0.05 near rates of 0 or 1. A sequential one keeps the Agresti-Caffo contrast: the
+    mSPRT's width grows with the square of the standard error at a small tau, and the score
+    test's, taken at the boundary, missed the 3 -> 40 in 10,000 rise of issue #106.
     """
-    c, t = _arm_mean_and_variance(control, metric), _arm_mean_and_variance(treatment, metric)
-    if c is None or t is None:
-        return None
-    (c_mean, c_var), (t_mean, t_var) = c, t
-    estimate = t_mean - k * c_mean
-    scaled_c_var = k * k * c_var
-    se = math.sqrt(t_var + scaled_c_var)
+    if metric == "conversion_rate":
+        if k <= 0.0:
+            # treatment - k * control >= 0 always: the margin allows a fall to 0.
+            return None
+        if inp.method == "sequential":
+            (c_rate, c_var), (t_rate, t_var) = _agresti_caffo(control), _agresti_caffo(treatment)
+            estimate, se = t_rate - k * c_rate, math.sqrt(t_var + k * k * c_var)
+        else:
+            estimate = (
+                treatment.conversions / treatment.visitors
+                - k * control.conversions / control.visitors
+            )
+            se = _risk_ratio_score_se(control, treatment, k)
+        df = None
+    else:
+        c, t = _arm_mean_and_variance(control, metric), _arm_mean_and_variance(treatment, metric)
+        if c is None or t is None:
+            return None
+        (c_mean, c_var), (t_mean, t_var) = c, t
+        estimate = t_mean - k * c_mean
+        scaled_c_var = k * k * c_var
+        se = math.sqrt(t_var + scaled_c_var)
+        df = None
+        if metric == "arpu" and se > 0.0:
+            # Welch-Satterthwaite degrees of freedom for the scaled contrast, from each arm's
+            # share of the variance so that tiny units do not underflow.
+            t_share, c_share = t_var / se**2, scaled_c_var / se**2
+            df = 1.0 / (t_share**2 / (treatment.visitors - 1) + c_share**2 / (control.visitors - 1))
     if inp.method == "sequential":
         assert tau is not None
         half = always_valid_ci_margin(se, tau, 2.0 * level)
         if not math.isfinite(half):
             return None
-    elif metric == "arpu" and se > 0.0:
-        # Welch-Satterthwaite degrees of freedom for the scaled contrast.
-        df = (t_var + scaled_c_var) ** 2 / (
-            t_var**2 / (treatment.visitors - 1) + scaled_c_var**2 / (control.visitors - 1)
-        )
+    elif df is not None:
         half = student_t_ppf(1.0 - level, df) * se
     else:
         half = NormalDist().inv_cdf(1.0 - level) * se
@@ -402,10 +462,14 @@ def _evaluate_statistical_guardrail(
             # Ruling a regression out needs the boundary itself excluded, which matters when the
             # posterior has an atom there (identical all-zero arms).
             at_or_beyond = diff >= margin if direction == "decrease" else diff <= -margin
-            safe = not regressed and float(np.mean(at_or_beyond)) <= level
+            prob_at_or_beyond = float(np.mean(at_or_beyond))
+            safe = not regressed and prob_at_or_beyond <= level
             shown = f"P(regressed > {limit})={prob:.3f}"
             harm_detail = f"{shown} {'>=' if regressed else '<'} {1.0 - level:.3f}{note}"
-            safe_detail = f"{shown} {'<=' if safe else '>'} {level:.3f}{note}"
+            safe_detail = (
+                f"P(regressed >= {limit})={prob_at_or_beyond:.3f} "
+                f"{'<=' if safe else '>'} {level:.3f}{note}"
+            )
             if test == "harm":
                 # The wording of the reasons from before the non-inferiority test.
                 reason = (
@@ -423,6 +487,16 @@ def _evaluate_statistical_guardrail(
         for comp, treatment in zip(comparisons, treatments, strict=True):
             effective_control = 0.0 if control_is_zero else comp.control_rate
             margin = _regression_margin(item.max_relative_change, effective_control)
+            sparse = (
+                inp.method == "fixed"
+                and item.metric == "conversion_rate"
+                and _is_sparse_table(control, treatment)
+            )
+            if sparse:
+                # Fisher's exact test is not symmetric, so the one-sided p-value, not half the
+                # two-sided one, tests a regression at a margin of 0.
+                p_one = _fisher_one_sided_p(control, treatment, direction == "decrease")
+                fisher = f"one-sided Fisher p={p_one:.6g}"
             # Branch on the effective margin, not the configured limit: a control of 0 makes
             # every relative limit a margin of 0, and the significance test and the interval
             # bound can disagree at 0 (Fisher's exact p vs the Newcombe interval).
@@ -437,14 +511,8 @@ def _evaluate_statistical_guardrail(
                 safe, safe_detail = _interval_beyond(*safe_side, 0.0)
                 lift = comp.absolute_lift
                 harmful = lift > 0 if direction == "decrease" else lift < 0
-                if (
-                    inp.method == "fixed"
-                    and item.metric == "conversion_rate"
-                    and _is_sparse_table(control, treatment)
-                ):
-                    p_one = _fisher_one_sided_p(control, treatment, direction == "decrease")
-                    regressed = p_one <= level
-                    harm_detail = f"one-sided Fisher p={p_one:.6g}"
+                if sparse:
+                    regressed, harm_detail = p_one <= level, fisher
                 else:
                     # The z, t and mSPRT tests are symmetric, so the two-sided test at
                     # 2 * level in the harm direction is the one-sided test at level.
@@ -456,17 +524,39 @@ def _evaluate_statistical_guardrail(
                 # tests a zero difference, not the margin, so show the bound that decided.
                 sign = 1.0 if direction == "decrease" else -1.0
                 k = 1.0 + sign * item.max_relative_change * math.copysign(1.0, effective_control)
-                interval = _relative_contrast_interval(
-                    inp, item.metric, control, treatment, k, level, comp.sequential_tau
-                )
-                low, high = interval if interval is not None else (None, None)
+                ks = [k]
+                if not _control_sign_is_established(control, item.metric, level):
+                    # |control| is control or -control, and the data do not say which: decide
+                    # under both readings (k and 2 - k), so that a control near 0 cannot pick
+                    # the reading that passes.
+                    ks.append(2.0 - k)
+                intervals = [
+                    _relative_contrast_interval(
+                        inp, item.metric, control, treatment, kk, level, comp.sequential_tau
+                    )
+                    for kk in ks
+                ]
+                low = high = None
+                if all(i is not None for i in intervals):
+                    low = min(i[0] for i in intervals if i is not None)
+                    high = max(i[1] for i in intervals if i is not None)
                 if direction == "decrease":
                     harm_side, safe_side = (low, "lower", ">"), (high, "upper", "<")
                 else:
                     harm_side, safe_side = (high, "upper", "<"), (low, "lower", ">")
-                contrast = f"treatment - {k:.6g} x control"
+                contrast = f"treatment - {' or '.join(f'{kk:.6g}' for kk in ks)} x control"
                 regressed, harm_detail = _interval_beyond(*harm_side, 0.0, contrast)
                 safe, safe_detail = _interval_beyond(*safe_side, 0.0, contrast)
+                if sparse and regressed and p_one > level:
+                    # A regression beyond a positive margin is one beyond 0 too, so the exact
+                    # test at 0 keeps the verdict from appearing as the margin grows from 0.
+                    regressed = False
+                    harm_detail += f", but {fisher} at a margin of 0"
+            if sparse and safe:
+                # The score test can pass non-inferiority well above alpha this sparse
+                # (an expected count below 5).
+                safe = False
+                safe_detail += ", but the table is too sparse to rule a regression out"
             safe = safe and not regressed
             if note := _zero_control_note(effective_control, item.max_relative_change):
                 harm_detail += f"; {note}"

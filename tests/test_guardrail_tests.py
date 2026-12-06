@@ -244,12 +244,18 @@ def test_fixed_relative_margin_matches_the_statsmodels_risk_ratio_score_test(
         "regressed" if regressed else "non_inferior" if ruled_out else "inconclusive"
     ), g.reason
 
-    # The bound the reason quotes: the Agresti-Caffo Wald interval for treatment - k * control.
+    # The bound the reason quotes: estimate +/- z * the score test's standard error at the
+    # boundary, from statsmodels' own statistic.
     k = 1 + limit if direction == "decrease" else 1 - limit
-    p_c, p_t = 4001 / (n + 2), (treatment + 1) / (n + 2)
-    se = math.sqrt(p_t * (1 - p_t) / (n + 2) + k * k * p_c * (1 - p_c) / (n + 2))
+    statistic = proportions_2indep_test(
+        treatment, n, 4000, n, value=k, compare="ratio", method="score"
+    ).statistic
+    estimate = treatment / n - k * 4000 / n
+    if statistic == 0:  # the estimate is exactly at the boundary, so the statistic holds no se
+        return
+    se = estimate / statistic
     z = stats.norm.ppf(1 - alpha)
-    quoted = (p_t - k * p_c) + (z if g.reason.find("upper bound") >= 0 else -z) * se
+    quoted = estimate + (z if "upper bound" in g.reason else -z) * se
     shown = re.search(r"bound (-?[0-9.e-]+) ", g.reason)
     assert shown is not None and float(shown.group(1)) == pytest.approx(quoted, rel=1e-5)
 
@@ -347,7 +353,7 @@ def test_bayesian_relative_margin_reads_the_posterior_of_the_ratio(limit: float)
     control, treatment = (100, 5000), (120, 5000)
     payload = issue_172_payload("bayesian", test="non_inferiority", max_relative_change=limit)
     (g,) = run(payload).guardrails
-    shown = re.search(r"P\(regressed > [0-9.]+%\)=([0-9.]+)", g.reason)
+    shown = re.search(r"P\(regressed >=? [0-9.]+%\)=([0-9.]+)", g.reason)
     assert shown is not None
     expected = _beta_prob_ratio_above(control, treatment, 1 + limit)
     assert float(shown.group(1)) == pytest.approx(expected, abs=0.01)
@@ -580,3 +586,139 @@ def test_report_names_the_real_reason_when_a_held_flag_is_only_informational() -
     report = build_markdown_report(result)
     assert "guardrail is inconclusive" not in report
     assert "underperformed" in report
+
+
+def _exact_ni_rate(
+    n_c: int, n_t: int, p_c: float, p_t: float, limit: float, direction: str
+) -> float:
+    """Exact chance a fixed conversion guardrail shows non-inferiority, over every table."""
+    total = 0.0
+    for x_c in range(n_c + 1):
+        w_c = stats.binom.pmf(x_c, n_c, p_c)
+        if w_c < 1e-12:
+            continue
+        for x_t in range(n_t + 1):
+            w = w_c * stats.binom.pmf(x_t, n_t, p_t)
+            if w < 1e-12:
+                continue
+            payload = two_arm_payload(
+                "fixed",
+                (x_c, n_c),
+                (x_t, n_t),
+                direction=direction,
+                max_relative_change=limit,
+                test="non_inferiority",
+            )
+            for arm in payload["variants"]:
+                arm["conversions"] = 1
+            (g,) = run(payload).guardrails
+            total += w * (g.outcome == "non_inferior")
+    return total
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("n_c", "n_t", "p_c", "p_t", "limit", "direction"),
+    [
+        # The re-check's exact cases for the Agresti-Caffo Wald contrast: 0.087, 0.089, 0.086.
+        (50, 50, 1 / 1.05, 1.0, 0.05, "decrease"),
+        (500, 50, 2 / 3, 1.0, 0.5, "decrease"),
+        (100, 500, 1.0, 0.95, 0.05, "increase"),
+    ],
+)
+def test_sparse_conversion_non_inferiority_keeps_its_level_exactly(
+    n_c: int, n_t: int, p_c: float, p_t: float, limit: float, direction: str
+) -> None:
+    rate = _exact_ni_rate(n_c, n_t, p_c, p_t, limit, direction)
+    assert rate <= 0.0525, rate
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("direction", ["decrease", "increase"])
+def test_relative_margin_on_a_control_near_zero_keeps_its_level(direction: str) -> None:
+    """With both true means 0, the observed control's sign is a coin flip. Taking it as known
+    passed non-inferiority 0.075 of the time with a 100% margin (independent re-check)."""
+    rng = np.random.default_rng(13)
+    n, reps = 500, 3000
+    passes = 0
+    for _ in range(reps):
+        arms = []
+        for name in ("control", "treatment"):
+            x = rng.normal(0.0, 1.0, n)
+            arms.append(
+                {"name": name, "visitors": n, "revenue_sum": x.sum(), "revenue_sum_squares": x @ x}
+            )
+        payload = issue_172_payload(
+            test="non_inferiority", metric="arpu", direction=direction, max_relative_change=0.9
+        )
+        payload["guardrails"][0]["variants"] = arms
+        (g,) = run(payload).guardrails
+        passes += g.outcome == "non_inferior"
+    assert passes / reps <= 0.05 + 3 * math.sqrt(0.05 * 0.95 / reps), passes / reps
+
+
+def test_an_uncertain_control_sign_is_decided_under_both_readings() -> None:
+    payload = issue_172_payload(test="non_inferiority", metric="arpu", max_relative_change=0.5)
+    payload["guardrails"][0]["variants"] = [
+        {"name": "control", "visitors": 400, "revenue_sum": 4.0, "revenue_sum_squares": 400.0},
+        {"name": "treatment", "visitors": 400, "revenue_sum": -40.0, "revenue_sum_squares": 400.0},
+    ]
+    (g,) = run(payload).guardrails
+    assert "treatment - 1.5 or 0.5 x control" in g.reason, g.reason
+
+
+def test_increase_non_inferiority_needs_a_margin_below_one() -> None:
+    payload = issue_172_payload(test="non_inferiority", direction="increase", max_relative_change=1)
+    with pytest.raises(ValueError, match="max_relative_change below 1"):
+        run(payload)
+    payload["guardrails"][0]["test"] = "harm"
+    (g,) = run(payload).guardrails  # a harm guardrail may still allow a fall to 0
+    assert g.passed and g.reason.endswith("(no interval)")
+
+
+def test_arpu_contrast_survives_tiny_units() -> None:
+    """Squaring per-arm variances underflowed to a ZeroDivisionError at 1e-90 units."""
+
+    def outcome(scale: float) -> str | None:
+        arms = [
+            {
+                "name": name,
+                "visitors": 100,
+                "revenue_sum": 100 * 10.0 * scale,
+                "revenue_sum_squares": (99 * 4.0 + 100 * 10.0**2) * scale**2,
+            }
+            for name in ("control", "treatment")
+        ]
+        payload = issue_172_payload(test="non_inferiority", metric="arpu")
+        payload["guardrails"][0]["variants"] = arms
+        (g,) = run(payload).guardrails
+        return g.outcome
+
+    assert outcome(1.0) == outcome(1e-90) == "non_inferior"
+
+
+@pytest.mark.parametrize("limit", [1e-12, 0.01, 0.05])
+def test_sparse_harm_verdict_does_not_appear_as_the_margin_grows(limit: float) -> None:
+    """50/50 -> 46/50: Fisher at a margin of 0 does not show a fall, so no larger margin may."""
+
+    def outcome(margin: float) -> str | None:
+        payload = two_arm_payload(
+            "fixed", (50, 50), (46, 50), direction="increase", max_relative_change=margin
+        )
+        for arm in payload["variants"]:
+            arm["conversions"] = 1
+        (g,) = run(payload).guardrails
+        return g.outcome
+
+    assert outcome(0.0) == outcome(limit) == "inconclusive"
+
+
+def test_bayesian_reason_shows_the_probability_non_inferiority_used() -> None:
+    zero = {"revenue_sum": 0.0, "revenue_sum_squares": 0.0}
+    payload = issue_172_payload("bayesian", test="non_inferiority", metric="arpu")
+    payload["guardrails"][0]["variants"] = [
+        {"name": "control", **zero},
+        {"name": "treatment", **zero},
+    ]
+    (g,) = run(payload).guardrails
+    assert "P(regressed >= 5.00%)=1.000 > 0.050" in g.reason, g.reason

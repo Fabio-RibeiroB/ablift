@@ -166,7 +166,7 @@ Guardrails (`ablift example-input` prints a full multi-metric example). Statisti
 }
 ```
 
-  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation instead of passing. Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. See [Statistical guardrails](methods.md#statistical-guardrails).
+  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation instead of passing. Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
 
 - **Simple threshold guardrail** (backwards-compatible deterministic check comparing two point floats):
 
