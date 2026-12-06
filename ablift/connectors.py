@@ -1992,26 +1992,33 @@ def resolve_column_mapping(
     return ColumnMapping(ordered, shape, metric)
 
 
+# Missing ids a warehouse exported as text; never one shared unit.
+_NULL_UNIT_IDS = frozenset({"null", "none", "nan"})
+
+
 def _unit_checks(table: Table, unit_col: str) -> dict[str, Any]:
     """Count rows repeating a (unit, variant) pair and units seen in more than one variant.
 
     Row-level statistics assume one row per randomized unit in one arm. Raw exposure exports
     break that silently (users logged twice, or exposed to both arms); the counts let
-    ``analyze`` flag it. Rows with a blank unit cell cannot be checked and are counted in
-    ``blank_units`` instead; rows without a variant are not counted.
+    ``analyze`` flag it. Unit ids are stripped, so a fixed-width ``a `` is the unit ``a``.
+    Rows whose id is blank or NULL-like (``NULL``, ``None``, ``nan`` in any case) cannot be
+    checked and are counted in ``blank_units`` instead; rows without a variant are not counted.
     """
     column = table.columns[unit_col]
     factor = (
         column if isinstance(column, Factor) else Factor.from_values(column.cells(), typed=False)
     )
+    ids = [variant_name(value) for value in factor.distinct]
+    ids = ["" if text.lower() in _NULL_UNIT_IDS else text for text in ids]
+    code_of = {text: i for i, text in enumerate(dict.fromkeys(ids))}
+    codes = np.array([code_of[text] for text in ids], dtype=np.int64)[factor.codes]
     names, variant_codes = table.variant_codes()
     keep = variant_codes < len(names)
-    blank = factor.blank()
-    blank_units = 0
-    if blank is not None:
-        blank_units = int(np.count_nonzero(keep & blank))
-        keep &= ~blank
-    units = factor.codes[keep].astype(np.int64)
+    blank = codes == code_of.get("", -1)
+    blank_units = int(np.count_nonzero(keep & blank))
+    keep &= ~blank
+    units = codes[keep]
     arms = variant_codes[keep].astype(np.int64)
     pairs = np.unique(units * (len(names) + 1) + arms)
     arms_per_unit = np.bincount(pairs // (len(names) + 1))

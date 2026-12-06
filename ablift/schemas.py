@@ -1553,7 +1553,8 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                     "Present when --columns maps a unit= column. Counts units, "
                                     "duplicate_rows (rows repeating a unit within an arm), "
                                     "cross_arm_units (units in more than one arm) and "
-                                    "blank_units (rows with a blank unit id, not checked)."
+                                    "blank_units (rows with a blank or NULL-like unit id, "
+                                    "not checked). Unit ids are stripped first."
                                 ),
                                 "properties": {
                                     "unit_column": {"type": "string"},
