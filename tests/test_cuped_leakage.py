@@ -244,7 +244,7 @@ def test_conversion_outcome_copied_into_the_covariate_is_flagged(tmp_path: Path)
             + ["--columns", "variant=variant,outcome=converted", "--covariate-column", covariate],
         )
         assert res.exit_code == 0, res.output
-        return json.loads(res.output)
+        return json.loads(res.stdout)
 
     leaked = run("copy")
     assert _cuped(leaked)["covariates_equal_to_outcome"] == ["copy"]
