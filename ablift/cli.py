@@ -561,6 +561,27 @@ cli.add_command(power)
     ),
 )
 @_option(
+    RECS,
+    "--rope",
+    type=str,
+    default=None,
+    help=(
+        "Region of Practical Equivalence (ROPE) on absolute lift, in metric units: 'HALF' for "
+        "[-HALF, HALF] (e.g. '0.005') or 'LOW,HIGH' (e.g. '--rope=-0.005,0.005'). Reports "
+        "rope_status per comparison; with --recommend a ship also needs the lift to clear HIGH."
+    ),
+)
+@_option(
+    RECS,
+    "--relative-rope",
+    type=str,
+    default=None,
+    help=(
+        "ROPE on relative lift, as a fraction of the control (e.g. '0.02' for +/-2%, or "
+        "'--relative-rope=-0.01,0.02'); the minimum meaningful lift is HIGH. Not with --rope."
+    ),
+)
+@_option(
     METHOD,
     "--alpha",
     type=float,
@@ -676,17 +697,6 @@ cli.add_command(power)
     ),
 )
 @_option(
-    BAYES,
-    "--rope",
-    type=str,
-    default=None,
-    help=(
-        "Region of Practical Equivalence (ROPE) on absolute lift: a single positive half-width "
-        "'HALF' for [-HALF, HALF] (e.g. '0.005') or explicit 'LOW,HIGH' with LOW < HIGH "
-        "(e.g. '--rope=-0.005,0.005')."
-    ),
-)
-@_option(
     METHOD,
     "--expected-split",
     type=str,
@@ -772,6 +782,7 @@ def analyze(
     prior_beta: str | None,
     prior_nig: str | None,
     rope: str | None,
+    relative_rope: str | None,
     expected_split: str | None,
     stratum_column: str | None,
     no_config: bool,
@@ -883,10 +894,18 @@ def analyze(
         except ValueError as exc:
             raise click.ClickException(str(exc)) from exc
 
+    if rope is not None and relative_rope is not None:
+        raise click.UsageError("Specify either --rope or --relative-rope, not both.")
     parsed_rope = None
     if rope is not None:
         try:
             parsed_rope = _parse_rope_option(rope)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    parsed_relative_rope = None
+    if relative_rope is not None:
+        try:
+            parsed_relative_rope = _parse_rope_option(relative_rope, flag="--relative-rope")
         except ValueError as exc:
             raise click.ClickException(str(exc)) from exc
 
@@ -933,6 +952,7 @@ def analyze(
         "random_seed": random_seed,
         "priors": parsed_priors,
         "rope": parsed_rope,
+        "relative_rope": parsed_relative_rope,
         "expected_split": parsed_expected_split,
     }
     config_payload, config_source = _load_project_config(use_config=not no_config)
@@ -985,7 +1005,6 @@ def analyze(
         state_path=state_path,
         prior_beta=prior_beta,
         prior_nig=prior_nig,
-        rope=rope,
         aa_resamples=aa_resamples,
         max_n_total=max_n_total,
         spending=spending,

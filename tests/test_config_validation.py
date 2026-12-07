@@ -59,6 +59,7 @@ DOCUMENTED_KEYS = {
     "random_seed": ("int",),
     "priors": ("table",),
     "rope": ("array", "table"),
+    "relative_rope": ("array",),
     "expected_split": ("array", "table"),
     "guardrails": ("array",),
     "secondary_metrics": ("array",),

@@ -17,6 +17,7 @@ from .bayesian import _custom_nig_prior_dict, _nig_prior_dict, _pooled_nig_beta0
 from .bayesian import nig_prior_beta0 as nig_prior_beta0
 from .bayesian import sample_mean_posterior_from_moments as sample_mean_posterior_from_moments
 from .bayesian_looks import BayesianLookHistory
+from .comparison import attach_rope_status
 from .decision import (
     _run_metric_comparisons,
     evaluate_aa_check,
@@ -514,6 +515,8 @@ def _analyze(
         sequential_state = history.settings(
             comparisons, correction=correction, decision_e_values=decision_e_values
         )
+    # After the state history: a sequential or group-sequential look may replace the intervals.
+    attach_rope_status(comparisons, rope=inp.rope, relative_rope=inp.relative_rope)
     secondary_results = evaluate_secondary_metrics(inp)
     stratified_result = evaluate_stratified(inp) if inp.strata else None
 
@@ -742,5 +745,6 @@ def build_analysis_settings(
         input_hash=compute_input_hash(inp),
         look_id=_validate_look_id(inp.look_id),
         run_at=None,
-        rope=list(inp.rope) if (inp.method == "bayesian" and inp.rope is not None) else None,
+        rope=list(inp.rope) if inp.rope is not None else None,
+        relative_rope=list(inp.relative_rope) if inp.relative_rope is not None else None,
     )

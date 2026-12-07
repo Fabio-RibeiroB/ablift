@@ -739,8 +739,9 @@ def _comparison_result_schema() -> dict[str, Any]:
                 "minimum": 0,
                 "maximum": 1,
                 "description": (
-                    "Bayesian only when rope is set: posterior probability that absolute lift "
-                    "falls within [rope[0], rope[1]]."
+                    "Bayesian only, when rope or relative_rope is set: posterior probability "
+                    "that the lift (absolute, or relative under relative_rope) falls within "
+                    "[low, high]."
                 ),
             },
             "probability_above_rope": {
@@ -748,8 +749,8 @@ def _comparison_result_schema() -> dict[str, Any]:
                 "minimum": 0,
                 "maximum": 1,
                 "description": (
-                    "Bayesian only when rope is set: posterior probability that absolute lift "
-                    "exceeds rope[1]."
+                    "Bayesian only, when rope or relative_rope is set: posterior probability "
+                    "that the lift (absolute, or relative under relative_rope) exceeds high."
                 ),
             },
             "probability_below_rope": {
@@ -757,8 +758,27 @@ def _comparison_result_schema() -> dict[str, Any]:
                 "minimum": 0,
                 "maximum": 1,
                 "description": (
-                    "Bayesian only when rope is set: posterior probability that absolute lift "
-                    "is below rope[0]."
+                    "Bayesian only, when rope or relative_rope is set: posterior probability "
+                    "that the lift (absolute, or relative under relative_rope) is below low."
+                ),
+            },
+            "rope_status": {
+                "enum": [
+                    "above_rope",
+                    "below_rope",
+                    "equivalent",
+                    "futile",
+                    "inconclusive",
+                    "undefined",
+                    None,
+                ],
+                "description": (
+                    "Where the interval (ci_low/ci_high for rope, relative_ci_low/"
+                    "relative_ci_high for relative_rope) lies against the ROPE [low, high]: "
+                    "above_rope (all above high), below_rope (all below low), equivalent (all "
+                    "inside), futile (below high but reaching under low), inconclusive (reaches "
+                    "above high), undefined (no interval, e.g. a relative ROPE with a control "
+                    "of 0). null when no ROPE is set. Every method."
                 ),
             },
             "ci_low": {"type": ["number", "null"]},
@@ -861,6 +881,7 @@ def _comparison_result_schema() -> dict[str, Any]:
             "probability_in_rope",
             "probability_above_rope",
             "probability_below_rope",
+            "rope_status",
             "ci_low",
             "ci_high",
             "relative_ci_low",
@@ -1326,8 +1347,28 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "default": None,
                 "description": (
                     "Optional Region of Practical Equivalence [low, high] (low < high) on "
-                    "absolute lift. Only applies when method='bayesian'; rejected for "
-                    "sequential and fixed."
+                    "absolute lift, in metric units. Every method reports rope_status; with "
+                    "the recommendation on, a ship also needs the lift to clear high, and an "
+                    "interval that rules out lifts above high gives do_not_ship. Not with "
+                    "relative_rope."
+                ),
+            },
+            "relative_rope": {
+                "anyOf": [
+                    {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": {"type": "number"},
+                    },
+                    {"type": "null"},
+                ],
+                "default": None,
+                "description": (
+                    "Optional ROPE [low, high] (low < high) on relative lift, as a fraction of "
+                    "the control (e.g. [-0.02, 0.02]); high is the minimum meaningful lift. "
+                    "Gates the recommendation like rope. Not with rope, and not with strata "
+                    "outside method='bayesian'."
                 ),
             },
             "covariate_names": {
@@ -1664,7 +1705,22 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         ],
                         "description": (
                             "Configured Region of Practical Equivalence [low, high] on absolute "
-                            "lift in Bayesian mode, or null when unset or for non-Bayesian methods."
+                            "lift, or null when unset."
+                        ),
+                    },
+                    "relative_rope": {
+                        "anyOf": [
+                            {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": {"type": "number"},
+                            },
+                            {"type": "null"},
+                        ],
+                        "description": (
+                            "Configured ROPE [low, high] on relative lift (a fraction of the "
+                            "control), or null when unset."
                         ),
                     },
                 },
@@ -1685,6 +1741,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "look_id",
                     "run_at",
                     "rope",
+                    "relative_rope",
                 ],
                 "additionalProperties": False,
             },

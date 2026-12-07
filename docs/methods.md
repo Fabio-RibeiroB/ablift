@@ -212,8 +212,32 @@ Bayesian analyses support custom conjugate priors and an optional Region of Prac
   - When a custom NIG prior is supplied, `analysis_settings.priors.beta0_scale` is `"fixed"` (versus `"pooled_sample_variance"` for the scale-invariant default) and the custom prior is used directly for every arm, including single-visitor arms (`visitors < 2`), instead of the unit-information fallback. Because within-arm empirical variance cannot be estimated from a single visitor, single-visitor ARPU arms still emit the `insufficient_arpu_variance` data-quality flag and remain guarded from auto-shipping in opt-in recommendations even when a custom NIG prior is provided. Because `mu0` and `beta0` are in metric units (`beta0` in squared metric units), rescale them if you rescale the metric.
 - **Family compatibility:** `priors.beta` applies only to `conversion_rate` without CUPED; `priors.nig` applies only to `arpu` or CUPED-adjusted analyses (since CUPED produces a continuous adjusted metric even for conversion rates). `ratio` uses an asymptotic Delta-method normal approximation and does not accept custom `priors` (ROPE is still supported for `ratio`). In `[tool.ablift.priors]`, both `beta` and `nig` tables may coexist: `ablift` auto-applies `beta` to unadjusted `conversion_rate` and `nig` to `arpu` (raw or CUPED), and leaves CUPED `conversion_rate` unconfigured unless explicit JSON `priors.nig` or `--prior-nig` is passed.
 - **Point estimates vs. posteriors:** `control_rate`, `treatment_rate`, `absolute_lift`, and `relative_lift` always remain the observed (or CUPED-adjusted) sample means; custom priors affect the posterior summaries (`ci_low`, `ci_high`, `relative_ci_low`, `relative_ci_high`, `probability_beats_control`, `expected_loss`, `probability_best`, `multi_arm_expected_loss`, and ROPE probabilities).
-- **ROPE (`rope` / `--rope HALF` or `--rope=LOW,HIGH`):** defines a Region of Practical Equivalence `[low, high]` (with `low < high`; a single positive `HALF` expands to `[-HALF, HALF]`) on the **absolute lift** (`theta_treatment - theta_control`) scale. For each treatment comparison, `ablift` computes `probability_below_rope = P(diff < low)`, `probability_in_rope = P(low <= diff <= high)`, and `probability_above_rope = P(diff > high)` from the same posterior draws, so `probability_below_rope + probability_in_rope + probability_above_rope == 1.0` up to floating-point rounding. ROPE is informational and does not change the `--recommend` decision rules.
+- **ROPE (`rope` / `--rope HALF` or `--rope=LOW,HIGH`):** defines a Region of Practical Equivalence `[low, high]` (with `low < high`; a single positive `HALF` expands to `[-HALF, HALF]`) on the **absolute lift** (`theta_treatment - theta_control`) scale. For each treatment comparison, `ablift` computes `probability_below_rope = P(diff < low)`, `probability_in_rope = P(low <= diff <= high)`, and `probability_above_rope = P(diff > high)` from the same posterior draws, so `probability_below_rope + probability_in_rope + probability_above_rope == 1.0` up to floating-point rounding. Under `relative_rope` the same three probabilities are taken on the relative lift. A ROPE also gates `--recommend` in every method; see [Minimum meaningful lift](#minimum-meaningful-lift-rope-gating).
 - **Primary metric only:** custom `priors` and `rope` apply only to the primary metric and never leak into `secondary_metrics` or statistical `guardrails`.
+
+## Minimum meaningful lift (ROPE gating)
+
+A lift can be certain and still too small to be worth shipping: on 1,000,000 visitors per arm, 3.0% against 3.1% is significant under every method. A Region of Practical Equivalence says which lifts count as no change, and its upper bound is the minimum meaningful lift. Set one with `--rope` / `rope` on the absolute lift (metric units) or `--relative-rope` / `relative_rope` on the relative lift (a fraction of the control, e.g. `--relative-rope 0.02` for +/-2%), not both. Either works with every method and can come from `[tool.ablift]`. `group-sequential` reports `rope_status` but has no recommendation to gate yet.
+
+Each comparison reports `rope_status`, which compares its interval (`ci_low`/`ci_high`, or `relative_ci_low`/`relative_ci_high` under `relative_rope`) with `[low, high]`:
+
+| `rope_status` | Interval | Reading |
+| --- | --- | --- |
+| `above_rope` | entirely above `high` | the lift is meaningful |
+| `inconclusive` | reaches above `high`, and not entirely | a meaningful lift is still possible |
+| `equivalent` | entirely inside `[low, high]` | practically no change |
+| `futile` | below `high`, reaching under `low` | rules out a meaningful lift; it may still be a loss |
+| `below_rope` | entirely below `low` | a meaningful loss |
+| `undefined` | missing | e.g. a relative ROPE with a control of 0 |
+
+With `--recommend`, a ROPE changes the decision as follows. Guardrails, SRM and data checks still come first.
+
+- **Ship** needs the method's own rule (significance, or the Bayesian thresholds) and the lift to clear `high`: the point estimate (`absolute_lift`, or `relative_lift` under `relative_rope`) for `fixed` and `sequential`, or `probability_above_rope >= 0.5` for `bayesian`. An `equivalent` or `futile` treatment never ships.
+- **`do_not_ship`** when every treatment that is not a decided loser is `equivalent`, `futile` or `below_rope`: the interval rules out a meaningful lift. This holds for `sequential` too, since its always-valid interval allows stopping at any look.
+- **Held** when a treatment beat control but has not cleared `high` while its interval still reaches above it: `continue_collecting_data` (`sequential`, `bayesian`), or `do_not_ship` for `fixed`, which has had its one look.
+- **Relative ROPE with no relative interval** (a control of 0): `continue_collecting_data` (`do_not_ship` for `fixed`) with `relative_rope_undefined` in `risk_flags`. Use an absolute `--rope` instead.
+
+`relative_rope` with strata needs `--method bayesian`, since stratified `fixed` and `sequential` runs do not compute relative intervals yet. Without `--recommend`, `rope_status` is reported and nothing is decided.
 
 ## Standalone SRM check
 

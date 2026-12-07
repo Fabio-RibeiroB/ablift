@@ -82,13 +82,15 @@ class SectionedCommand(click.Command):
                     formatter.write_dl(rows[title])
 
 
-_ATOMIC_MERGE_KEYS = {"expected_split", "priors", "rope"}
+_ATOMIC_MERGE_KEYS = {"expected_split", "priors", "rope", "relative_rope"}
 
 # Mutually exclusive settings: one given at a higher-precedence layer (CLI over input over
 # config) replaces the other from lower layers. Both given in one layer stays an error.
 _EXCLUSIVE_PAIRS = {
     "max_expected_loss": "max_relative_expected_loss",
     "max_relative_expected_loss": "max_expected_loss",
+    "rope": "relative_rope",
+    "relative_rope": "rope",
 }
 
 
@@ -154,28 +156,30 @@ def _parse_prior_nig_option(raw: str) -> dict[str, dict[str, float]]:
     return {"nig": {"mu0": mu0, "kappa0": kappa0, "alpha0": alpha0, "beta0": beta0}}
 
 
-def _parse_rope_option(raw: str) -> list[float]:
-    """Parse --rope 'HALF' -> [-HALF, HALF] or 'LOW,HIGH' -> [LOW, HIGH]."""
+def _parse_rope_option(raw: str, *, flag: str = "--rope") -> list[float]:
+    """Parse --rope / --relative-rope 'HALF' -> [-HALF, HALF] or 'LOW,HIGH' -> [LOW, HIGH]."""
     text = raw.strip()
+    example = "0.02" if flag == "--relative-rope" else "0.005"
     if not text:
         raise ValueError(
-            "--rope cannot be empty; expected 'HALF' (e.g. '0.005') or 'LOW,HIGH' (e.g. '-0.005,0.005')."
+            f"{flag} cannot be empty; expected 'HALF' (e.g. '{example}') or "
+            f"'LOW,HIGH' (e.g. '-{example},{example}')."
         )
     parts = [part.strip() for part in text.split(",")]
     if any(not part for part in parts):
         raise ValueError(
-            f"Malformed --rope {raw!r}: expected 'HALF' or 'LOW,HIGH' with finite numbers."
+            f"Malformed {flag} {raw!r}: expected 'HALF' or 'LOW,HIGH' with finite numbers."
         )
     if len(parts) == 1:
-        half = _parse_finite_cli_float(parts[0], "--rope half-width", positive=True)
+        half = _parse_finite_cli_float(parts[0], f"{flag} half-width", positive=True)
         return [-half, half]
     if len(parts) == 2:
-        low = _parse_finite_cli_float(parts[0], "low bound in --rope")
-        high = _parse_finite_cli_float(parts[1], "high bound in --rope")
+        low = _parse_finite_cli_float(parts[0], f"low bound in {flag}")
+        high = _parse_finite_cli_float(parts[1], f"high bound in {flag}")
         if low >= high:
-            raise ValueError(f"--rope requires LOW < HIGH, got [{low}, {high}].")
+            raise ValueError(f"{flag} requires LOW < HIGH, got [{low}, {high}].")
         return [low, high]
-    raise ValueError(f"Malformed --rope {raw!r}: expected 'HALF' or 'LOW,HIGH'.")
+    raise ValueError(f"Malformed {flag} {raw!r}: expected 'HALF' or 'LOW,HIGH'.")
 
 
 def _parse_expected_split_option(raw: str) -> list[float] | dict[str, float]:
@@ -256,6 +260,7 @@ _CONFIG_KEY_TYPES: dict[str, tuple[str, ...]] = {
     "random_seed": ("int",),
     "priors": ("table",),
     "rope": ("array", "table"),
+    "relative_rope": ("array",),
     "expected_split": ("array", "table"),
     "guardrails": ("array",),
     "secondary_metrics": ("array",),
@@ -482,7 +487,7 @@ def _drop_unused_method_settings(
     """
     unused: set[str] = set()
     if method != "bayesian":
-        unused.update({"samples", "priors", "rope"})
+        unused.update({"samples", "priors"})
         if not bootstrap and not cuped_cross_fit:
             unused.add("random_seed")
     if method != "sequential":
@@ -660,36 +665,35 @@ def _load_analysis_payload(
         scoped = _drop_unused_method_settings(
             config_payload, method, bootstrap=bootstrap, cuped_cross_fit=cuped_cross_fit
         )
-        if method == "bayesian":
-            input_metric = (
-                input_payload.get("primary_metric") if isinstance(input_payload, dict) else None
+        input_metric = (
+            input_payload.get("primary_metric") if isinstance(input_payload, dict) else None
+        )
+        effective_metric = str(
+            defaults.get("primary_metric")
+            or input_metric
+            or config_primary_metric
+            or "conversion_rate"
+        )
+        if method == "bayesian" and "priors" in scoped:
+            filtered_priors = _filter_config_priors(
+                scoped["priors"],
+                primary_metric=effective_metric,
+                has_cuped=_payload_has_cuped(input_payload),
             )
-            effective_metric = str(
-                defaults.get("primary_metric")
-                or input_metric
-                or config_primary_metric
-                or "conversion_rate"
+            if filtered_priors is None:
+                scoped = {k: v for k, v in scoped.items() if k != "priors"}
+            else:
+                scoped = {**scoped, "priors": filtered_priors}
+        if "rope" in scoped:
+            filtered_rope = _filter_config_rope(
+                scoped["rope"],
+                effective_metric=effective_metric,
+                config_primary_metric=config_primary_metric,
             )
-            if "priors" in scoped:
-                filtered_priors = _filter_config_priors(
-                    scoped["priors"],
-                    primary_metric=effective_metric,
-                    has_cuped=_payload_has_cuped(input_payload),
-                )
-                if filtered_priors is None:
-                    scoped = {k: v for k, v in scoped.items() if k != "priors"}
-                else:
-                    scoped = {**scoped, "priors": filtered_priors}
-            if "rope" in scoped:
-                filtered_rope = _filter_config_rope(
-                    scoped["rope"],
-                    effective_metric=effective_metric,
-                    config_primary_metric=config_primary_metric,
-                )
-                if filtered_rope is None:
-                    scoped = {k: v for k, v in scoped.items() if k != "rope"}
-                else:
-                    scoped = {**scoped, "rope": filtered_rope}
+            if filtered_rope is None:
+                scoped = {k: v for k, v in scoped.items() if k != "rope"}
+            else:
+                scoped = {**scoped, "rope": filtered_rope}
         return _merge_json_payload(input_payload, scoped, defaults)
 
     method = defaults.get("method") or config_payload.get("method") or "bayesian"
@@ -701,10 +705,12 @@ def _load_analysis_payload(
     )
 
     def _scope_tabular_config_settings(payload: dict[str, Any]) -> dict[str, Any]:
-        if str(method) != "bayesian":
-            return payload
         effective_metric = str(payload.get("primary_metric") or "conversion_rate")
-        if defaults.get("priors") is None and payload.get("priors") is not None:
+        if (
+            str(method) == "bayesian"
+            and defaults.get("priors") is None
+            and payload.get("priors") is not None
+        ):
             filtered_priors = _filter_config_priors(
                 payload["priors"],
                 primary_metric=effective_metric,
@@ -907,7 +913,6 @@ def _validate_analyze_method_flags(
     state_path: str | None = None,
     prior_beta: str | None = None,
     prior_nig: str | None = None,
-    rope: str | None = None,
     aa_resamples: int | None = None,
     max_n_total: int | None = None,
     spending: str | None = None,
@@ -991,8 +996,6 @@ def _validate_analyze_method_flags(
             bayesian_flags.append("--prior-beta")
         if prior_nig is not None:
             bayesian_flags.append("--prior-nig")
-        if rope is not None:
-            bayesian_flags.append("--rope")
         if bayesian_flags:
             joined = ", ".join(bayesian_flags)
             raise click.UsageError(

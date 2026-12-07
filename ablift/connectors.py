@@ -1764,6 +1764,7 @@ def _build_final_payload(
         "random_seed": defaults.get("random_seed"),
         "priors": defaults.get("priors"),
         "rope": defaults.get("rope"),
+        "relative_rope": defaults.get("relative_rope"),
         "expected_split": defaults.get("expected_split"),
         "look_id": defaults.get("look_id"),
         "variants": variants,

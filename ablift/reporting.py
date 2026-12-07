@@ -11,6 +11,15 @@ from .models import (
     GuardrailResult,
 )
 
+_ROPE_STATUS_TEXT = {
+    "above_rope": "above (the whole interval exceeds the upper bound)",
+    "below_rope": "below (the whole interval is under the lower bound)",
+    "equivalent": "equivalent (the whole interval lies inside the ROPE)",
+    "futile": "futile (the interval rules out a lift above the upper bound)",
+    "inconclusive": "inconclusive (the interval still reaches above the upper bound)",
+    "undefined": "undefined (no interval to compare, e.g. a relative ROPE with a control of 0)",
+}
+
 
 def _fmt_pct(value: float | None) -> str:
     if value is None:
@@ -850,6 +859,8 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
                 f"  - {level} always-valid confidence interval (relative lift): "
                 f"[{_fmt_pct(comp.relative_ci_low)}, {_fmt_pct(comp.relative_ci_high)}]"
             )
+    if comp.rope_status is not None:
+        lines.append(f"  - ROPE: {_ROPE_STATUS_TEXT[comp.rope_status]}")
 
     if method == "bayesian":
         lines.extend(
@@ -1164,6 +1175,16 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.append(f"- Look ID: `{settings.look_id}`")
     if settings.config_source is not None:
         lines.append(f"- Project config: `{settings.config_source}`")
+    if settings.rope is not None:
+        lines.append(
+            f"- ROPE (absolute lift): `[{_fmt_float(settings.rope[0])}, "
+            f"{_fmt_float(settings.rope[1])}]`"
+        )
+    if settings.relative_rope is not None:
+        lines.append(
+            f"- ROPE (relative lift): `[{_fmt_pct(settings.relative_rope[0])}, "
+            f"{_fmt_pct(settings.relative_rope[1])}]`"
+        )
     if result.method == "bayesian":
         lines.extend(
             [
@@ -1172,10 +1193,6 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 _prior_line(settings.priors),
             ]
         )
-        if settings.rope is not None:
-            lines.append(
-                f"- ROPE (absolute lift): `[{_fmt_float(settings.rope[0])}, {_fmt_float(settings.rope[1])}]`"
-            )
         lines.append(_decision_policy_line(settings.decision_policy))
     elif result.method == "fixed":
         mc = settings.multiple_comparisons
