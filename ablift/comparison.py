@@ -136,8 +136,9 @@ def _relative_interval(
 ) -> tuple[float | None, float | None]:
     """Interval for ``absolute_lift / |unadjusted control mean|``, or ``(None, None)``.
 
-    ``fieller`` is the interval for ``absolute_lift / den`` (``None`` when unbounded), where
-    ``den`` is the unadjusted control mean (for a quantile, the control's sample quantile) with
+    ``fieller`` is the interval for ``absolute_lift / den`` (``None`` when unbounded): Fieller's,
+    or for a fixed conversion rate the score interval for the ratio, minus 1. ``den``
+    is the unadjusted control mean (for a quantile, the control's sample quantile) with
     variance ``denom_var``, and ``absolute`` is the absolute interval. ``None`` when that
     interval is missing, when the control mean is 0, or when the Fieller set is unbounded
     because the control's own interval contains 0 (the Bayesian rule). A control mean known
@@ -154,6 +155,9 @@ def _relative_interval(
             bounds = (-bounds[1], -bounds[0])
     if bounds is None or not all(math.isfinite(b) for b in bounds):
         return None, None
+    if metric == "conversion_rate":
+        # A rate cannot fall by more than 100%; cutting the set there keeps its coverage.
+        bounds = (max(bounds[0], -1.0), max(bounds[1], -1.0))
     return bounds
 
 

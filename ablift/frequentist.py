@@ -413,7 +413,15 @@ def _frequentist_comparisons(
                 max(t_part - c_spread, 0.0), t_n - 1, c_mean_var + c_spread, c_n - 1, denom_var, cov
             )
             rel_q = student_t_ppf(1.0 - alpha_adj / 2.0, rel_df)
-        rel = fieller_interval(diff, c_den, math.sqrt(t_part + c_mean_var), c_den_se, cov, rel_q)
+        if cuped_arms is None and metric == "conversion_rate" and control.conversions > 0:
+            # The score test of the ratio stays within [0, inf), and at a ratio of 1 it is the
+            # pooled z-test above, so the interval excludes 0 exactly when that test rejects.
+            ratio = risk_ratio_score_interval(control, treatment, z_crit)
+            rel: tuple[float, float] | None = (ratio[0] - 1.0, ratio[1] - 1.0)
+        else:
+            rel = fieller_interval(
+                diff, c_den, math.sqrt(t_part + c_mean_var), c_den_se, cov, rel_q
+            )
         rel_low, rel_high = _relative_interval(
             control, metric, ci or (None, None), c_den, denom_var, rel
         )
@@ -856,6 +864,69 @@ def newcombe_diff_ci(x1: int, n1: int, x2: int, n2: int, z: float) -> tuple[floa
         diff - math.sqrt((p2 - l2) ** 2 + (u1 - p1) ** 2),
         diff + math.sqrt((u2 - p2) ** 2 + (p1 - l1) ** 2),
     )
+
+
+def _risk_ratio_null(
+    control: VariantInput, treatment: VariantInput, k: float
+) -> tuple[float, float]:
+    """The control and treatment rates on the boundary ``p_t = k * p_c`` that fit the data
+    best: the constrained maximum likelihood estimate of Miettinen & Nurminen (1985)."""
+    x_c, n_c, x_t, n_t = (
+        control.conversions,
+        control.visitors,
+        treatment.conversions,
+        treatment.visitors,
+    )
+    # p_c is the smaller root of a * p^2 + b * p + c with a = (n_c + n_t) * k, written as
+    # 2c / (-b + sqrt(disc)) so it does not cancel when k is tiny. disc = b^2 - 4ac, expanded
+    # into non-negative terms: subtracting cancels when both arms are near 100% at large n.
+    b = -(n_t * k + x_t + n_c + x_c * k)
+    c = x_t + x_c
+    disc = ((n_t + x_c) * k - (n_c + x_t)) ** 2 + 4.0 * k * (n_c - x_c) * (n_t - x_t)
+    p_c = 2.0 * c / (-b + math.sqrt(disc))
+    return p_c, min(p_c * k, 1.0)
+
+
+def risk_ratio_score_interval(
+    control: VariantInput, treatment: VariantInput, z: float
+) -> tuple[float, float]:
+    """Koopman (1984) score interval for ``p_t / p_c``: the ratios ``k`` whose score test
+    ``|p_t - k p_c| <= z * SE`` does not reject, with ``SE`` at the constrained rates of
+    ``_risk_ratio_null``. It is statsmodels' ``confint_proportions_2indep(compare="ratio",
+    method="score", correction=False)``. At ``k = 1`` those rates pool, so the test is the
+    pooled two-proportion z-test. The lower bound is 0 when the treatment has no conversions.
+    The control must have some.
+    """
+    p_c, p_t = control.conversions / control.visitors, treatment.conversions / treatment.visitors
+
+    def score(log_k: float) -> float:  # decreasing in k
+        k = math.exp(log_k)
+        q_c, q_t = _risk_ratio_null(control, treatment, k)
+        num = p_t - k * p_c
+        var = q_t * (1.0 - q_t) / treatment.visitors + k * k * q_c * (1.0 - q_c) / control.visitors
+        if var <= 0.0:
+            return math.copysign(math.inf, num) if num else 0.0
+        return num / math.sqrt(var)
+
+    def solve(target: float) -> float:  # the k where score(log k) = target
+        lo = hi = math.log(p_t / p_c) if p_t > 0.0 else 0.0
+        step = 1.0
+        while score(lo) < target:
+            lo -= step
+            step *= 2.0
+        step = 1.0
+        while score(hi) > target:
+            hi += step
+            step *= 2.0
+        for _ in range(200):
+            mid = (lo + hi) / 2.0
+            if mid in (lo, hi):
+                break
+            lo, hi = (mid, hi) if score(mid) > target else (lo, mid)
+        return math.exp((lo + hi) / 2.0)
+
+    low = solve(z) if treatment.conversions > 0 else 0.0
+    return low, solve(-z)
 
 
 def fisher_exact_p_value(x1: int, n1: int, x2: int, n2: int) -> float:
