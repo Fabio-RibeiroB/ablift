@@ -278,6 +278,23 @@ def test_each_refit_matches_statsmodels_on_the_reduced_panel(panel):
         assert refit["standard_error"] == pytest.approx(compare.std_meandiff_separatevar)
 
 
+def test_leave_one_out_visits_every_unit_when_unique_returns_a_column_inverse(monkeypatch):
+    # NumPy 2.0.0 gives np.unique(axis=0, return_inverse=True) an (n, 1) inverse. Sorting that
+    # as it is visits unit 0 every time and reports every other unit as skipped (PR #280).
+    panel = _geo_example()
+    expected = analyze_panel(panel)["leave_one_out"]
+    unique = np.unique
+
+    def numpy_200_unique(*args, **kwargs):
+        result = unique(*args, **kwargs)
+        if kwargs.get("return_inverse") and kwargs.get("axis") is not None:
+            return result[0], result[1].reshape(-1, 1)
+        return result
+
+    monkeypatch.setattr(np, "unique", numpy_200_unique)
+    assert analyze_panel(panel)["leave_one_out"] == expected
+
+
 def test_leave_one_out_memory_does_not_grow_with_the_number_of_schedules():
     # A random switchback gives nearly every unit its own schedule. Holding the weights of every
     # schedule kept one (N-1) x T matrix per unit, about 140 panels' worth here (PR #280 review).

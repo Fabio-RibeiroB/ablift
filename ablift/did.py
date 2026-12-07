@@ -531,6 +531,7 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
     """
     n_units = len(panel.units)
     _, schedule = np.unique(panel.treated, axis=0, return_inverse=True)
+    schedule = schedule.reshape(-1)  # NumPy 2.0.0 returns (n, 1)
     by_unit: list[dict[str, Any] | None] = [None] * n_units
     current, first, built = -1, -1, None
     for i in (int(i) for i in np.argsort(schedule, kind="stable")):
