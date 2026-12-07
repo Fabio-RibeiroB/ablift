@@ -9,7 +9,7 @@
 - **The caller chooses the method:** the method decides what every number means, so ablift must not choose it silently. `analyze` still falls back to `bayesian` for historical reasons; that fallback prints a deprecation warning on stderr and is removed in 1.0. Do not add new defaults that change what a number means. When unsure, point users to `sequential`, which stays valid at any look cadence.
 - **Every number says what it is:** intervals carry their level, and decision evidence says whether it is a posterior probability, a p-value, an e-value or a rule. One `--alpha` sets the level for every method.
 - **Two kinds of flags:** flags meaning assignment or data is broken (`srm_detected`, `stratum_srm_detected`, `covariate_imbalance`, `covariate_leakage_suspected`, `duplicate_units`, `cross_arm_units`) gate the recommendation and fail `--aa` in every method. Diagnostic flags (heavy tails, blank unit ids, peeking, few clusters) inform but never gate.
-- **Hardening merges first (no premature freeze):** fixes that harden, label and document existing methods merge ahead of new methods or metric types, targeting a `0.9.0` Beta soak before graduating quietly to `1.0.0` rather than a hard "1.0 freeze". New-feature PRs are welcome and stay open until their turn; they are not rejected for being early (reef R1 in `.voyager/NORTH_STAR.md`).
+- **Hardening merges first:** fixes that harden, label, and document existing methods merge ahead of new methods or metric types. New-feature PRs are welcome and stay open until their turn (reef R1 in `.voyager/NORTH_STAR.md`).
 
 ## Project map
 
@@ -78,8 +78,9 @@ Always use `uv` for Python commands.
 </important>
 
 <important if="you are cutting a release or tagging a new version">
-1. Bump `version` in `pyproject.toml`, run `uv lock`, then `uv run towncrier build --version X.Y.Z --yes` to move `changes/` fragments into `CHANGELOG.md`.
-2. Merge to `main`, then push a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. `.github/workflows/release.yml` checks the tag matches the version, tests, builds, smoke-tests the wheel, publishes to PyPI (trusted publishing, environment `pypi`), and creates the GitHub release from the changelog section.
-4. Pre-releases: use a PEP 440 version such as `0.5.0a1` or `1.0.0rc1` and tag `v0.5.0a1`. The workflow marks the GitHub release as a pre-release; `pip install ablift` ignores it unless `--pre` is passed. Keep pre-releases sparing during `0.x`.
+1. Bump `version` in `pyproject.toml`, confirm its `Development Status` classifier matches the release stage, run `uv lock`, then `uv run towncrier build --version X.Y.Z --yes` to move `changes/` fragments into `CHANGELOG.md`.
+2. Audit the release summary in `CHANGELOG.md` against the repo before committing: count closed issues from merged PRs since the previous tag (not just fragment files), check CI/platform/version claims against `.github/workflows/ci.yml`, and only label a release Beta or Stable when `pyproject.toml`'s classifier matches (`tests/test_docs.py` enforces this).
+3. Merge to `main`, then push a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+4. `.github/workflows/release.yml` checks the tag matches the version, tests, builds, smoke-tests the wheel, publishes to PyPI (trusted publishing, environment `pypi`), and creates the GitHub release from the changelog section.
+5. Pre-releases: use a PEP 440 version such as `0.5.0a1` or `1.0.0rc1` and tag `v0.5.0a1`. The workflow marks the GitHub release as a pre-release; `pip install ablift` ignores it unless `--pre` is passed. Keep pre-releases sparing during `0.x`.
 </important>

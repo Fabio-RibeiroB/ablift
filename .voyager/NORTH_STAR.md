@@ -14,9 +14,9 @@
 - [x] **W8:** Sleek modular codebase — decompose the engine.py and cli.py monoliths into focused internal modules while preserving the 0.13s cold-start guard and schema_version 1
 - [x] **W9:** Core statistical hardening & honest agent reporting — per-arm CUPED slopes & missing/winsorized covariates (#201, #207, #217), unified one-sided & non-inferiority guardrails (#210, #216), Fieller relative-lift intervals (#208), `--alpha`-driven Bayesian intervals (#198), labelled `recommendation.evidence` (#199), secondary-metric FDR & ratio components (#195, #200), and aligned data-quality gating (#215)
 - [x] **W10:** Practitioner planning, diagnostics & expanded designs — `--absolute-mde` & whole-week duration plans (#202, #214), cluster-randomized analysis & planning (#205), quantile metrics (#206), group-sequential Lan-DeMets alpha spending (#209), repeated A/A resampling (#203), and DiD leave-one-unit-out sensitivity (#204)
-- [ ] **W11:** Statistical, input & contract hardening — land the `0.9.0` hardening wave (connector/state/ARPU edge cases, Bayesian ARPU prior #281, exit-code consistency #291, ROPE / minimum-meaningful-lift gating #157) alongside the completed `0.8.0` follow-ups (#212, #213, #156)
-- [ ] **W12:** Release `v0.9.0` Beta & real-world soak — graduate PyPI status to Beta, keep `schema_version` 1 and docs/skill parity tight, and let the full feature set bake in real agent and practitioner workflows
-- [ ] **W13:** Graduate to `v1.0.0` Stable — earned by quiet real-world soak on `0.9.x` rather than a hard feature freeze; remove the 0.x deprecation shims (`doctor --json-output`, implicit `analyze` default), promote PyPI status to Production/Stable once the `schema_version` 1 CLI/JSON contract has proven steady, and continue additive `1.x` improvements
+- [ ] **W11:** Statistical, input & contract hardening — finish the pre-1.0 hardening wave (connector/state/ARPU fixes shipped in `0.9.0`, ROPE gating #157, Bayesian ARPU prior #281, and remaining correctness follow-ups #299–#306)
+- [ ] **W12:** Promote PyPI status to Beta (`Development Status :: 4 - Beta`) once open correctness/verdict bugs are closed, keeping `schema_version` 1 and docs/skill parity verified on real workflows
+- [ ] **W13:** Graduate to `v1.0.0` Stable — remove the `0.x` deprecation shims (`doctor --json-output`, implicit `analyze` default), promote PyPI status to `Production/Stable`, and continue additive `1.x` improvements
 
 ## Reefs (Non-Goals & Drift Guardrails)
 
