@@ -62,6 +62,7 @@ Always use `uv` for Python commands.
 
 <important if="you change CLI commands, options, output fields, examples, or the package version">
 - Update `README.md`, `docs/`, and `ablift/schemas.py` in the same change.
+- Prove the change on the real CLI, before and after, with `.agents/skills/verify-ablift/SKILL.md`.
 - `tests/test_docs.py` (also a pre-commit hook) fails on undocumented options, documented commands that no longer run, broken links, a stale install line, or a stale `docs/demo.svg` (fix with `make docs`).
 </important>
 

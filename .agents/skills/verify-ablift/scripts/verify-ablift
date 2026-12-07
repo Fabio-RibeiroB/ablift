@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Drive the ablift CLI from a checkout the way a user does, and keep the evidence.
+#
+#   verify-ablift launch [CHECKOUT]      build the checkout's env, create a new run, print `export` lines
+#   verify-ablift doctor                 is this run worth driving?
+#   verify-ablift run LABEL -- ARGS...   run `ablift ARGS...` in the run's scratch dir, record evidence
+#   verify-ablift sh LABEL -- 'CMD'      run a shell pipeline (use the `ablift` function) and record it
+#   verify-ablift cleanup                delete the run's scratch dir; evidence stays
+#
+# CHECKOUT defaults to the checkout this script lives in. Every launch makes a new run under
+# ${TMPDIR:-/tmp}/verify-ablift/<run id>/, and the other commands find it through $VERIFY_ABLIFT_RUN:
+#   work/      scratch cwd for every drive (no pyproject.toml, so no [tool.ablift] defaults leak in)
+#   evidence/  LABEL.cmd, LABEL.stdout, LABEL.stderr, LABEL.exit, plus any --output/--report files
+set -euo pipefail
+
+SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+REPO="$(cd "$SKILL_DIR/../../.." && pwd -P)"
+
+die() { echo "verify-ablift: $*" >&2; exit 2; }
+
+need_run() {
+  [[ -n "${VERIFY_ABLIFT_RUN:-}" ]] \
+    || die "VERIFY_ABLIFT_RUN is unset. In a new shell, source the env file launch printed; to start a run: out=\"\$($0 launch)\" && eval \"\$out\""
+  [[ -f "$VERIFY_ABLIFT_RUN/evidence/_repo" ]] || die "no run at $VERIFY_ABLIFT_RUN. Run launch again."
+  REPO="$(cat "$VERIFY_ABLIFT_RUN/evidence/_repo")"
+}
+
+need_label() { # also the last check before a drive writes anything
+  [[ -d "$VERIFY_ABLIFT_RUN/work" ]] || die "$VERIFY_ABLIFT_RUN/work is gone (cleaned up); launch a new run"
+  [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "label must match [A-Za-z0-9][A-Za-z0-9._-]*: '${1:-}'"
+  [[ ! -e "$VERIFY_ABLIFT_RUN/evidence/$1.exit" ]] || die "label '$1' is already used in this run; pick another"
+}
+
+cmd_launch() {
+  local repo="$REPO"
+  if [[ $# -gt 0 ]]; then
+    repo="$(cd "$1" 2>/dev/null && pwd -P)" || die "no such checkout: $1"
+  fi
+  [[ -f "$repo/ablift/cli.py" && -f "$repo/pyproject.toml" ]] || die "$repo is not an ablift checkout"
+  (cd "$repo" && uv sync -q) >&2
+  local run
+  run="${TMPDIR:-/tmp}/verify-ablift/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mkdir -p "$run/work" "$run/evidence"
+  echo "$repo" >"$run/evidence/_repo"
+  git -C "$repo" rev-parse HEAD >"$run/evidence/_revision"
+  git -C "$repo" status --porcelain -- . ':!.agents' ':!.claude' >"$run/evidence/_dirty"
+  {
+    printf 'export VERIFY_ABLIFT_RUN=%q\n' "$run"
+    printf 'export EV=%q\n' "$run/evidence"
+    printf 'export EX=%q\n' "$repo/examples"
+  } | tee "$run/env"
+  printf 'verify-ablift: run at %s (checkout %s); in a new shell: source %q\n' "$run" "$repo" "$run/env" >&2
+}
+
+cmd_doctor() {
+  need_run
+  local fail=0 work="$VERIFY_ABLIFT_RUN/work"
+  [[ -d "$work" ]] || { echo "FAIL $work is gone (cleaned up); launch a new run"; return 1; }
+  if [[ -e "$work/pyproject.toml" ]]; then
+    echo "FAIL scratch dir has a pyproject.toml; [tool.ablift] would leak in"; fail=1
+  fi
+  if command -v jq >/dev/null; then
+    echo "ok   jq is on PATH"
+  else
+    echo "FAIL jq is not on PATH; the skill asserts on JSON output with it"; fail=1
+  fi
+  local origin
+  origin="$(cd "$work" && uv run -q --project "$REPO" python -c 'import ablift, os; print(os.path.realpath(ablift.__file__))')" \
+    || { echo "FAIL could not import ablift from $REPO"; return 1; }
+  if [[ "$origin" == "$REPO/ablift/"* ]]; then
+    echo "ok   ablift imports from the checkout: $origin"
+  else
+    echo "FAIL ablift imports from $origin, not $REPO/ablift"; fail=1
+  fi
+  local version dirty=""
+  version="$(cd "$work" && uv run -q --project "$REPO" ablift --version)"
+  [[ -s "$VERIFY_ABLIFT_RUN/evidence/_dirty" ]] && dirty=" (uncommitted changes at launch)"
+  echo "ok   $version at $(cut -c1-12 "$VERIFY_ABLIFT_RUN/evidence/_revision")$dirty"
+  if (cd "$work" && uv run -q --project "$REPO" ablift doctor --strict >/dev/null); then
+    echo "ok   ablift doctor --strict"
+  else
+    echo "FAIL ablift doctor --strict"; fail=1
+  fi
+  echo "ok   evidence dir $VERIFY_ABLIFT_RUN/evidence"
+  return $fail
+}
+
+record() { # LABEL then the command, run with cwd=work
+  local label="$1"; shift
+  local ev="$VERIFY_ABLIFT_RUN/evidence"
+  set +e
+  (cd "$VERIFY_ABLIFT_RUN/work" && "$@") >"$ev/$label.stdout" 2>"$ev/$label.stderr"
+  local code=$?
+  set -e
+  echo "$code" >"$ev/$label.exit"
+  echo "[$label] exit=$code stdout=$ev/$label.stdout stderr=$ev/$label.stderr" >&2
+}
+
+cmd_run() {
+  need_run
+  [[ "${2:-}" == "--" && $# -ge 3 ]] || die "usage: run LABEL -- ARGS..."
+  local label="$1"; shift 2
+  need_label "$label"
+  { printf 'ablift'; printf ' %q' "$@"; echo; } >"$VERIFY_ABLIFT_RUN/evidence/$label.cmd"
+  record "$label" uv run -q --project "$REPO" ablift "$@"
+}
+
+cmd_sh() {
+  need_run
+  [[ "${2:-}" == "--" && $# -eq 3 ]] || die "usage: sh LABEL -- 'SHELL COMMAND'"
+  local label="$1"
+  need_label "$label"
+  echo "$3" >"$VERIFY_ABLIFT_RUN/evidence/$label.cmd"
+  # shellcheck disable=SC2016 # $REPO and $1 expand in the inner bash, on purpose
+  record "$label" env REPO="$REPO" bash -c 'set -o pipefail; ablift() { uv run -q --project "$REPO" ablift "$@"; }; eval "$1"' _ "$3"
+}
+
+cmd_cleanup() {
+  need_run
+  rm -rf "$VERIFY_ABLIFT_RUN/work"
+  echo "verify-ablift: removed $VERIFY_ABLIFT_RUN/work; evidence kept at $VERIFY_ABLIFT_RUN/evidence" >&2
+}
+
+case "${1:-}" in
+  launch) shift; cmd_launch "$@" ;;
+  doctor) shift; cmd_doctor "$@" ;;
+  run) shift; cmd_run "$@" ;;
+  sh) shift; cmd_sh "$@" ;;
+  cleanup) shift; cmd_cleanup "$@" ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
