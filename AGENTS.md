@@ -9,7 +9,7 @@
 - **The caller chooses the method:** the method decides what every number means, so ablift must not choose it silently. `analyze` still falls back to `bayesian` for historical reasons; that fallback prints a deprecation warning on stderr and is removed in 1.0. Do not add new defaults that change what a number means. When unsure, point users to `sequential`, which stays valid at any look cadence.
 - **Every number says what it is:** intervals carry their level, and decision evidence says whether it is a posterior probability, a p-value, an e-value or a rule. One `--alpha` sets the level for every method.
 - **Two kinds of flags:** flags meaning assignment or data is broken (`srm_detected`, `stratum_srm_detected`, `covariate_imbalance`, `covariate_leakage_suspected`, `duplicate_units`, `cross_arm_units`) gate the recommendation and fail `--aa` in every method. Diagnostic flags (heavy tails, blank unit ids, peeking, few clusters) inform but never gate.
-- **Hardening merges first before 1.0:** fixes that harden, label and document the three methods merge ahead of new methods or metric types. New-feature PRs are welcome and stay open until their turn; they are not rejected for being early (reef R1 in `.voyager/NORTH_STAR.md`).
+- **Hardening merges first (no premature freeze):** fixes that harden, label and document existing methods merge ahead of new methods or metric types, targeting a `0.9.0` Beta soak before graduating quietly to `1.0.0` rather than a hard "1.0 freeze". New-feature PRs are welcome and stay open until their turn; they are not rejected for being early (reef R1 in `.voyager/NORTH_STAR.md`).
 
 ## Project map
 
