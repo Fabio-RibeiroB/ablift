@@ -199,3 +199,23 @@ def test_group_sequential_one_visitor_arm_has_no_p_value_across_looks(tmp_path) 
         comp = out["comparisons"][0]
         assert (comp["p_value"], comp["raw_p_value"], comp["significant"]) == (None, None, None)
         assert "insufficient_arpu_variance" in out["risk_flags"]
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("solo", ("control", "treatment"))
+def test_one_visitor_arm_beside_a_constant_arm_is_flagged_not_rejected(
+    method: str, solo: str
+) -> None:
+    # 1000 users who all paid 5.00 hide a variance the revenue sums cannot resolve (#240), but
+    # against a one-visitor arm there is no test for that variance to fake: one outcome only.
+    big = {"visitors": 1000, "revenue_sum": 5000.0, "revenue_sum_squares": 25000.0}
+    one = {"visitors": 1, "revenue_sum": 5.0, "revenue_sum_squares": 25.0}
+    variants = [
+        {"name": "control", "is_control": True, **(one if solo == "control" else big)},
+        {"name": "treatment", "is_control": False, **(one if solo == "treatment" else big)},
+    ]
+    res = analyze(parse_payload(_payload(method, variants)))
+
+    assert "insufficient_arpu_variance" in res.risk_flags
+    if method != "bayesian":
+        assert res.comparisons[0].p_value is None
