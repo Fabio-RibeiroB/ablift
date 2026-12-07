@@ -341,7 +341,13 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
     default=None,
     help="Input format for stdin (auto-detected if omitted) or to override file extension.",
 )
-@_option(IO, "--sheet", required=False, default=None, help="Excel sheet name for duration input.")
+@_option(
+    IO,
+    "--sheet",
+    required=False,
+    default=None,
+    help="Excel sheet name for duration input; required when more than one sheet has data.",
+)
 @_option(
     IO,
     "--output",

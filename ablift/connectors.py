@@ -191,14 +191,26 @@ def _read_sheet_rows(path: str, sheet: str | None) -> list[tuple[Any, ...]]:
                 raise ValueError(
                     f"Sheet '{sheet}' not found. Available sheets: {', '.join(wb.sheetnames)}."
                 )
-            ws = wb[sheet] if sheet else wb.active
-            if ws is None:
-                raise ValueError("Workbook has no active sheet; pass --sheet.")
             # Read-only sheets are parsed as they are iterated, so damage can surface here.
             with _workbook_errors(path):
-                return list(ws.iter_rows(values_only=True))
+                # Not wb.active: which tab is active depends on who saved the file last.
+                sheets = (
+                    [wb[sheet]] if sheet is not None else list(filter(_has_data, wb.worksheets))
+                )
+                rows = list(sheets[0].iter_rows(values_only=True)) if len(sheets) == 1 else []
         finally:
             wb.close()
+    if len(sheets) > 1:
+        raise ValueError(
+            f"Workbook has {len(sheets)} sheets with data: "
+            f"{', '.join(ws.title for ws in sheets)}. Pass --sheet to choose one."
+        )
+    return rows
+
+
+def _has_data(ws: Any) -> bool:
+    """Whether any cell is non-blank, as row dropping judges it; stops at the first such row."""
+    return any(not all(map(is_blank, row)) for row in ws.iter_rows(values_only=True))
 
 
 @contextmanager

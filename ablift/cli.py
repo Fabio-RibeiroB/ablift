@@ -319,7 +319,11 @@ cli.add_command(power)
     help="Input format for stdin (auto-detected if omitted) or to override file extension.",
 )
 @_option(
-    IO, "--sheet", required=False, default=None, help="Excel sheet name for .xlsx/.xlsm input."
+    IO,
+    "--sheet",
+    required=False,
+    default=None,
+    help="Excel sheet name for .xlsx/.xlsm input; required when more than one sheet has data.",
 )
 @_option(
     IO,
@@ -1176,7 +1180,9 @@ Examples:
         "[default: columns with those names]"
     ),
 )
-@click.option("--sheet", default=None, help="Excel sheet name.")
+@click.option(
+    "--sheet", default=None, help="Excel sheet name; required when more than one sheet has data."
+)
 @click.option("--alpha", type=float, default=0.05, show_default=True, help="Significance level.")
 @click.option(
     "--validate-only",
