@@ -996,7 +996,9 @@ def analyze(
     def load_history() -> LookHistory:
         assert state_path is not None
         # A new file starts a new ledger, so a mistyped or unmounted directory must not.
-        folder = os.path.dirname(state_path) or "."
+        # A symlink is followed, as the write follows it.
+        target = os.path.realpath(state_path) if os.path.islink(state_path) else state_path
+        folder = os.path.dirname(target) or "."
         if not os.path.isdir(folder):
             raise ValueError(
                 f"Could not use state file {state_path}: directory {folder} does not exist."

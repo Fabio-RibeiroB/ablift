@@ -42,6 +42,17 @@ def test_a_state_path_in_a_missing_directory_exits_1_and_creates_nothing(
     assert not (tmp_path / "o.json").exists()
 
 
+def test_a_state_symlink_into_a_missing_directory_exits_1_and_creates_nothing(
+    tmp_path: Path,
+) -> None:
+    link = tmp_path / "s.json"
+    link.symlink_to(tmp_path / "unmounted" / "s.json")
+    result = look(1, "sequential", link)
+    assert result.exit_code == 1, result.output
+    assert f"directory {tmp_path / 'unmounted'} does not exist" in result.output
+    assert not (tmp_path / "unmounted").exists()
+
+
 def test_output_and_report_may_still_create_their_directories(tmp_path: Path) -> None:
     out, report = tmp_path / "new" / "o.json", tmp_path / "other" / "r.md"
     result = look(
