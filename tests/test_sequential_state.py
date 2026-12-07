@@ -957,6 +957,24 @@ class TestContradictoryTau:
             run_look(tmp_path, LOOK_2), 1, "not a usable ablift state file", "sequential_tau"
         )
 
+    def test_a_sparse_look_that_shared_the_later_pinned_tau_did_not_pin_it(self, tmp_path):
+        # The default tau follows the rates alone, so the sparse look 1 and the first pinnable
+        # look 3 (both 2%) get the same one; look 2 rightly ran with another.
+        for arms in (
+            {"control": (100, 2), "B": (100, 2)},
+            {"control": (150, 5), "B": (150, 4)},
+            {"control": (1000, 20), "B": (1000, 20)},
+            {"control": (2000, 41), "B": (2000, 45)},
+        ):
+            ok(run_look(tmp_path, arms))
+        state = read_state(tmp_path)
+        assert [look["comparisons"]["B"]["sequential_tau"] for look in state["looks"]] == [
+            0.002,
+            0.003,
+            0.002,
+            0.002,
+        ]
+
     def test_a_forced_look_may_change_tau(self, tmp_path):
         ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
         ok(run_look(tmp_path, LOOK_2, "--sequential-tau", "0.01", "--force"))
