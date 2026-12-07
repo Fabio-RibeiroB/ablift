@@ -55,10 +55,6 @@ class PlainCsvMatchesDictReader(unittest.TestCase):
         texts = [
             'variant,outcome\na,"1"\na,"2,5"\n',  # quoted cells
             "variant,outcome\r\na,1\ra,2\r\n",  # lone carriage return
-            "variant,outcome\na,1,9\na,2\n",  # surplus cell goes under the None key
-            "variant,outcome\na\na,2\n",  # missing cell reads as None
-            "variant,variant\na,1\na,2\n",  # repeated header
-            "\nvariant,outcome\na,1\n",  # blank header line
             "variant,outcome\na,1\n\na,2\n",  # blank line between rows
             "﻿variant,outcome\na,1\na,2\n",  # byte-order mark
             "",
@@ -67,6 +63,17 @@ class PlainCsvMatchesDictReader(unittest.TestCase):
         for text in texts:
             with self.subTest(text=text):
                 self.assertEqual(read_csv_text(text), dict_reader_rows(text))
+
+    def test_inputs_a_positional_read_rejects(self):
+        texts = [
+            "variant,outcome\na,1,9\na,2\n",  # surplus cell
+            "variant,outcome\na\na,2\n",  # missing cell
+            "variant,variant\na,1\na,2\n",  # repeated header
+            "\nvariant,outcome\na,1\n",  # blank header line
+        ]
+        for text in texts:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                read_csv_text(text)
 
     def test_plain_decimals_parse_to_the_floats_float_gives(self):
         cells = ["0", "-0", "-0.0", ".5", "-.5", "5.", "007", "0.1", "12.75", "999999999999999"]

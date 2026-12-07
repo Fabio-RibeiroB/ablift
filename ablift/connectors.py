@@ -25,7 +25,6 @@ from .stats import (
 from .table import (
     Column,
     Factor,
-    NumberedRows,
     Table,
     UsageOptionError,
     check_arm_name,
@@ -36,7 +35,7 @@ from .table import (
     parse_number,
     read_plain_csv,
     record_row_numbers,
-    reject_unnamed_rows,
+    reject_repeated_headers,
     select_headers,
     strip_name_keys,
     to_bool,
@@ -125,10 +124,11 @@ def read_table(
     column names each row's variant, and a row with data but no name is an error that names
     the row, numbered as in a spreadsheet: one table per sheet, header first.
 
-    With a ``mapping``, the table holds only the mapped columns, in role order, keyed by
-    header and tagged with their roles. The headers are found on the raw header row, so a
-    repeated one is an error rather than a silent pick, and every row must have one cell
-    per header, so a stray comma cannot shift the mapped cells.
+    Every CSV row must have one cell per header, so a stray comma cannot drop or shift a
+    cell. Without a ``mapping``, columns are read by position and a repeated header is an
+    error. With a ``mapping``, the table holds only the mapped columns, in role order, keyed
+    by header and tagged with their roles; the headers are found on the raw header row, so a
+    repeated mapped one is an error rather than a silent pick.
     """
     p = Path(path)
     suffix = p.suffix.lower()
@@ -157,7 +157,7 @@ def read_table(
             return []
         if roles is None:
             headers = [str(h).strip() if h is not None else "" for h in rows[0]]
-            # A repeated header keeps its first position and its last cell, as a dict row would.
+            reject_repeated_headers(headers)
             index = {key: i for i, key in enumerate(headers) if key}
         else:
             headers = ["" if h is None else str(h) for h in rows[0]]
@@ -233,88 +233,57 @@ def _workbook_errors(path: str) -> Iterator[None]:
 def _read_csv_lines(
     lines: Iterable[str], roles: dict[str, str] | None = None, *, variants: bool = False
 ) -> Sequence[dict[str, Any]]:
+    """Read CSV lines, every column by position or, with ``roles``, only the mapped ones.
+
+    Every row needs one cell per header, so a stray comma cannot drop or shift a cell, and
+    without ``roles`` a repeated header is an error, so two columns cannot share one key.
+    A repeated blank header is left out, and is an error if its column holds data.
+    Blank lines are skipped but still count when an error numbers a row.
+    """
     try:
         reader = csv.reader(lines)
         header = next(reader, None)
-        if roles is not None:
-            return _read_mapped_records(reader, header, roles)
-        all_records = list(reader)
+        if header is None:
+            return []
+        spare: set[int] = set()  # later columns under a repeated blank header
+        if roles is None:
+            reject_repeated_headers(header)
+            first: dict[str, int] = {}
+            for j, name in enumerate(header):
+                if first.setdefault(name, j) != j:
+                    spare.add(j)
+            picks = [(j, name) for name, j in first.items()]
+        else:
+            picks = list(zip(select_headers(header, roles), roles.values(), strict=True))
+        width = len(header)
+        records: list[list[str]] = []
+        skipped: list[int] = []
+        for position, record in enumerate(reader):
+            if len(record) != width:
+                if all(map(is_blank, record)):
+                    skipped.append(position)
+                    continue
+                raise ValueError(
+                    "Every row needs one cell per header: "
+                    f"line {reader.line_num} has {len(record)} cells but the header has {width}. "
+                    "Quote any cell that contains a comma."
+                )
+            for j in spare:
+                if not is_blank(record[j]):
+                    raise ValueError(
+                        f"line {reader.line_num} has data in column {j + 1}, whose header is "
+                        "blank like an earlier one: name the column or delete it."
+                    )
+            records.append(record)
     except csv.Error as exc:
         raise ValueError(f"Malformed CSV input: {exc}") from exc
-    records = list(filter(None, all_records))  # csv.DictReader skips empty lines
-    if header is None or not records:
-        return []
-    # Positions of the empty lines, which still count when an error numbers a row.
-    skipped = [] if len(records) == len(all_records) else _empty_positions(all_records)
-    del all_records
-    width = len(header)
-    if width and len(set(header)) == width and set(map(len, records)) == {width}:
-        columns: dict[str, Column] = {
-            key: Factor.from_values(cells, typed=False)
-            for key, cells in zip(header, zip(*records, strict=True), strict=True)
-        }
-        table = Table(columns, len(records), row_numbers=record_row_numbers(len(records), skipped))
-        return drop_blank_rows(table, variants=variants, skipped=skipped)
-    # Empty or repeated headers, or ragged rows: build the dicts csv.DictReader would.
-    rows = [_dict_reader_row(header, record) for record in records]
-    if variants:
-        # The variant is the cell under the first key, as Table.from_rows reads it.
-        first = next(iter(rows[0]))
-        unnamed = [
-            i for i, row in enumerate(rows) if is_blank(row.get(first)) and not _is_blank_row(row)
-        ]
-        reject_unnamed_rows(first, unnamed, skipped)
-    kept = np.array([not _is_blank_row(row) for row in rows])
-    return NumberedRows(
-        [row for row, keep in zip(rows, kept, strict=True) if keep],
-        record_row_numbers(len(records), skipped)[kept],
-    )
-
-
-def _empty_positions(records: list[list[str]]) -> list[int]:
-    return [i for i, record in enumerate(records) if not record]
-
-
-def _read_mapped_records(
-    reader: Any, header: list[str] | None, roles: dict[str, str]
-) -> Sequence[dict[str, Any]]:
-    """The mapped columns of ``reader``'s records (see ``read_table``); blank lines are skipped."""
-    if header is None:
-        return []
-    picks = select_headers(header, roles)
-    width = len(header)
-    records: list[list[str]] = []
-    skipped: list[int] = []
-    for position, record in enumerate(reader):
-        if len(record) != width:
-            if all(map(is_blank, record)):
-                skipped.append(position)
-                continue
-            raise ValueError(
-                "With --columns every row needs one cell per header: "
-                f"line {reader.line_num} has {len(record)} cells but the header has {width}. "
-                "Quote any cell that contains a comma."
-            )
-        records.append(record)
     if not records:
         return []
     columns: dict[str, Column] = {
-        key: Factor.from_values([record[j] for record in records], typed=False)
-        for j, key in zip(picks, roles.values(), strict=True)
+        key: Factor.from_values([record[j] for record in records], typed=False) for j, key in picks
     }
     table = Table(columns, len(records), roles, record_row_numbers(len(records), skipped))
-    return drop_blank_rows(table, variants=True, skipped=skipped)
-
-
-def _dict_reader_row(header: list[str], record: list[str]) -> dict[Any, Any]:
-    """The dict ``csv.DictReader`` gives for ``record``: surplus cells under None, gaps None."""
-    row: dict[Any, Any] = dict(zip(header, record, strict=False))
-    if len(header) < len(record):
-        row[None] = record[len(header) :]
-    elif len(header) > len(record):
-        for key in header[len(record) :]:
-            row[key] = None
-    return row
+    return drop_blank_rows(table, variants=variants or roles is not None, skipped=skipped)
 
 
 _POSITIONAL_HINT = (
@@ -2216,11 +2185,17 @@ def _parse_duration_mapping(
     ignore_empty_keys: bool,
     key_label: str,
 ) -> dict[str, Any]:
-    row = {
-        str(k).strip().lower(): v
-        for k, v in raw.items()
-        if k is not None and (not ignore_empty_keys or str(k).strip() != "")
-    }
+    row: dict[str, Any] = {}
+    for k, v in raw.items():
+        if k is None or (ignore_empty_keys and str(k).strip() == ""):
+            continue
+        name = str(k).strip().lower()
+        if name in row:
+            raise ValueError(
+                f"Duration input names {key_label} {name!r} more than once (case and "
+                "surrounding spaces are ignored): keep one."
+            )
+        row[name] = v
     unknown = sorted(k for k in row if k not in _DURATION_FIELDS)
     if unknown:
         formatted = ", ".join(k if k else repr(k) for k in unknown)

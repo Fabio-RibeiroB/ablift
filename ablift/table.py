@@ -198,7 +198,7 @@ class Factor:
         keys: Sequence[Any] = list(map(_typed_key, values)) if typed else values
         try:
             first = dict.fromkeys(keys)
-        except TypeError:  # unhashable cells (csv.DictReader's surplus-cell lists): keep each
+        except TypeError:  # unhashable cells (lists from a library caller): keep each
             return cls(list(values), np.arange(len(values)))
         code_of = {key: i for i, key in enumerate(first)}
         codes = np.fromiter(map(code_of.__getitem__, keys), dtype=np.intp, count=len(values))
@@ -303,14 +303,6 @@ class Numbers:
 Column = Factor | Numbers
 
 
-class NumberedRows(list[dict[str, Any]]):
-    """Row dicts that remember each row's number in the file, as ``Table.row_numbers``."""
-
-    def __init__(self, rows: Iterable[dict[str, Any]], row_numbers: np.ndarray) -> None:
-        super().__init__(rows)
-        self.row_numbers = row_numbers
-
-
 class Table(Sequence[dict[str, Any]]):
     """An input table stored column by column."""
 
@@ -341,8 +333,7 @@ class Table(Sequence[dict[str, Any]]):
             # The variant column is read as row.get(name_col, ""), every other one as row.get(col).
             missing = "" if i == 0 else None
             columns[key] = Factor.from_values([row.get(key, missing) for row in rows], typed=True)
-        row_numbers = rows.row_numbers if isinstance(rows, NumberedRows) else None
-        return cls(columns, len(rows), row_numbers=row_numbers)
+        return cls(columns, len(rows))
 
     def __len__(self) -> int:
         return self.n_rows
@@ -442,6 +433,18 @@ def record_row_numbers(n_rows: int, skipped: Sequence[int]) -> np.ndarray:
     kept = np.ones(n_rows + len(skipped), dtype=bool)
     kept[list(skipped)] = False
     return np.flatnonzero(kept) + 2
+
+
+def reject_repeated_headers(header: Sequence[str]) -> None:
+    """Reject a header row that names a column twice, which a positional read cannot key.
+
+    Blank header cells name no column, so spreadsheet exports may leave several of them.
+    """
+    seen: set[str] = set()
+    for name in header:
+        if name.strip() and name in seen:
+            raise ValueError(f"The header repeats {name!r}: rename one of the two columns.")
+        seen.add(name)
 
 
 def drop_blank_rows(
