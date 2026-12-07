@@ -266,3 +266,94 @@ def test_state_file_with_duplicate_key_fails_cleanly(tmp_path: Path):
         ["analyze", "-", "--method", "sequential", "--state", str(state)], stdin=json.dumps(BASE)
     )
     _assert_clean_failure(result, "Duplicate JSON key 'a'")
+
+
+# --- issue #235: variant names normalised the same way on every input path ---
+
+
+def _two_arms(control: str, treatment: str) -> dict[str, Any]:
+    payload = copy.deepcopy(BASE)
+    payload["variants"][0]["name"] = control
+    payload["variants"][1]["name"] = treatment
+    return payload
+
+
+def test_analyze_strips_json_variant_names_issue_235():
+    result = _analyze(_two_arms("  control ", "t\t"), "--method", "fixed")
+    assert result.exit_code == 0, result.output
+    row = json.loads(result.stdout)["comparisons"][0]
+    assert (row["control"], row["treatment"]) == ("control", "t")
+
+
+def test_analyze_rejects_names_equal_after_stripping_issue_235():
+    _assert_clean_failure(
+        _analyze(_two_arms(" control", "control"), "--method", "fixed"),
+        "Duplicate variant name",
+    )
+
+
+@pytest.mark.parametrize(
+    ("control", "treatment"),
+    [("New_Checkout", "new_checkout"), ("café", "café")],
+)
+def test_analyze_rejects_names_differing_only_by_case_or_unicode_form_issue_235(control, treatment):
+    result = _analyze(_two_arms(control, treatment), "--method", "fixed")
+    _assert_clean_failure(result, "differ only by case or Unicode form")
+    assert "rename" in result.output
+
+
+def test_analyze_rejects_control_characters_in_names_issue_235():
+    _assert_clean_failure(
+        _analyze(_two_arms("control", "t\u0000x"), "--method", "fixed"),
+        "control character",
+    )
+
+
+def test_csv_names_differing_only_by_case_are_rejected_issue_235(tmp_path: Path):
+    csv_file = tmp_path / "arms.csv"
+    csv_file.write_text(
+        "variant,visitors,conversions\ncontrol,1000,50\nNew_Checkout,1000,60\nnew_checkout,1000,55\n",
+        encoding="utf-8",
+    )
+    result = _run(["analyze", str(csv_file), "--method", "fixed"])
+    _assert_clean_failure(result, "differ only by case or Unicode form")
+
+
+@pytest.mark.parametrize("key", [" control", "control"])
+def test_expected_split_keys_are_stripped_like_variant_names_issue_235(key):
+    payload = _two_arms(" control", "t")
+    payload["expected_split"] = {key: 1, "t ": 1}
+    result = _analyze(payload, "--method", "fixed")
+    assert result.exit_code == 0, result.output
+
+
+def test_expected_split_keys_equal_after_stripping_are_rejected_issue_235():
+    payload = _two_arms("control", "t")
+    payload["expected_split"] = {"control": 1, " control": 9, "t": 1}
+    _assert_clean_failure(_analyze(payload, "--method", "fixed"), "Duplicate variant name")
+
+
+@pytest.mark.parametrize(
+    ("visitors", "message"),
+    [
+        ({"control": 500, " control": 600}, "Duplicate variant name"),
+        ({"control": 500, "Control": 600}, "differ only by case or Unicode form"),
+        ({"control": 500, "t\u0000x": 600}, "control character"),
+        ({"control": 500, " ": 600}, "non-empty"),
+    ],
+)
+def test_srm_applies_the_variant_name_rules_issue_235(visitors, message):
+    result = _run(["srm", "--input", "-"], stdin=json.dumps({"visitors": visitors}))
+    _assert_clean_failure(result, message)
+
+
+def test_srm_visitors_flag_rejects_names_differing_only_by_case_issue_235():
+    result = _run(["srm", "--visitors", "control=500,Control=600"])
+    assert result.exit_code == 2, result.output
+    assert "differ only by case or Unicode form" in result.output
+
+
+def test_srm_strips_json_names_to_match_expected_split_issue_235():
+    request = {"visitors": {" control": 500, "t": 600}, "expected_split": {"control ": 1, "t": 1}}
+    result = _run(["srm", "--input", "-"], stdin=json.dumps(request))
+    assert result.exit_code == 0, result.output

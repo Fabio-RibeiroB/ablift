@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import csv
 import math
+import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, overload
 
@@ -101,6 +102,39 @@ def is_blank(value: Any) -> bool:
 def variant_name(value: Any) -> str:
     """The variant a name cell holds; "" (none) for an empty cell, such as None from XLSX."""
     return "" if value is None else str(value).strip()
+
+
+def check_arm_name(name: str, label: str = "") -> None:
+    if any(unicodedata.category(ch) == "Cc" for ch in name):
+        raise ValueError(f"{label}variant name {name!r} contains a control character; remove it.")
+
+
+def check_distinct_arms(names: Sequence[str]) -> None:
+    """Reject names that repeat, or that differ only by case or Unicode form."""
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        raise ValueError(
+            f"Duplicate variant name(s): {', '.join(map(repr, duplicates))}. "
+            "Each variant needs a unique name; aggregate repeated rows first."
+        )
+    by_key: dict[str, list[str]] = {}
+    for name in names:
+        by_key.setdefault(unicodedata.normalize("NFC", name).casefold(), []).append(name)
+    clashes = [group for group in by_key.values() if len(group) > 1]
+    if clashes:
+        raise ValueError(
+            "Variant names differ only by case or Unicode form: "
+            + "; ".join(" vs ".join(map(repr, group)) for group in clashes)
+            + ". These read as the same arm: rename them so they differ in more than case "
+            "or accents, or merge them if they are one arm."
+        )
+
+
+def strip_name_keys(mapping: Mapping[Any, Any]) -> dict[str, Any]:
+    """A mapping keyed by variant name, with each key read as ``variant_name`` reads it."""
+    names = [variant_name(key) for key in mapping]
+    check_distinct_arms(names)
+    return dict(zip(names, mapping.values(), strict=True))
 
 
 def is_present(value: Any) -> bool:

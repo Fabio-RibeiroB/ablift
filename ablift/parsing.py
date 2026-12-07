@@ -38,7 +38,13 @@ from .stats import (
     sum_of_squares_is_feasible,
     validate_ratio_aggregates,
 )
-from .table import UsageOptionError
+from .table import (
+    UsageOptionError,
+    check_arm_name,
+    check_distinct_arms,
+    strip_name_keys,
+    variant_name,
+)
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio", "quantile"}
 _METRICS_TEXT = "'conversion_rate', 'arpu', 'ratio', or 'quantile'"
@@ -143,10 +149,18 @@ def _as_int_if_integral(value: Any) -> Any:
     return value
 
 
+def _with_variant_name(row: Any) -> Any:
+    """A JSON variant row with its name stripped, the ``variant_name`` rule CSV and XLSX use."""
+    if isinstance(row, dict) and isinstance(row.get("name"), str):
+        return {**row, "name": variant_name(row["name"])}
+    return row
+
+
 def _check_variant_fields(variant: VariantInput, label: str, *, conversions: bool) -> None:
     """The field types the schema promises, checked before any arithmetic on them."""
     if not isinstance(variant.name, str) or not variant.name.strip():
         raise ValueError(f"{label}variant name must be a non-empty string, got {variant.name!r}.")
+    check_arm_name(variant.name, label)
     if not _is_count(variant.visitors):
         raise ValueError(
             f"{label}visitors must be a positive integer for {variant.name}, "
@@ -222,7 +236,7 @@ def _parse_submetric_variants(
     for row in raw_variants:
         if not isinstance(row, dict):
             raise ValueError(f"{label} variants entries must be JSON objects.")
-        row_copy: dict[str, Any] = dict(row)
+        row_copy: dict[str, Any] = _with_variant_name(row)
         name = row_copy.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"{label} variant entry requires a non-empty string 'name'.")
@@ -484,7 +498,7 @@ def _parse_strata(
         for row in raw_variants:
             if not isinstance(row, dict):
                 raise ValueError(f"Stratum {s_name!r} variants entries must be JSON objects.")
-            row_copy: dict[str, Any] = dict(row)
+            row_copy: dict[str, Any] = _with_variant_name(row)
             v_name = row_copy.get("name")
             if not isinstance(v_name, str) or not v_name.strip():
                 raise ValueError(
@@ -670,6 +684,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             raise ValueError("'variants' must be a list.")
         if primary_metric == "quantile":
             raw_variants = _with_quantile_visitors(raw_variants)
+        raw_variants = [_with_variant_name(row) for row in raw_variants]
         variants = [VariantInput(**row) for row in raw_variants]
         if primary_metric == "conversion_rate":
             for row in raw_variants:
@@ -737,6 +752,10 @@ def _parse_payload(payload: dict) -> AnalysisInput:
                 s_name, s_metric, s_variants, row.get("sequential_tau"), row.get("quantile")
             )
         )
+
+    expected_split = payload.get("expected_split")
+    if isinstance(expected_split, dict):
+        expected_split = strip_name_keys(expected_split)
 
     decision_policy_payload = payload.get("decision_policy")
     threshold_payload = payload.get("decision_thresholds")
@@ -825,7 +844,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         random_seed=DEFAULT_RANDOM_SEED if random_seed is None else random_seed,
         samples=DEFAULT_SAMPLES if samples is None else samples,
         input_interpretation=input_interpretation,
-        expected_split=payload.get("expected_split"),
+        expected_split=expected_split,
         look_id=look_id,
         priors=priors,
         rope=rope,
@@ -1238,12 +1257,7 @@ def validate_input(inp: AnalysisInput) -> None:
     for variant in inp.variants:
         _check_variant_fields(variant, "", conversions=True)
     names = [v.name for v in inp.variants]
-    duplicates = sorted({n for n in names if names.count(n) > 1})
-    if duplicates:
-        raise ValueError(
-            f"Duplicate variant name(s): {', '.join(map(repr, duplicates))}. "
-            "Each variant needs a unique name; aggregate repeated rows first."
-        )
+    check_distinct_arms(names)
 
     controls = [v for v in inp.variants if v.is_control]
     if len(controls) != 1:
