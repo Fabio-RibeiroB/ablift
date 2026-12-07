@@ -25,6 +25,7 @@ from .state import (
     StateError,
     _is_int,
     _is_str_list,
+    treatments_mismatch,
 )
 
 if TYPE_CHECKING:
@@ -82,6 +83,25 @@ class BayesianLookHistory(LookHistory):
                 "inputs are named after the file; pass --experiment-name). Use one state file "
                 "per experiment."
             )
+        changed = self._arm_changes(inp)
+        if changed:
+            raise StateError(
+                f"This look does not continue the Bayesian experiment in {self.path}: "
+                f"{changed}. Use one state file per experiment."
+            )
+
+    def _arm_changes(self, inp: AnalysisInput) -> str | None:
+        """How this look's arms differ from the first recorded look's, or None."""
+        from .table import variant_name  # here: table imports numpy, this module stays light
+
+        # Re-read as input names are: ablift 0.8.0 recorded JSON names unstripped.
+        recorded = {variant_name(name) for name in self.looks[0]["visitors"]}
+        control = next(v.name for v in inp.variants if v.is_control)
+        if control in recorded:
+            return treatments_mismatch(recorded - {control}, inp)
+        # The ledger does not say which arm was the control, so list every arm.
+        now = sorted(v.name for v in inp.variants)
+        return f"arms: {sorted(recorded)} in the state file, {now} now"
 
     def repeated(self, input_hash: str) -> bool:
         """Whether a recorded look analyzed another payload than ``input_hash``'s."""

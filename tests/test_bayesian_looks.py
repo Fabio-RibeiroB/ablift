@@ -243,6 +243,69 @@ class TestStateFilesDoNotCross:
         assert "'checkout_exp' in the state file, 'pricing_exp' now" in result.output
         assert state.read_text(encoding="utf-8") == before
 
+    @pytest.mark.parametrize(
+        ("first", "second", "expected"),
+        [
+            (["treatment"], ["variant_b"], "['treatment'] in the state file, ['variant_b'] now"),
+            (
+                ["treatment"],
+                ["treatment", "variant_b"],
+                "['treatment'] in the state file, ['treatment', 'variant_b'] now",
+            ),
+            (
+                ["treatment", "variant_b"],
+                ["treatment"],
+                "['treatment', 'variant_b'] in the state file, ['treatment'] now",
+            ),
+        ],
+        ids=["renamed", "added", "removed"],
+    )
+    def test_changed_arms_are_rejected(
+        self, first: list[str], second: list[str], expected: str, tmp_path: Path
+    ):
+        def arms(names: list[str], visitors: int) -> dict[str, Any]:
+            variants = [{"name": "control", "visitors": visitors, "conversions": 800}]
+            variants[0]["is_control"] = True
+            for n in names:
+                variants.append(
+                    {"name": n, "visitors": visitors, "conversions": 850, "is_control": False}
+                )
+            return _payload(variants=variants)
+
+        state = tmp_path / "exp.bayes.json"
+        src = _write(tmp_path, "a.json", arms(first, 20000))
+        assert _run(src, "--state", str(state)).exit_code == 0
+        before = state.read_text(encoding="utf-8")
+
+        result = _run(_write(tmp_path, "b.json", arms(second, 21000)), "--state", str(state))
+        assert result.exit_code == 1, result.output
+        assert f"treatments: {expected}" in result.output
+        assert state.read_text(encoding="utf-8") == before
+
+    def test_a_renamed_control_is_not_reported_as_a_treatment(self, tmp_path: Path):
+        state = tmp_path / "exp.bayes.json"
+        assert _run(_write(tmp_path, "a.json", _payload()), "--state", str(state)).exit_code == 0
+        before = state.read_text(encoding="utf-8")
+
+        renamed = _payload(21000)
+        renamed["variants"][0]["name"] = "baseline"
+        result = _run(_write(tmp_path, "b.json", renamed), "--state", str(state))
+        assert result.exit_code == 1, result.output
+        expected = "['control', 'treatment'] in the state file, ['baseline', 'treatment'] now"
+        assert f"arms: {expected}" in result.output
+        assert state.read_text(encoding="utf-8") == before
+
+    def test_unstripped_names_in_an_older_ledger_are_the_same_arms(self, tmp_path: Path):
+        state = tmp_path / "exp.bayes.json"
+        assert _run(_write(tmp_path, "a.json", _payload()), "--state", str(state)).exit_code == 0
+        # ablift 0.8.0 recorded JSON variant names as written, padding included.
+        ledger = json.loads(state.read_text(encoding="utf-8"))
+        ledger["looks"][0]["visitors"] = {" control": 20000, "treatment ": 20000}
+        state.write_text(json.dumps(ledger), encoding="utf-8")
+
+        later = _run(_write(tmp_path, "b.json", _payload(21000)), "--state", str(state))
+        assert FLAG in _flags(later)
+
     def test_engine_rejects_a_bayesian_history_for_another_method(self, tmp_path: Path):
         history = BayesianLookHistory.load(str(tmp_path / "missing.json"))
         sequential = {**_payload(), "method": "sequential"}
