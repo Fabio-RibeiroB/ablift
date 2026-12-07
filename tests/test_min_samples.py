@@ -34,10 +34,10 @@ class MinimumSamplesTests(unittest.TestCase):
         return CliRunner().invoke(cli, ["analyze", *args])
 
     def assert_rejected(self, result):
-        self.assertEqual(result.exit_code, 2, result.output)
+        self.assertEqual(result.exit_code, 1, result.output)
         self.assertIn("1,000", result.output)
 
-    def test_flag_below_minimum_exits_2(self):
+    def test_flag_below_minimum_exits_1(self):
         for n in ("1", "999"):
             with self.subTest(n=n):
                 self.assert_rejected(
@@ -48,11 +48,11 @@ class MinimumSamplesTests(unittest.TestCase):
         result = self.invoke("in.csv", "--method", "bayesian", "--samples", "1000")
         self.assertEqual(result.exit_code, 0, result.output)
 
-    def test_json_payload_below_minimum_exits_2(self):
+    def test_json_payload_below_minimum_exits_1(self):
         (self.dir / "in.json").write_text(json.dumps(PAYLOAD | {"samples": 2}), encoding="utf-8")
         self.assert_rejected(self.invoke("--input", "in.json"))
 
-    def test_pyproject_below_minimum_exits_2(self):
+    def test_pyproject_below_minimum_exits_1(self):
         (self.dir / "pyproject.toml").write_text("[tool.ablift]\nsamples = 10\n", encoding="utf-8")
         self.assert_rejected(self.invoke("in.csv", "--method", "bayesian"))
 

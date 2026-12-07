@@ -871,16 +871,22 @@ class CliConfigAndReportingTests(unittest.TestCase):
         self.assertEqual(res_asym.exit_code, 0, res_asym.output)
         self.assertEqual(json.loads(res_asym.stdout)["analysis_settings"]["rope"], [-0.002, 0.01])
 
-        # Usage errors (exit 2)
+        # Flag conflicts / inapplicable flags (exit 2)
         for bad_args in (
             ["--method", "fixed", "--prior-beta", "2,18"],
             ["--method", "bayesian", "--prior-beta", "2,18", "--prior-nig", "0,1,2,10"],
+        ):
+            r = self.runner.invoke(cli, ["analyze", "-", "--no-config", *bad_args], input=conv_csv)
+            self.assertEqual(r.exit_code, 2, f"{bad_args}: {r.output}")
+
+        # Out-of-range parsed values (exit 1)
+        for bad_args in (
             ["--method", "bayesian", "--prior-beta", "0,18"],
             ["--method", "bayesian", "--rope=-0.01"],
             ["--method", "bayesian", "--rope", "0.02,0.01"],
         ):
             r = self.runner.invoke(cli, ["analyze", "-", "--no-config", *bad_args], input=conv_csv)
-            self.assertEqual(r.exit_code, 2, f"{bad_args}: {r.output}")
+            self.assertEqual(r.exit_code, 1, f"{bad_args}: {r.output}")
 
     def test_config_dual_priors_filtering_and_precedence(self):
         toml_body = (

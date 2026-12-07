@@ -509,7 +509,7 @@ def test_cli_reads_mapped_csv_stdin_and_xlsx(tmp_path):
 @pytest.mark.parametrize(
     ("args", "code", "message"),
     [
-        (["--alpha", "2"], 2, "--alpha"),
+        (["--alpha", "2"], 1, "--alpha"),
         (["--columns", "unit=nope"], 2, "nope"),
     ],
 )

@@ -751,7 +751,7 @@ def _load_analysis_payload(
         if folds is None:
             return
         if isinstance(folds, bool) or not isinstance(folds, int) or folds < 2:
-            raise UsageOptionError(f"--cuped-folds must be an integer >= 2, got {folds!r}.")
+            raise ValueError(f"--cuped-folds must be an integer >= 2, got {folds!r}.")
         has_cov_in_mapping = mapping is not None and any(
             role == "covariate" or role.startswith("covariate_") for role in mapping.roles
         )

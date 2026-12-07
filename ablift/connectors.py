@@ -1104,7 +1104,7 @@ def _build_payload_from_row_level(
     cuped_folds = defaults.get("cuped_folds")
     if cuped_folds is not None:
         if isinstance(cuped_folds, bool) or not isinstance(cuped_folds, int) or cuped_folds < 2:
-            raise UsageOptionError(f"--cuped-folds must be an integer >= 2, got {cuped_folds!r}.")
+            raise ValueError(f"--cuped-folds must be an integer >= 2, got {cuped_folds!r}.")
         if stratum_column is not None:
             raise UsageOptionError(
                 "Stratified analysis (--stratum-column) cannot be combined with CUPED "
@@ -2236,11 +2236,9 @@ def _parse_duration_expected_split(value: Any) -> list[float] | None:
             return None
         parts = [part.strip() for part in text.split(",")]
         if any(not part for part in parts):
-            raise UsageOptionError(
-                f"Malformed expected_split {value!r}: empty entry between commas."
-            )
+            raise ValueError(f"Malformed expected_split {value!r}: empty entry between commas.")
         if any("=" in part for part in parts):
-            raise UsageOptionError(
+            raise ValueError(
                 f"Invalid expected_split {value!r}: duration expected_split takes positional "
                 "comma-separated positive weights in variant order (control first), "
                 "not name=weight pairs."
@@ -2249,7 +2247,7 @@ def _parse_duration_expected_split(value: Any) -> list[float] | None:
         for part in parts:
             weight = parse_number(part)
             if weight is None or weight <= 0:
-                raise UsageOptionError(
+                raise ValueError(
                     f"Invalid weight {part!r} in expected_split: must be a finite positive number."
                 )
             weights.append(weight)
@@ -2257,22 +2255,22 @@ def _parse_duration_expected_split(value: Any) -> list[float] | None:
 
     if isinstance(value, list):
         if not value:
-            raise UsageOptionError("Field 'expected_split' cannot be empty.")
+            raise ValueError("Field 'expected_split' cannot be empty.")
         weights = []
         for idx, item in enumerate(value):
             if isinstance(item, bool) or not isinstance(item, (int, float)):
-                raise UsageOptionError(
+                raise ValueError(
                     f"Field 'expected_split[{idx}]' must be a positive number, got {item!r}."
                 )
             weight = parse_number(item)
             if weight is None or weight <= 0:
-                raise UsageOptionError(
+                raise ValueError(
                     f"Field 'expected_split[{idx}]' must be a finite positive number, got {item!r}."
                 )
             weights.append(weight)
         return weights
 
-    raise UsageOptionError(
+    raise ValueError(
         "Field 'expected_split' must be a list of positive weights or comma-separated numbers "
         f"(e.g. [0.9, 0.1] or '0.9,0.1'), got {value!r}."
     )

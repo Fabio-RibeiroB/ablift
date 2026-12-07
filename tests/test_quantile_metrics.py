@@ -399,7 +399,7 @@ def test_cli_row_level_quantile_primary_metric() -> None:
 @pytest.mark.parametrize(
     ("extra", "code", "message"),
     [
-        (["--quantile", "1.5"], 2, "--quantile must be strictly between 0 and 1"),
+        (["--quantile", "1.5"], 1, "--quantile must be strictly between 0 and 1"),
         (["--quantile", "0.95", "--winsorize", "0.99"], 2, "only supported for row-level ARPU"),
         ([], 1, r"requires 'quantile' \(--quantile on the command line\)"),
     ],

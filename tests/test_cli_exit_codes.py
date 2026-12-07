@@ -103,3 +103,82 @@ def test_input_path_that_is_a_directory_is_a_usage_error(args: list[str], tmp_pa
     assert result.exit_code == 2, result.output
     assert "is a directory" in result.output
     assert "Traceback" not in result.output
+
+
+GEO_PANEL = str(Path(__file__).resolve().parents[1] / "examples" / "geo_panel.csv")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["analyze", CHECKOUT, "--method", "bayesian", "--samples", "100"],
+        ["analyze", CHECKOUT, "--method", "bayesian", "--rope", "0.5,0.1"],
+        ["analyze", CHECKOUT, "--method", "fixed", "--winsorize", "0.2"],
+        ["analyze", CHECKOUT, "--method", "fixed", "--look-id", "   "],
+        ["did", GEO_PANEL, "--alpha", "1.5"],
+        ["srm", "--visitors", "100,-5"],
+        ["srm", "--visitors", "100,100", "--expected-split", "1,1,1"],
+        [
+            "duration",
+            "--method",
+            "fixed",
+            "--baseline-rate",
+            "0.04",
+            "--relative-mde",
+            "0.05",
+            "--daily-traffic",
+            "50000",
+            "--expected-split",
+            "1,1,1",
+        ],
+        [
+            "power",
+            "--method",
+            "fixed",
+            "--baseline-rate",
+            "0.04",
+            "--n-total",
+            "20000",
+            "--relative-mde",
+            "0.05",
+            "--expected-split",
+            "0.5,0.3,0.2",
+        ],
+    ],
+    ids=[
+        "analyze-samples",
+        "analyze-rope",
+        "analyze-winsorize",
+        "analyze-look-id",
+        "did-alpha",
+        "srm-negative-count",
+        "srm-split-length",
+        "duration-split-length",
+        "power-split-length",
+    ],
+)
+def test_out_of_range_values_exit_one_across_commands(args: list[str]) -> None:
+    assert_clean_failure(invoke(args), 1)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"method": "bogus", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}',
+        '{"method": "fixed", "metric": "bogus", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}',
+        '{"method": "fixed", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000, "expected_split": [0.5, 0.3, 0.2]}',
+        '{"method": "fixed", "baseline_rate": 0.04}',
+        '{"baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}',
+    ],
+    ids=[
+        "unknown-method",
+        "unknown-metric",
+        "bad-split",
+        "missing-assumptions",
+        "missing-method",
+    ],
+)
+def test_duration_input_file_content_errors_exit_one(payload: str, tmp_path: Path) -> None:
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(payload, encoding="utf-8")
+    assert_clean_failure(invoke(["duration", "--input", str(scenario)]), 1)

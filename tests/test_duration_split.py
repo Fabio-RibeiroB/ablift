@@ -333,8 +333,8 @@ def test_duration_and_power_round_trip_with_split(
         "1e300,1e-300",
     ],
 )
-def test_cli_bad_splits_exit_code_2(bad_split: str) -> None:
-    """Bad --expected-split values are clean usage errors (exit code 2) for duration and power."""
+def test_cli_bad_splits_exit_code_1(bad_split: str) -> None:
+    """Bad --expected-split values are clean value errors (exit code 1) for duration and power."""
     runner = CliRunner()
     dur = runner.invoke(
         cli,
@@ -352,7 +352,7 @@ def test_cli_bad_splits_exit_code_2(bad_split: str) -> None:
             bad_split,
         ],
     )
-    assert dur.exit_code == 2, f"duration({bad_split!r}): {dur.output}"
+    assert dur.exit_code == 1, f"duration({bad_split!r}): {dur.output}"
 
     pwr = runner.invoke(
         cli,
@@ -370,7 +370,7 @@ def test_cli_bad_splits_exit_code_2(bad_split: str) -> None:
             bad_split,
         ],
     )
-    assert pwr.exit_code == 2, f"power({bad_split!r}): {pwr.output}"
+    assert pwr.exit_code == 1, f"power({bad_split!r}): {pwr.output}"
 
 
 def test_cli_power_flag_usage_errors() -> None:
@@ -449,7 +449,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
     assert override_out["assumptions"]["expected_split"] == [0.9, 0.1]
     assert len(override_out["n_by_variant"]) == 2
 
-    # Bad expected_split in JSON input exits with code 2
+    # Bad expected_split in JSON input exits with code 1
     bad_json = json.dumps(
         {
             "method": "fixed",
@@ -460,7 +460,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
         }
     )
     bad_res = runner.invoke(cli, ["duration", "--input", "-"], input=bad_json)
-    assert bad_res.exit_code == 2, bad_res.output
+    assert bad_res.exit_code == 1, bad_res.output
 
     wrong_len_json = json.dumps(
         {
@@ -473,7 +473,7 @@ def test_cli_duration_input_files_with_expected_split(tmp_path: Path) -> None:
         }
     )
     wrong_len_res = runner.invoke(cli, ["duration", "--input", "-"], input=wrong_len_json)
-    assert wrong_len_res.exit_code == 2, wrong_len_res.output
+    assert wrong_len_res.exit_code == 1, wrong_len_res.output
 
 
 def test_round_trip_regression_80_10_10_keeps_extra_users_on_small_arms() -> None:

@@ -447,7 +447,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
                 res = self.run_cli(["duration", *args])
                 self.assertEqual(res.exit_code, 2, res.output)
 
-    def test_rejected_file_combinations_exit_2(self):
+    def test_rejected_file_combinations_exit_1(self):
         # Both baseline_sd and baseline_cv in file
         both_csv = self.write(
             "both.csv",
@@ -455,7 +455,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
             "arpu,10,20,2,0.05,50000\n",
         )
         res = self.run_cli(["duration", "--input", both_csv])
-        self.assertEqual(res.exit_code, 2, res.output)
+        self.assertEqual(res.exit_code, 1, res.output)
 
         # baseline_rate in an arpu file
         mixed_csv = self.write(
@@ -464,7 +464,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
             "arpu,0.04,10,20,0.05,50000\n",
         )
         res = self.run_cli(["duration", "--input", mixed_csv])
-        self.assertEqual(res.exit_code, 2, res.output)
+        self.assertEqual(res.exit_code, 1, res.output)
 
         # baseline_mean in a conversion_rate file
         conv_bad = self.write(
@@ -472,7 +472,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
             "baseline_rate,baseline_mean,relative_mde,daily_traffic\n0.04,10,0.05,50000\n",
         )
         res = self.run_cli(["duration", "--input", conv_bad])
-        self.assertEqual(res.exit_code, 2, res.output)
+        self.assertEqual(res.exit_code, 1, res.output)
 
         # Unknown metric in file
         bad_metric = self.write(
@@ -480,7 +480,7 @@ class ArpuDurationCliAndConnectorTests(unittest.TestCase):
             "metric,baseline_mean,baseline_sd,relative_mde,daily_traffic\nrevenue,10,20,0.05,50000\n",
         )
         res = self.run_cli(["duration", "--input", bad_metric])
-        self.assertEqual(res.exit_code, 2, res.output)
+        self.assertEqual(res.exit_code, 1, res.output)
 
     def test_invalid_numeric_arpu_flags_exit_1(self):
         cases = [

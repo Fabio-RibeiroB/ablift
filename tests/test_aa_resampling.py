@@ -298,17 +298,17 @@ def test_cuped_and_winsorize_run_in_every_resample(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("extra", "message"),
+    ("extra", "code", "message"),
     [
-        (["--aa-resamples", "200"], "--aa-resamples requires --aa"),
-        (["--aa", "--aa-resamples", "99"], "must be an integer >= 100"),
+        (["--aa-resamples", "200"], 2, "--aa-resamples requires --aa"),
+        (["--aa", "--aa-resamples", "99"], 1, "must be an integer >= 100"),
     ],
 )
-def test_usage_errors(tmp_path, extra, message):
+def test_usage_errors(tmp_path, extra, code, message):
     res = CliRunner().invoke(
         cli, ["analyze", "--no-config", _revenue_csv(tmp_path, n=200), "--method", "fixed", *extra]
     )
-    assert res.exit_code == 2
+    assert res.exit_code == code
     assert message in res.output
 
 
