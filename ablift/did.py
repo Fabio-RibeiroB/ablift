@@ -25,7 +25,7 @@ import numpy as np
 from .frequentist import student_t_ppf, student_t_two_sided_p
 from .models import SCHEMA_VERSION
 from .stats import _krishnamoorthy_yu_df, f_survival
-from .table import UsageOptionError, to_finite_float, variant_name
+from .table import UsageOptionError, parse_number, variant_name
 
 PANEL_ROLES = ("unit", "period", "outcome", "treated")
 
@@ -56,10 +56,7 @@ def _treated_flag(value: Any, where: str) -> bool:
     words = {**_TREATED_WORDS, **_UNTREATED_WORDS}
     if text in words:
         return words[text]
-    try:
-        number = float(text)
-    except ValueError:
-        number = math.nan
+    number = parse_number(text)
     if number in (0.0, 1.0):
         return number == 1.0
     raise ValueError(f"'treated' must be 0 or 1 (or true/false) {where}, got {value!r}.")
@@ -73,13 +70,9 @@ def _period_text(value: Any) -> str:
 
 def _period_keys(labels: Sequence[str]) -> list[Any]:
     """Sort keys for period labels: all finite numbers, or all ISO 8601 dates or datetimes."""
-    try:
-        numbers = [float(label) for label in labels]
-    except ValueError:
-        pass
-    else:
-        if all(map(math.isfinite, numbers)):
-            return numbers
+    numbers = [parse_number(label) for label in labels]
+    if None not in numbers:
+        return numbers
     try:
         stamps = [datetime.fromisoformat(label) for label in labels]
     except ValueError:
@@ -114,7 +107,13 @@ def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -
         label = _period_text(row.get(columns["period"]))
         if not unit or not label:
             raise ValueError(f"'unit' and 'period' must not be blank {where}.")
-        value = to_finite_float(row.get(columns["outcome"]), f"'outcome' {where}")
+        cell = row.get(columns["outcome"])
+        value = parse_number(cell)
+        if value is None:
+            raise ValueError(
+                f"'outcome' (column {columns['outcome']!r}) must be a finite number {where}, "
+                f"got {cell!r}."
+            )
         if abs(value) > _MAX_MAGNITUDE:
             raise ValueError(f"'outcome' {where} is larger than {_MAX_MAGNITUDE:g} in magnitude.")
         units.append(unit)
