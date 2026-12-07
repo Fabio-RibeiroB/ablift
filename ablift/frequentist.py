@@ -28,6 +28,7 @@ from .stats import (
     e_bh_adjusted_p_values,
     e_value_threshold,
     fieller_interval,
+    normal_two_sided_p,
     quantile_and_variance,
     welch_fieller_df,
 )
@@ -584,7 +585,7 @@ def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, floa
     se = math.sqrt(var)
 
     z = (p2 - p1) / se
-    p_value = 2 * (1 - NormalDist().cdf(abs(z)))
+    p_value = normal_two_sided_p(z)
 
     unpooled_se = math.sqrt((p1 * (1 - p1) / n1) + (p2 * (1 - p2) / n2))
 

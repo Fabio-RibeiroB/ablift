@@ -225,6 +225,20 @@ def ratio_mean_and_var(
     return float(ratio), float(max(delta_var, 0.0))
 
 
+def normal_sf(z: float) -> float:
+    """Upper-tail probability ``P(Z >= z)`` of a standard normal.
+
+    Uses ``erfc`` so the result keeps full relative precision far into the tail, where
+    ``1 - cdf(z)`` cancels to 0.0 (from about ``z = 8.3``).
+    """
+    return 0.5 * math.erfc(z / math.sqrt(2.0))
+
+
+def normal_two_sided_p(z: float) -> float:
+    """Two-sided p-value ``P(|Z| >= |z|)`` of a standard normal statistic."""
+    return math.erfc(abs(z) / math.sqrt(2.0))
+
+
 def delta_ratio_z_test(
     control_ratio: float,
     control_var: float,
@@ -243,7 +257,7 @@ def delta_ratio_z_test(
         return 0.0, None, 0.0
     se = math.sqrt(total_var)
     z_stat = diff / se
-    raw_p = 2.0 * (1.0 - NormalDist().cdf(abs(z_stat)))
+    raw_p = normal_two_sided_p(z_stat)
     return float(raw_p), float(z_stat), float(se)
 
 
@@ -1237,7 +1251,7 @@ def _adjust_univariate(
                 raw_p = 1.0 if abs(diff_x) <= shift else 0.0
             else:
                 z = diff_x / math.sqrt(se_x_sq)
-                raw_p = 2.0 * (1.0 - NormalDist().cdf(abs(z)))
+                raw_p = normal_two_sided_p(z)
             adj_p = min(1.0, raw_p * n_treat)
             min_balance_p = min(min_balance_p, adj_p)
 
@@ -1596,7 +1610,6 @@ def _multivariate_balance_diagnostics(
     cn, cx_sxx, cx_tol = control.n, control.s_xx, control.x_tol
     c_cov_mean = cx_sxx / (cn * (cn - 1))
     n_treat = len(treatments)
-    nd = NormalDist()
 
     for treatment in treatments:
         tn, tx_sxx, tx_tol = treatment.n, treatment.s_xx, treatment.x_tol
@@ -1622,7 +1635,7 @@ def _multivariate_balance_diagnostics(
                 raw_pj = 1.0 if abs(diff_j) <= float(mean_tol[j]) else 0.0
             else:
                 z = diff_j / math.sqrt(float(diag_v[j]))
-                raw_pj = 2.0 * (1.0 - nd.cdf(abs(z)))
+                raw_pj = normal_two_sided_p(z)
             per_cov_p[j] = min(per_cov_p[j], min(1.0, raw_pj * n_treat))
 
         # Joint balance test on non-constant covariates; constant covariates with
@@ -1676,7 +1689,7 @@ def _multivariate_balance_diagnostics(
                                 ]
                             )
                         if df_v == 1:
-                            raw_joint = 2.0 * (1.0 - nd.cdf(math.sqrt(max(wald_stat, 0.0))))
+                            raw_joint = normal_two_sided_p(math.sqrt(max(wald_stat, 0.0)))
                         else:
                             # nu > df_v - 1 holds for both choices of nu.
                             df2 = nu - df_v + 1

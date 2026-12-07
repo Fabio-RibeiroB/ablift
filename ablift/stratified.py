@@ -47,6 +47,7 @@ from .stats import (
     default_sequential_tau,
     e_bh_adjusted_p_values,
     e_value_threshold,
+    normal_two_sided_p,
     validate_ratio_aggregates,
 )
 
@@ -367,7 +368,7 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                         raw_p, stat, ci = 0.0, None, (diff, diff)
                 else:
                     z_stat = diff / se_strat
-                    raw_p = math.erfc(abs(z_stat) / math.sqrt(2.0))
+                    raw_p = normal_two_sided_p(z_stat)
                     stat = z_stat
                     ci = (diff - z_crit * se_strat, diff + z_crit * se_strat)
             else:
@@ -570,7 +571,7 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                                 raw_p, c_stat, c_ci = 0.0, None, (contrast_val, contrast_val)
                         else:
                             z_val = contrast_val / se_int
-                            raw_p = math.erfc(abs(z_val) / math.sqrt(2.0))
+                            raw_p = normal_two_sided_p(z_val)
                             c_stat = z_val
                             c_ci = (
                                 contrast_val - z_pair * se_int,

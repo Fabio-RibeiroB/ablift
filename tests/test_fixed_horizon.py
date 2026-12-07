@@ -175,8 +175,10 @@ class FixedHorizonConversionTests(unittest.TestCase):
                 assert comp.test_statistic is not None and comp.p_value is not None
                 self.assertAlmostEqual(comp.test_statistic, float(ref_z), places=9)
                 self.assertEqual(comp.significant, bool(ref_p <= 0.05))
-                if ref_p > 1e-15:
-                    self.assertAlmostEqual(comp.p_value, float(ref_p), places=10)
+                # Relative, not absolute: the 1e12 case has p ~ 1.8e-74, which once
+                # underflowed to 0.0 (#234).
+                self.assertGreater(comp.p_value, 0.0)
+                self.assertLess(abs(comp.p_value - float(ref_p)), 1e-9 * float(ref_p))
 
     def test_zero_conversion_edge_case(self):
         result = analyze(
