@@ -2229,8 +2229,9 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "items": {"type": "string"},
                 "description": (
                     "Experiment and data-quality risk flags (always present, possibly empty, even when "
-                    "recommendation is null). Flags meaning the data is broken, such as "
-                    "'srm_detected', 'covariate_imbalance' and 'covariate_leakage_suspected' "
+                    "recommendation is null). Flags meaning the data is broken, namely "
+                    "'srm_detected', 'stratum_srm_detected', 'duplicate_units', "
+                    "'cross_arm_units', 'covariate_imbalance' and 'covariate_leakage_suspected' "
                     "(a CUPED covariate copies the outcome, or the covariates explain at least "
                     "99% of its variance, as a value measured after assignment would), make an "
                     "opted-in recommendation 'investigate_data_quality' and fail --aa."
