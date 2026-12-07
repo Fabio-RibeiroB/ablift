@@ -209,7 +209,8 @@ def _read_sheet_rows(path: str, sheet: str | None) -> list[tuple[Any, ...]]:
 
 
 def _has_data(ws: Any) -> bool:
-    return any(cell is not None for row in ws.iter_rows(values_only=True) for cell in row)
+    """Whether any cell is non-blank, as row dropping judges it; stops at the first such row."""
+    return any(not all(map(is_blank, row)) for row in ws.iter_rows(values_only=True))
 
 
 @contextmanager

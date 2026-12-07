@@ -128,6 +128,10 @@ class ReadTableXlsx(TempDirCase):
         path = self.write_xlsx({"notes": [], "data": [["x", "y"], [3, 4]]}, active="notes")
         self.assertEqual(read_table(path), [{"x": 3, "y": 4}])
 
+    def test_a_sheet_of_blank_text_has_no_data(self):
+        path = self.write_xlsx({"notes": [["  ", "\t"]], "data": [["x", "y"], [3, 4]]})
+        self.assertEqual(read_table(path), [{"x": 3, "y": 4}])
+
     def test_named_sheet(self):
         path = self.write_xlsx({"first": [["a", "b"], [1, 2]], "second": [["x", "y"], [3, 4]]})
         self.assertEqual(read_table(path, sheet="second"), [{"x": 3, "y": 4}])
