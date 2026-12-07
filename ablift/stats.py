@@ -800,11 +800,13 @@ def check_arpu_precision(control: VariantInput, treatment: VariantInput, label: 
         return
     raise ValueError(
         f"{label}revenue_sum_squares cannot resolve the variance of {control.name} vs "
-        f"{treatment.name}: the revenue values sit far from zero (mean about {c_mean:.6g}) "
-        "relative to their spread, so float64 rounding of the sums of squares swamps the "
-        "centred sum of squares. Pass row-level data, which ablift centres exactly, or subtract "
-        "the same constant from every revenue value before aggregating (the absolute lift and "
-        "p-value do not change; the relative lift does)."
+        f"{treatment.name}: the spread of revenue is too small beside its size (control mean "
+        f"about {c_mean:.6g}), so float64 rounding of the sums of squares hides it. That happens "
+        "when values sit far from zero with a small spread, or when every user paid the same "
+        "nonzero amount, which the sums cannot tell apart from a lost spread. Pass row-level "
+        "data, which ablift "
+        "centres exactly, or subtract the same constant from every revenue value before "
+        "aggregating (the absolute lift and p-value do not change; the relative lift does)."
     )
 
 
