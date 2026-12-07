@@ -272,6 +272,7 @@ def test_small_real_spread_on_a_huge_offset_is_not_treated_as_constant() -> None
 def test_json_cannot_supply_row_moments(p: int, where: str) -> None:
     payload = _payload(_rows(_dataset(p)))
     carrier = payload["input_interpretation"].pop(_RESERVED)
+    payload["input_interpretation"].pop("_arpu_row_moments", None)
     spoof = {"covariate_origin": carrier.covariate_origin, "arms": carrier.arms}
     plain = json.loads(json.dumps(payload))
     if where == "top":

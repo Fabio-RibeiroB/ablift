@@ -23,7 +23,6 @@ from .frequentist import (
     always_valid_ci_margin,
     evaluate_srm,
     interval_alpha,
-    mean_and_var_from_aggregates,
     msprt_statistic,
     sequential_conversion_se,
     student_t_ppf,
@@ -44,6 +43,7 @@ from .models import (
 from .parsing import _ordered_stratum_variants, _split_arms, effective_correction
 from .stats import (
     adjust_p_values,
+    arpu_mean_and_var,
     chi2_survival,
     default_sequential_tau,
     e_bh_adjusted_p_values,
@@ -62,9 +62,7 @@ def _stratum_arm_mean_var_n(variant: VariantInput, metric: str) -> tuple[float, 
     if metric == "ratio":
         mean, var = _ratio_mean_and_var(variant)
         return mean, var, n
-    mean, s2 = mean_and_var_from_aggregates(
-        n, float(variant.revenue_sum or 0.0), float(variant.revenue_sum_squares or 0.0)
-    )
+    mean, s2 = arpu_mean_and_var(variant)
     return mean, (s2 / n if n >= 2 else 0.0), n
 
 

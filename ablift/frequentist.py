@@ -20,6 +20,7 @@ from .parsing import effective_correction, resolve_expected_proportions
 from .stats import (
     CupedArm,
     adjust_p_values,
+    arpu_mean_and_var,
     check_count_magnitude,
     chi2_survival,
     default_sequential_tau,
@@ -28,6 +29,7 @@ from .stats import (
     e_bh_adjusted_p_values,
     e_value_threshold,
     fieller_interval,
+    mean_and_var_from_aggregates,
     normal_two_sided_p,
     quantile_and_variance,
     welch_fieller_df,
@@ -219,12 +221,7 @@ def _frequentist_comparisons(
             label = f"Variant {v.name!r}"
             return *quantile_and_variance(v.values, inp.quantile, label=label), v.visitors
         if metric == "arpu":
-            return (
-                *mean_and_var_from_aggregates(
-                    v.visitors, float(v.revenue_sum or 0.0), float(v.revenue_sum_squares or 0.0)
-                ),
-                v.visitors,
-            )
+            return *arpu_mean_and_var(v), v.visitors
         return v.conversions / v.visitors, 0.0, v.visitors
 
     c_mean, c_var, c_n = moments(control)
@@ -248,12 +245,12 @@ def _frequentist_comparisons(
         denom_var = c_cov = c_mean_var
     else:
         c_mean_var = c_var / c_n
-        y_sum, y_sum_sq = (
-            (float(control.conversions),) * 2
-            if metric == "conversion_rate"
-            else (float(control.revenue_sum or 0.0), float(control.revenue_sum_squares or 0.0))
-        )
-        denom_var = mean_and_var_from_aggregates(c_n, y_sum, y_sum_sq)[1] / c_n
+        if metric == "conversion_rate":
+            y_sum = float(control.conversions)
+            y_var = mean_and_var_from_aggregates(c_n, y_sum, y_sum)[1]
+        else:
+            y_var = arpu_mean_and_var(control)[1]
+        denom_var = y_var / c_n
         arm = cuped_arms[control.name]
         # The identity needs the residual variance before the degrees-of-freedom correction.
         resid_var = c_mean_var / arm.var_scale
@@ -598,31 +595,6 @@ def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, floa
     unpooled_se = math.sqrt((p1 * (1 - p1) / n1) + (p2 * (1 - p2) / n2))
 
     return p_value, z, unpooled_se
-
-
-_ZERO_VARIANCE_ULPS = 64
-
-
-def mean_and_var_from_aggregates(
-    n: int, value_sum: float, value_sum_squares: float
-) -> tuple[float, float]:
-    """Mean and sample variance from ``n``, the sum and the sum of squares.
-
-    For an arm where every user spent the same amount, the centred sum of squares is pure
-    rounding error: a few ulps of ``value_sum_squares`` when the aggregates come from pairwise
-    summation (``np.sum``, warehouses). Below ``_ZERO_VARIANCE_ULPS * eps * value_sum_squares``
-    it is reported as zero variance, so 1000 x 0.70 is exact rather than a round-off variance of
-    about 1e-13 and a Welch t of about 1e9. The bound must stay this tight: one scaled by ``n``
-    would erase real variance at A/B scale (1e6 users paying 9.99, ~100 paying 10.00).
-    Rounding that slips past it still gives a huge t, and so p of about 0 or 1, not a crash.
-    """
-    mean = value_sum / max(n, 1)
-    if n <= 1:
-        return mean, 0.0
-    centered = value_sum_squares - (value_sum * value_sum) / n
-    if centered <= _ZERO_VARIANCE_ULPS * _EPS * abs(value_sum_squares):
-        return mean, 0.0
-    return mean, centered / (n - 1)
 
 
 def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:

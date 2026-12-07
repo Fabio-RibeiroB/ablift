@@ -523,7 +523,10 @@ def _variant_input_schema(*, submetric: bool = False) -> dict[str, Any]:
             "type": ["number", "null"],
             "description": (
                 "Sum of squared per-visitor revenue (for variance estimation). "
-                "Required when metric is 'arpu'."
+                "Required when metric is 'arpu'. Rejected when float64 rounding of this sum "
+                "could hide enough variance to matter: revenue far from zero with a small "
+                "spread (1e7 + {0, 1}), or both arms at the same nonzero constant. Pass "
+                "row-level data or subtract a constant from every value before aggregating."
             ),
         },
         "numerator_sum": {

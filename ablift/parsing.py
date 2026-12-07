@@ -25,6 +25,7 @@ from .models import (
     DecisionThresholds,
     GuardrailInput,
     NigPrior,
+    RowArpuMomentsPayload,
     RowCupedMomentsPayload,
     SecondaryMetricInput,
     StratumInput,
@@ -33,6 +34,7 @@ from .models import (
 from .stats import (
     CORRECTIONS,
     check_aggregate_magnitude,
+    check_arpu_precision,
     check_count_magnitude,
     quantile_and_variance,
     sum_of_squares_is_feasible,
@@ -98,6 +100,14 @@ def _check_revenue_sums(variant: VariantInput, label: str) -> None:
             f"revenue_sum**2 / visitors ({floor:g}), which no {int(variant.visitors)} users "
             f"can produce. {cause}"
         )
+
+
+def _check_arpu_comparisons(variants: list[VariantInput], label: str) -> None:
+    """Each treatment against the control must have a variance its revenue sums can resolve."""
+    control = next(v for v in variants if v.is_control)
+    for treatment in variants:
+        if treatment is not control:
+            check_arpu_precision(control, treatment, label)
 
 
 def _is_bool(value: object) -> bool:
@@ -218,6 +228,16 @@ def parse_payload(payload: dict) -> AnalysisInput:
         raise ValueError(f"Invalid input structure: {exc}") from exc
 
 
+def _variant(row: dict[str, Any]) -> VariantInput:
+    """A variant from JSON, which may not carry the moments only raw rows can give."""
+    if "revenue_centred_ss" in row:
+        raise ValueError(
+            "'revenue_centred_ss' is internal: it is computed from row-level data and cannot be "
+            "supplied in JSON."
+        )
+    return VariantInput(**row)
+
+
 def _parse_submetric_variants(
     raw_variants: Any,
     *,
@@ -257,7 +277,7 @@ def _parse_submetric_variants(
             raise ValueError(
                 f"{label}: conversion_rate requires 'conversions' for variant {name!r}."
             )
-        parsed.append(VariantInput(**row_copy))
+        parsed.append(_variant(row_copy))
     return parsed
 
 
@@ -518,7 +538,7 @@ def _parse_strata(
                     f"Stratum {s_name!r}: conversion_rate requires 'conversions' for variant "
                     f"{v_name!r}."
                 )
-            s_variants.append(VariantInput(**row_copy))
+            s_variants.append(_variant(row_copy))
         parsed.append(StratumInput(name=s_name, variants=s_variants))
     return parsed
 
@@ -602,6 +622,7 @@ def _aggregate_variants_from_strata(strata: list[StratumInput]) -> list[VariantI
 _INTERNAL_CARRIERS: dict[str, tuple[type, str]] = {
     "_cuped_cross_fit": (CrossFitCupedPayload, "cross-fitting"),
     "_cuped_row_moments": (RowCupedMomentsPayload, "CUPED moments"),
+    "_arpu_row_moments": (RowArpuMomentsPayload, "ARPU moments"),
 }
 
 
@@ -684,7 +705,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         if primary_metric == "quantile":
             raw_variants = _with_quantile_visitors(raw_variants)
         raw_variants = [_with_variant_name(row) for row in raw_variants]
-        variants = [VariantInput(**row) for row in raw_variants]
+        variants = [_variant(row) for row in raw_variants]
         if primary_metric == "conversion_rate":
             for row in raw_variants:
                 if isinstance(row, dict) and row.get("conversions") is None:
@@ -700,7 +721,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         variants = _aggregate_variants_from_strata(strata)
         primary_by_name = {v.name: v for v in variants}
     else:
-        variants = [VariantInput(**row) for row in payload["variants"]]
+        variants = [_variant(row) for row in payload["variants"]]
         primary_by_name = {v.name: v for v in variants}
         strata = _parse_strata(
             raw_strata, primary_metric=primary_metric, primary_by_name=primary_by_name
@@ -771,6 +792,15 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     else:
         input_interpretation = raw_interpretation
     cross_fit_cuped: CrossFitCupedPayload | None = carriers.get("_cuped_cross_fit")
+    arpu_moments: RowArpuMomentsPayload | None = carriers.get("_arpu_row_moments")
+    if arpu_moments is not None:
+        for variant in variants:
+            variant.revenue_centred_ss = arpu_moments.arms.get(variant.name)
+        for stratum in strata:
+            for variant in stratum.variants:
+                variant.revenue_centred_ss = arpu_moments.strata.get(stratum.name, {}).get(
+                    variant.name
+                )
     _reject_unused_sampling_settings(
         payload, method, input_interpretation, cross_fit_cuped=cross_fit_cuped
     )
@@ -948,6 +978,8 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
                     f"{label}: ratio metric requires {', '.join(missing)} for {variant.name}."
                 )
             validate_ratio_aggregates(variant.visitors, *values, label=f"{label} ({variant.name})")
+    if metric == "arpu":
+        _check_arpu_comparisons(variants, f"{label}: ")
 
 
 def _resolve_submetric_variants(
@@ -1354,6 +1386,7 @@ def validate_input(inp: AnalysisInput) -> None:
                     f"ARPU requires revenue_sum and revenue_sum_squares for {variant.name}."
                 )
             _check_revenue_sums(variant, "")
+        _check_arpu_comparisons(inp.variants, "")
     elif inp.primary_metric == "ratio":
         _validate_variant_metrics(inp.variants, "ratio", "Primary metric")
     elif inp.primary_metric == "quantile":
@@ -1403,13 +1436,14 @@ def _hashed(item: Any) -> Any:
     """``asdict(item)`` without unset quantile fields or guardrail ``test``, so hashes of inputs
     from before they existed are unchanged."""
     out = asdict(item)
-    for key in ("values", "quantile", "test"):
+    for key in ("values", "quantile", "test", "revenue_centred_ss"):
         if out.get(key) is None:
             out.pop(key, None)
     if isinstance(out.get("variants"), list):
         for row in out["variants"]:
-            if row.get("values") is None:
-                row.pop("values", None)
+            for key in ("values", "revenue_centred_ss"):
+                if row.get(key) is None:
+                    row.pop(key, None)
     return out
 
 

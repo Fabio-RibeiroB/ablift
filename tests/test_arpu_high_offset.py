@@ -81,7 +81,7 @@ def _assert_same(moved: dict[str, Any], base: dict[str, Any]) -> None:
             assert moved[key] == pytest.approx(base[key], rel=SHIFT_REL), key
 
 
-@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("method", ("fixed", "sequential"))
 @pytest.mark.parametrize("offset", OFFSETS[1:])
 def test_row_level_results_do_not_depend_on_the_offset(method: str, offset: float) -> None:
     base = _run(_rows(0.0), method, **TAU)
@@ -89,10 +89,20 @@ def test_row_level_results_do_not_depend_on_the_offset(method: str, offset: floa
     _assert_same(moved["comparisons"][0], base["comparisons"][0])
 
 
-@pytest.mark.parametrize("offset", OFFSETS)
-def test_row_level_bayesian_sees_the_difference(offset: float) -> None:
-    comp = _run(_rows(offset), "bayesian")["comparisons"][0]
-    assert comp["probability_beats_control"] > 0.9999
+def _nig(mu0: float) -> dict[str, Any]:
+    return {"nig": {"mu0": mu0, "kappa0": 1e-6, "alpha0": 1e-6, "beta0": 1e-7}}
+
+
+@pytest.mark.parametrize("offset", OFFSETS[1:])
+def test_row_level_bayesian_with_a_shifted_prior_does_not_depend_on_the_offset(
+    offset: float,
+) -> None:
+    # The default prior centres on 0, so it is not shift-invariant (#281). A prior that moves
+    # with the data shows the posterior itself keeps the exact variance.
+    base = _run(_rows(0.0), "bayesian", priors=_nig(0.0))
+    moved = _run(_rows(offset), "bayesian", priors=_nig(offset))
+    _assert_same(moved["comparisons"][0], base["comparisons"][0])
+    assert base["comparisons"][0]["probability_beats_control"] > 0.9999
 
 
 @pytest.mark.parametrize("offset", OFFSETS)
@@ -177,30 +187,57 @@ def test_json_cannot_supply_centred_moments() -> None:
         parse_payload(payload)
 
 
-def _aggregate(offset: float) -> dict[str, Any]:
-    variants = [
-        {
-            "name": arm,
-            "visitors": int(values.size),
-            "revenue_sum": float(np.sum(values + offset)),
-            "revenue_sum_squares": float(np.sum((values + offset) ** 2)),
-            "is_control": arm == "control",
-        }
-        for arm, values in ARMS.items()
-    ]
+EQUAL_OFFSET_JSON: dict[str, Any] = json.loads(json.dumps(OFFSET_JSON))
+EQUAL_OFFSET_JSON["variants"][1].update(
+    {k: OFFSET_JSON["variants"][0][k] for k in ("revenue_sum", "revenue_sum_squares")}
+)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_equal_means_do_not_hide_lost_variance(tmp_path: Path, method: str) -> None:
+    # Both arms hold 500 ones and 500 zeros at 1e7: equal means, but the spread is still lost.
+    path = tmp_path / "equal.json"
+    path.write_text(json.dumps(EQUAL_OFFSET_JSON))
+    result = CliRunner().invoke(cli, ["analyze", str(path), "--method", method])
+    assert result.exit_code != 0
+    assert "revenue_sum_squares" in result.output
+
+
+def _moments(n: int, mean: float, sd: float) -> dict[str, Any]:
     return {
-        "experiment_name": "off",
-        "method": "bayesian",
-        "primary_metric": "arpu",
-        "variants": variants,
+        "visitors": n,
+        "revenue_sum": n * mean,
+        "revenue_sum_squares": (n - 1) * sd * sd + n * mean * mean,
     }
 
 
-def test_default_bayesian_prior_does_not_depend_on_the_offset() -> None:
-    # At 1e5 the sums still resolve the variance; the default prior used to centre on 0.
-    base = analyze(parse_payload(_aggregate(0.0))).to_dict()
-    moved = analyze(parse_payload(_aggregate(1e5))).to_dict()
-    p_base = base["comparisons"][0]["probability_beats_control"]
-    assert p_base > 0.9999
-    assert moved["comparisons"][0]["probability_beats_control"] == pytest.approx(p_base, rel=1e-6)
-    assert moved["analysis_settings"]["priors"]["mu0"] == pytest.approx(1e5 + 0.55)
+def _two_arm(control: dict[str, Any], treatment: dict[str, Any], method: str) -> dict[str, Any]:
+    return {
+        "experiment_name": "precision",
+        "method": method,
+        "primary_metric": "arpu",
+        "variants": [
+            {"name": "control", "is_control": True, **control},
+            {"name": "treatment", **treatment},
+        ],
+    }
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_negligible_hidden_variance_is_accepted(method: str) -> None:
+    # The constant control could hide a variance that grows the SE by ~1.8e-11, far below
+    # 0.1% of the 2e-6 difference.
+    payload = _two_arm(_moments(10**6, 50.0, 0.0), _moments(10**6, 50.000002, 0.001), method)
+    comp = analyze(parse_payload(payload)).to_dict()["comparisons"][0]
+    assert comp["absolute_lift"] == pytest.approx(2e-6, rel=1e-3)
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(
+    ("n", "mean", "sd"),
+    [(10**6, 50.0, 10.0), (10**7, 50.0, 10.0), (10**8, 50.0, 10.0), (10**7, 200.0, 20.0)],
+)
+def test_realistic_aggregates_are_accepted(method: str, n: int, mean: float, sd: float) -> None:
+    payload = _two_arm(_moments(n, mean, sd), _moments(n, mean * 1.001, sd), method)
+    comp = analyze(parse_payload(payload)).to_dict()["comparisons"][0]
+    assert comp["absolute_lift"] == pytest.approx(mean * 0.001, rel=1e-6)

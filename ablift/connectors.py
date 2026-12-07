@@ -12,12 +12,13 @@ from typing import Any, NoReturn
 import numpy as np
 
 from .frequentist import interval_alpha
-from .models import CrossFitCupedPayload, RowCupedMomentsPayload
+from .models import CrossFitCupedPayload, RowArpuMomentsPayload, RowCupedMomentsPayload
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
     compute_cross_fitted_cuped,
     interval_level,
+    row_centred_ss,
     row_level_cuped_moments,
     row_level_tail_diagnostics,
     winsorize_pooled,
@@ -1309,6 +1310,8 @@ def _build_payload_from_row_level(
             extra_interpretation["arpu_tail_diagnostics"] = row_level_tail_diagnostics(arrays)
 
         cuped_data = []
+        arm_ss: dict[str, float] = {}
+        strata_ss: dict[str, dict[str, float]] = {}
         for name, arr in arrays.items():
             metric_fields: dict[str, Any] = (
                 # The quantile and its standard error need the values themselves.
@@ -1320,6 +1323,8 @@ def _build_payload_from_row_level(
                     "revenue_sum_squares": float(np.sum(arr * arr)),
                 }
             )
+            if primary_metric != "quantile" and arr.size:
+                arm_ss[name] = row_centred_ss(arr)
             variant_obj = {
                 "name": name,
                 "is_control": is_control_by_name[name],
@@ -1356,6 +1361,7 @@ def _build_payload_from_row_level(
                     if sel.size == 0:
                         continue
                     arr = y_all[sel]
+                    strata_ss.setdefault(s_name, {})[v_name] = row_centred_ss(arr)
                     s_variants.append(
                         {
                             "name": v_name,
@@ -1368,6 +1374,8 @@ def _build_payload_from_row_level(
                     )
                 if s_variants:  # none when every outcome in the stratum is blank
                     strata_payload.append({"name": s_name, "variants": s_variants})
+        if arm_ss:
+            extra_interpretation["_arpu_row_moments"] = RowArpuMomentsPayload(arm_ss, strata_ss)
 
         if bootstrap_samples is not None:
             control_names = [n for n, is_c in is_control_by_name.items() if is_c]

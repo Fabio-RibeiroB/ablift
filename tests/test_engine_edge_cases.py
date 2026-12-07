@@ -9,6 +9,7 @@ import pytest
 from scipy.stats import chisquare, fisher_exact, ttest_ind
 from statsmodels.stats.proportion import confint_proportions_2indep, proportions_ztest
 
+from ablift.connectors import build_payload_from_rows
 from ablift.engine import (
     always_valid_ci_margin,
     analyze,
@@ -293,7 +294,9 @@ class DegenerateData(unittest.TestCase):
 
     def test_constant_spend_at_the_same_price_is_not_a_difference(self):
         # 999 x 0.70 and 1000 x 0.70 have means one ulp apart. With zero variance that used to
-        # count as an exact, significant difference (p = 0) in the fixed-horizon test.
+        # count as an exact, significant difference (p = 0) in the fixed-horizon test. Row-level
+        # input knows the variance is exactly 0. As sums the same arms cannot be told from a
+        # spread lost to rounding, so they are rejected (#240).
         cases = (
             (0.7, 999, 1000),
             (24.99, 2, 4097),
@@ -302,6 +305,9 @@ class DegenerateData(unittest.TestCase):
             (1e8 + 0.37, 2, 4097),
         )
         for price, n1, n2 in cases:
+            rows = [{"arm": "control", "revenue": repr(price)}] * n1 + [
+                {"arm": "v1", "revenue": repr(price)}
+            ] * n2
             c_sum, t_sum = float(np.full(n1, price).sum()), float(np.full(n2, price).sum())
             c_sq, t_sq = (
                 float((np.full(n1, price) ** 2).sum()),
@@ -309,20 +315,24 @@ class DegenerateData(unittest.TestCase):
             )
             for method in ("fixed", "sequential"):
                 with self.subTest(price=price, n1=n1, n2=n2, method=method):
-                    res = run(
-                        [
-                            var("control", n1, n1, True, rev=c_sum, sq=c_sq),
-                            var("v1", n2, n2, rev=t_sum, sq=t_sq),
-                        ],
-                        primary_metric="arpu",
-                        method=method,
+                    payload = build_payload_from_rows(
+                        rows, defaults={"method": method, "primary_metric": "arpu"}
                     )
-                    c = res.comparisons[0]
+                    c = analyze(parse_payload(payload)).comparisons[0]
                     self.assertFalse(c.significant)
                     self.assertEqual(c.p_value, 1.0)
                     assert c.ci_low is not None and c.ci_high is not None
                     self.assertLessEqual(c.ci_low, 0.0)
                     self.assertGreaterEqual(c.ci_high, 0.0)
+                    with self.assertRaisesRegex(ValueError, "revenue_sum_squares"):
+                        run(
+                            [
+                                var("control", n1, n1, True, rev=c_sum, sq=c_sq),
+                                var("v1", n2, n2, rev=t_sum, sq=t_sq),
+                            ],
+                            primary_metric="arpu",
+                            method=method,
+                        )
 
     def test_tiny_real_variance_at_ab_scale_is_not_collapsed_to_zero(self):
         # 1e6 users per arm paying 9.99, with ~100 paying 10.00: a real variance of about 1e-8

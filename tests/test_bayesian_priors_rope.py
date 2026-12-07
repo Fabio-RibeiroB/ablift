@@ -919,6 +919,8 @@ class InformativePriorRecommendationTests(unittest.TestCase):
                 n = 50
                 rev_sum = n * mean_val
                 rev_sq = n * (mean_val**2)
+                # Row-level input centres the values exactly (revenue_centred_ss); sums alone
+                # at 7.0 are rejected because rounding could hide a spread (#240).
                 res = analyze(
                     AnalysisInput(
                         experiment_name="zero_var_equal",
@@ -930,6 +932,7 @@ class InformativePriorRecommendationTests(unittest.TestCase):
                                 visitors=n,
                                 revenue_sum=rev_sum,
                                 revenue_sum_squares=rev_sq,
+                                revenue_centred_ss=0.0,
                                 is_control=True,
                             ),
                             VariantInput(
@@ -937,6 +940,7 @@ class InformativePriorRecommendationTests(unittest.TestCase):
                                 visitors=n,
                                 revenue_sum=rev_sum,
                                 revenue_sum_squares=rev_sq,
+                                revenue_centred_ss=0.0,
                                 is_control=False,
                             ),
                         ],
