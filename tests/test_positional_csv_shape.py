@@ -111,3 +111,106 @@ def test_data_under_a_second_unnamed_column_is_rejected(tmp_path):
 def test_duration_rejects_headers_that_name_one_field_twice(tmp_path, second):
     text = f"method,baseline_rate,relative_mde,{second},daily_traffic\nfixed,0.04,0.05,0.5,5000\n"
     assert_fails(["duration", "--input"], text, "'relative_mde' more than once", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("header", "want"),
+    [
+        ("variant,visitors,conversions,sessions", "'conversions' is in the 'revenue_sum' position"),
+        (
+            "variant,visitors,sessions,conversions",
+            "'conversions' is in the 'revenue_sum_squares' position",
+        ),
+        (
+            "variant,visitors,revenue_sum_squares,revenue_sum",
+            "'revenue_sum_squares' is in the 'revenue_sum' position",
+        ),
+        (
+            "variant,visitors,Conversions,sessions",
+            "'Conversions' is in the 'revenue_sum' position",
+        ),
+        (
+            "variant,visitors,conversions,revenue_sum",
+            "'conversions' is in the 'revenue_sum' position",
+        ),
+        (
+            "variant,visitors,conversions,sessions,is_control",
+            "'conversions' is in the 'revenue_sum' position",
+        ),
+    ],
+    ids=[
+        "conversions-in-revenue-sum",
+        "conversions-in-sum-squares",
+        "swapped-revenue-columns",
+        "case-insensitive",
+        "conversions-and-revenue-sum",
+        "with-is-control",
+    ],
+)
+def test_four_col_contradictory_headers_exit_1_and_suggest_columns(tmp_path, header, want):
+    if header.endswith(",is_control"):
+        rows_txt = "control,30000,1200,31000,true\nnew_checkout,30000,1410,30500,false\n"
+    else:
+        rows_txt = "control,30000,1200,31000\nnew_checkout,30000,1410,30500\n"
+    text = f"{header}\n{rows_txt}"
+    assert_fails(["analyze", "--method", "fixed"], text, want, tmp_path)
+    code, out = run("analyze", "-", "--method", "fixed", input=text)
+    assert code == 1
+    assert "--columns" in out
+
+
+def test_four_col_xlsx_contradictory_headers_rejected(tmp_path):
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append(["variant", "visitors", "conversions", "sessions"])
+    ws.append(["control", 30000, 1200, 31000])
+    ws.append(["new_checkout", 30000, 1410, 30500])
+    path = tmp_path / "four.xlsx"
+    wb.save(path)
+    code, out = run("analyze", str(path), "--method", "fixed")
+    assert code == 1, out
+    assert "--columns" in out
+    assert "'conversions'" in out
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "variant,visitors,revenue_sum,revenue_sum_squares",
+        "name,visitors,revenue_sum,revenue_sum_squares",
+        "arm,n,total_rev,rev_sq",
+        "a,b,c,d",
+    ],
+    ids=["canonical", "name-alias", "short-custom", "generic"],
+)
+def test_four_col_matching_or_generic_headers_still_analyse_as_arpu(tmp_path, header):
+    text = f"{header}\ncontrol,1000,5000,60000\ntreatment,1000,5300,64000\n"
+    path = tmp_path / "arpu.csv"
+    path.write_text(text)
+    code, out = run("analyze", str(path), "--method", "fixed")
+    assert code == 0, out
+    data = json.loads(out)
+    assert data["analysis_settings"]["primary_metric"] == "arpu"
+
+
+def test_four_col_with_explicit_columns_mapping_succeeds(tmp_path):
+    text = (
+        "variant,visitors,conversions,sessions\n"
+        "control,30000,1200,31000\n"
+        "new_checkout,30000,1410,30500\n"
+    )
+    path = tmp_path / "four.csv"
+    path.write_text(text)
+    code, out = run(
+        "analyze",
+        str(path),
+        "--method",
+        "fixed",
+        "--columns",
+        "variant=variant,visitors=visitors,conversions=conversions",
+    )
+    assert code == 0, out
+    data = json.loads(out)
+    assert data["analysis_settings"]["primary_metric"] == "conversion_rate"
+    assert data["comparisons"][0]["significant"] is True

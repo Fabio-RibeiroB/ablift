@@ -1528,6 +1528,13 @@ def _build_payload_from_aggregated(
         else _resolve_stratum_column(cols, stratum_column, mapped_roles=table.roles)
     )
     other_cols = [c for c in cols if c != stratum_col]
+    if table.roles is None:
+        while (
+            other_cols
+            and not other_cols[-1].strip()
+            and bool(table.blank_rows([other_cols[-1]]).all())
+        ):
+            other_cols.pop()
     if len(other_cols) < 3:
         raise ValueError(
             "Aggregated input requires at least 3 columns: variant name, visitors, metric.\n"
@@ -1556,6 +1563,8 @@ def _build_payload_from_aggregated(
                     "variance; alternatively provide row-level data.\n" + AGGREGATED_LAYOUT_HELP
                 )
     elif len(metric_cols) == 2:
+        if table.roles is None:
+            _check_positional_arpu_headers(variant_col, visitors_col, metric_cols)
         revenue_cols = (metric_cols[0], metric_cols[1])
     elif len(metric_cols) == 3:
         conversions_col = metric_cols[0]
@@ -1782,6 +1791,53 @@ _AGGREGATED_ROLES += _RATIO_SUM_ROLES
 _ROW_LEVEL_ROLES = ("outcome", "numerator", "denominator", "covariate")
 # ``unit`` comes last: it is read for data checks and dropped before the positional reader.
 COLUMN_ROLES = ("variant", *_AGGREGATED_ROLES, *_ROW_LEVEL_ROLES, "stratum", "is_control", "unit")
+
+_POSITIONAL_ROLE_ALIASES: dict[str, str] = {
+    **{role: role for role in COLUMN_ROLES},
+    "name": "variant",
+    "visitor": "visitors",
+    "conversion": "conversions",
+    "converters": "conversions",
+    "converter": "conversions",
+}
+
+
+def _normalize_role_header(header: str) -> str:
+    return re.sub(r"[\s\-]+", "_", header.strip().lower())
+
+
+def _check_positional_arpu_headers(
+    variant_col: str, visitors_col: str, metric_cols: Sequence[str]
+) -> None:
+    """Reject 4-column positional aggregated tables whose headers contradict the ARPU layout.
+
+    Without ``--columns``, a table with two metric columns is read by position as
+    ``variant, visitors, revenue_sum, revenue_sum_squares``. If a header names a recognized
+    column role belonging to a different slot (such as ``conversions`` in the ``revenue_sum``
+    position or swapped ``revenue_sum``/``revenue_sum_squares``), raise ``ValueError`` (exit 1)
+    and suggest ``--columns``. Matching headers and unrecognized/generic headers keep working
+    by position.
+    """
+    expected_slots = (
+        ("variant", variant_col),
+        ("visitors", visitors_col),
+        ("revenue_sum", metric_cols[0]),
+        ("revenue_sum_squares", metric_cols[1]),
+    )
+    contradictions: list[str] = []
+    for expected_role, raw_header in expected_slots:
+        recognized = _POSITIONAL_ROLE_ALIASES.get(_normalize_role_header(raw_header))
+        if recognized is not None and recognized != expected_role:
+            contradictions.append(f"'{raw_header}' is in the '{expected_role}' position")
+    if contradictions:
+        details = "; ".join(contradictions)
+        raise ValueError(
+            "Aggregated 4-column input headers contradict the positional ARPU layout "
+            f"(variant, visitors, revenue_sum, revenue_sum_squares): {details}. "
+            "Map columns explicitly with --columns role=header,... (for example "
+            "--columns variant=...,visitors=...,conversions=...) or remove extra columns.\n"
+            + AGGREGATED_LAYOUT_HELP
+        )
 
 
 def parse_column_mapping(
