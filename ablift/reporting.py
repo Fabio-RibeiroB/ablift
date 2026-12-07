@@ -27,6 +27,18 @@ def _fmt_pct(value: float | None) -> str:
     return f"{value * 100:.3f}%"
 
 
+def _fmt_pp(value: float | None) -> str:
+    """An absolute lift on a rate, in percentage points: 0.005 -> ``0.50 pp``.
+
+    A rate's absolute lift is a difference of proportions, not a proportion, so
+    printing it with ``%`` next to a relative lift invites reading it as the same
+    kind of number (#317).
+    """
+    if value is None:
+        return "n/a"
+    return f"{value * 100:.2f} pp"
+
+
 def _fmt_level(level: float) -> str:
     """Confidence level as a percentage, never rounded up to 100% (0.99995 -> 99.995%, not 100%)."""
     pct = level * 100
@@ -796,7 +808,9 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
         metric_label = "CR"
         control_display = _fmt_pct(comp.control_rate)
         treatment_display = _fmt_pct(comp.treatment_rate)
-        abs_lift_display = _fmt_pct(comp.absolute_lift)
+        abs_lift_display = _fmt_pp(comp.absolute_lift)
+        ci_low_display = _fmt_pp(comp.ci_low)
+        ci_high_display = _fmt_pp(comp.ci_high)
     else:
         metric_label = {"ratio": "Ratio", "quantile": _quantile_label(comp.quantile)}.get(
             comp.metric, "ARPU"
@@ -804,6 +818,8 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
         control_display = _fmt_float(comp.control_rate, 6)
         treatment_display = _fmt_float(comp.treatment_rate, 6)
         abs_lift_display = _fmt_float(comp.absolute_lift, 6)
+        ci_low_display = _fmt_float(comp.ci_low)
+        ci_high_display = _fmt_float(comp.ci_high)
 
     lines = [
         f"- Treatment: `{comp.treatment}` vs Control: `{comp.control}`",
@@ -827,7 +843,7 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
     if method == "bayesian":
         lines.append(
             f"  - {level} credible interval (absolute lift): "
-            f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
+            f"[{ci_low_display}, {ci_high_display}]"
         )
         if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
             lines.append(
@@ -837,7 +853,7 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
     elif method == "fixed":
         lines.append(
             f"  - Confidence interval (absolute lift): "
-            f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
+            f"[{ci_low_display}, {ci_high_display}]"
         )
         if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
             lines.append(
@@ -847,12 +863,12 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
     elif method == "group-sequential":
         lines.append(
             f"  - Repeated confidence interval (absolute lift): "
-            f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
+            f"[{ci_low_display}, {ci_high_display}]"
         )
     else:
         lines.append(
             f"  - Always-valid confidence interval (absolute lift): "
-            f"[{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
+            f"[{ci_low_display}, {ci_high_display}]"
         )
         if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
             lines.append(
