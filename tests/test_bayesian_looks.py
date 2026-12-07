@@ -282,6 +282,30 @@ class TestStateFilesDoNotCross:
         assert f"treatments: {expected}" in result.output
         assert state.read_text(encoding="utf-8") == before
 
+    def test_a_renamed_control_is_not_reported_as_a_treatment(self, tmp_path: Path):
+        state = tmp_path / "exp.bayes.json"
+        assert _run(_write(tmp_path, "a.json", _payload()), "--state", str(state)).exit_code == 0
+        before = state.read_text(encoding="utf-8")
+
+        renamed = _payload(21000)
+        renamed["variants"][0]["name"] = "baseline"
+        result = _run(_write(tmp_path, "b.json", renamed), "--state", str(state))
+        assert result.exit_code == 1, result.output
+        expected = "['control', 'treatment'] in the state file, ['baseline', 'treatment'] now"
+        assert f"arms: {expected}" in result.output
+        assert state.read_text(encoding="utf-8") == before
+
+    def test_unstripped_names_in_an_older_ledger_are_the_same_arms(self, tmp_path: Path):
+        state = tmp_path / "exp.bayes.json"
+        assert _run(_write(tmp_path, "a.json", _payload()), "--state", str(state)).exit_code == 0
+        # ablift 0.8.0 recorded JSON variant names as written, padding included.
+        ledger = json.loads(state.read_text(encoding="utf-8"))
+        ledger["looks"][0]["visitors"] = {" control": 20000, "treatment ": 20000}
+        state.write_text(json.dumps(ledger), encoding="utf-8")
+
+        later = _run(_write(tmp_path, "b.json", _payload(21000)), "--state", str(state))
+        assert FLAG in _flags(later)
+
     def test_engine_rejects_a_bayesian_history_for_another_method(self, tmp_path: Path):
         history = BayesianLookHistory.load(str(tmp_path / "missing.json"))
         sequential = {**_payload(), "method": "sequential"}
