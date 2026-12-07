@@ -1,4 +1,6 @@
+import tomllib
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from ablift.cli import _version_meets_minimum, run_doctor
@@ -32,8 +34,17 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         by_name = {c["name"]: c for c in result["checks"]}
         self.assertFalse(by_name["dependency_numpy"]["passed"])
-        self.assertTrue(by_name["dependency_click"]["passed"])
+        self.assertFalse(by_name["dependency_click"]["passed"])
         self.assertTrue(by_name["dependency_openpyxl"]["passed"])
+
+    def test_doctor_floors_match_pyproject(self):
+        pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
+        checked = [
+            c["name"].removeprefix("dependency_") + c["required"]
+            for c in run_doctor()["checks"][1:]
+        ]
+        self.assertEqual(checked, declared)
 
 
 if __name__ == "__main__":
