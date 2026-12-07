@@ -827,6 +827,17 @@ def _comparison_result_schema() -> dict[str, Any]:
                     "quantiles."
                 ),
             },
+            "null_reason": {
+                "type": ["string", "null"],
+                "description": (
+                    "Why the comparison is not tested: an ARPU arm (control or treatment) has "
+                    "fewer than 2 visitors, so there is no variance estimate. p_value, "
+                    "raw_p_value, test_statistic, significant and the interval are then null "
+                    "(read as cannot estimate, never as no effect), and risk_flags holds "
+                    "insufficient_arpu_variance. Fixed, sequential and group-sequential only; "
+                    "null when the comparison is tested, and always null for Bayesian."
+                ),
+            },
         },
         "required": [
             "treatment",
@@ -857,6 +868,7 @@ def _comparison_result_schema() -> dict[str, Any]:
             "sequential_tau",
             "ratio_components",
             "quantile",
+            "null_reason",
         ],
         "additionalProperties": False,
     }

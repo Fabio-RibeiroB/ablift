@@ -219,3 +219,34 @@ def test_one_visitor_arm_beside_a_constant_arm_is_flagged_not_rejected(
     assert "insufficient_arpu_variance" in res.risk_flags
     if method != "bayesian":
         assert res.comparisons[0].p_value is None
+
+
+@pytest.mark.parametrize("method", ("fixed", "sequential"))
+def test_untested_comparison_says_why_in_null_reason(method: str) -> None:
+    variants = [
+        _arm("control", 200, 10.0, 2.0, control=True),
+        _arm("solo", 1, 50.0, 0.0),
+        _arm("worse", 200, 8.0, 2.0),
+    ]
+    solo, worse = analyze(parse_payload(_payload(method, variants))).comparisons
+
+    assert solo.null_reason is not None and "fewer than 2 visitors" in solo.null_reason
+    assert "solo" in solo.null_reason
+    assert worse.null_reason is None
+
+
+def test_group_sequential_untested_comparison_says_why_in_null_reason(tmp_path) -> None:
+    variants = [_arm("control", 1, 10.0, 0.0, control=True), _arm("treatment", 200, 8.0, 2.0)]
+    path = tmp_path / "look.json"
+    payload = _payload("group-sequential", variants)
+    del payload["expected_split"]
+    path.write_text(json.dumps(payload))
+    args = ["analyze", str(path), "--method", "group-sequential"]
+    result = CliRunner().invoke(
+        cli, [*args, "--state", str(tmp_path / "gs.json"), "--max-n-total", "2000"]
+    )
+
+    assert result.exit_code == 0, result.output
+    comp = json.loads(result.stdout)["comparisons"][0]
+    assert comp["p_value"] is None
+    assert "control" in comp["null_reason"]

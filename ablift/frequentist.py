@@ -266,11 +266,14 @@ def _frequentist_comparisons(
         # these do not, so there is no consistent interval: treat the control as unbounded.
         c_den_se = math.inf
     out: list[ComparisonResult] = []
+    untested: dict[str, str] = {}
     for treatment in treatments:
         t_mean, t_var, t_n = moments(treatment)
         diff = t_mean - c_mean
         # Below 2 units an ARPU arm has no variance estimate, so no test (issue #243).
         no_variance = cuped_arms is None and metric == "arpu" and (c_n < 2 or t_n < 2)
+        if no_variance:
+            untested[treatment.name] = _no_variance_reason(control, treatment)
         cov, c_spread = -c_cov, 0.0
         if cuped_arms is not None:
             cov += cuped_arms[treatment.name].control_cov
@@ -444,9 +447,21 @@ def _frequentist_comparisons(
                 quantile=inp.quantile if metric == "quantile" else None,
             )
         )
+    for comp in out:
+        comp.null_reason = untested.get(comp.treatment)
     if inp.method != "group-sequential":
         _apply_correction(out, correction, inp.alpha, sequential=inp.method == "sequential")
     return out
+
+
+def _no_variance_reason(control: VariantInput, treatment: VariantInput) -> str:
+    """``null_reason`` for an ARPU comparison with an arm under 2 visitors (issue #243)."""
+    names = [repr(v.name) for v in (control, treatment) if v.visitors < 2]
+    subject = f"arm {names[0]} has" if len(names) == 1 else f"arms {' and '.join(names)} have"
+    return (
+        f"{subject} fewer than 2 visitors, so ARPU variance cannot be estimated and the "
+        "comparison is not tested (insufficient_arpu_variance)"
+    )
 
 
 def _group_sequential_comparison(
