@@ -213,6 +213,8 @@ def _clash_cases(tmp: Path) -> list[tuple[list[str], Path, str]]:
         (["did", str(panel), "--columns", cols, "--report", str(panel)], panel, "--report"),
         (["srm", "--input", str(visits), "--output", str(visits)], visits, "--output"),
         ([*POWER, "--output", "pyproject.toml"], project, "pyproject.toml"),
+        (["duration", "--input", str(visits), "--output", str(visits)], visits, "--output"),
+        (["analyze", str(data), "--method", "sequential", "--state", str(data)], data, "--state"),
     ]
 
 
@@ -227,11 +229,12 @@ def test_output_paths_that_clash_with_an_input_or_each_other_exit_2(tmp_path, mo
     assert not (tmp_path / "r.json").exists()
 
 
-def test_symlinked_output_to_the_input_exits_2(tmp_path):
+@pytest.mark.parametrize("make_link", [os.symlink, os.link], ids=["symlink", "hardlink"])
+def test_linked_output_to_the_input_exits_2(tmp_path, make_link):
     data = tmp_path / "in.csv"
     data.write_bytes(Path(CHECKOUT).read_bytes())
     link = tmp_path / "link.json"
-    link.symlink_to(data)
+    make_link(data, link)
     result = invoke(
         ["analyze", str(data), "--method", "fixed", "--no-config", "--output", str(link)]
     )
