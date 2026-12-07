@@ -139,3 +139,35 @@ def test_report_data_quality_section_counts_blank_outcomes(tmp_path):
     _analyze(_conversion_csv(""), report=report)
     section = report.read_text().split("## Data Quality", 1)[1].split("\n## ", 1)[0]
     assert "- Blank outcomes skipped: 3 rows (control 3, treatment 0)" in section
+
+
+@pytest.mark.parametrize(
+    "metric, values",
+    [
+        ("conversion_rate", ["1", "0", "0"]),
+        ("arpu", ["4.5", "0", "1"]),
+        ("ratio", ["1,2", "0,1", "2,3"]),
+    ],
+)
+def test_a_stratum_with_only_blank_outcomes_is_skipped(metric, values):
+    header = "variant,clicks,sessions,geo" if metric == "ratio" else "variant,outcome,geo"
+    blank = ",2" if metric == "ratio" else ""
+    rows = [
+        f"{'control' if i % 2 else 'treatment'},{values[i % 3]},{'uk' if i < 200 else 'de'}"
+        for i in range(400)
+    ]
+    rows += [f"control,{blank},fr", f"treatment,{blank},fr"]
+    csv = header + "\n" + "\n".join(rows) + "\n"
+    out = _analyze(csv, "--primary-metric", metric, "--stratum-column", "geo")
+    assert [s["name"] for s in out["stratified"]["strata"]] == ["uk", "de"]
+    assert out["analysis_settings"]["input_interpretation"]["blank_outcomes"] == {
+        "treatment": 1,
+        "control": 1,
+    }
+
+
+def test_an_arm_with_only_blank_outcomes_is_an_error_that_says_so():
+    csv = "variant,converted\n" + "control,\n" * 5 + "treatment,1\ntreatment,0\n" * 10
+    res = CliRunner().invoke(cli, ["analyze", "-", "--no-config", "--method", "fixed"], input=csv)
+    assert res.exit_code == 1
+    assert "'control' has a blank outcome in all 5 of its rows" in res.output

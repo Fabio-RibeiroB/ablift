@@ -75,6 +75,13 @@ def _skip_blank_outcomes(
     blank = named & table.blank_rows(outcome_cols)
     if blank.any():
         counts = np.bincount(codes[blank], minlength=len(names)).tolist()
+        rows = np.bincount(codes[named], minlength=len(names)).tolist()
+        for name, n_blank, n_rows in zip(names, counts, rows, strict=True):
+            if n_blank == n_rows:
+                raise ValueError(
+                    f"Variant {name!r} has a blank outcome in all {n_rows:,} of its rows, so "
+                    "none can be analyzed. Fill the blanks with 0 if blank means no outcome."
+                )
         interpretation["blank_outcomes"] = dict(zip(names, counts, strict=True))
     return named & ~blank
 
@@ -851,7 +858,8 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
                         **_ratio_sums(sel),
                     }
                 )
-            strata_payload.append({"name": s_name, "variants": s_variants})
+            if s_variants:  # none when every outcome in the stratum is blank
+                strata_payload.append({"name": s_name, "variants": s_variants})
 
     column_roles: dict[str, str] = {
         "variant": variant_col,
@@ -1258,7 +1266,8 @@ def _build_payload_from_row_level(
                             "conversions": int(y_arr.sum()),
                         }
                     )
-                strata_payload.append({"name": s_name, "variants": s_variants})
+                if s_variants:  # none when every outcome in the stratum is blank
+                    strata_payload.append({"name": s_name, "variants": s_variants})
     else:
         fields = (outcome_col, *cov_cols)
         y_all = table.columns[outcome_col].finite_floats(kept_rows)
@@ -1357,7 +1366,8 @@ def _build_payload_from_row_level(
                             "revenue_sum_squares": float(np.sum(arr * arr)),
                         }
                     )
-                strata_payload.append({"name": s_name, "variants": s_variants})
+                if s_variants:  # none when every outcome in the stratum is blank
+                    strata_payload.append({"name": s_name, "variants": s_variants})
 
         if bootstrap_samples is not None:
             control_names = [n for n, is_c in is_control_by_name.items() if is_c]

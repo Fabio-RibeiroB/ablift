@@ -399,7 +399,7 @@ def test_arm_with_only_blank_outcomes_still_fails_cleanly(folds: int | None) -> 
             row["outcome"] = ""
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
-        with pytest.raises(ValueError, match="visitors must be positive|0 observations"):
+        with pytest.raises(ValueError, match="has a blank outcome in all"):
             _run(rows, cuped_folds=folds, primary_metric="arpu")
 
 
