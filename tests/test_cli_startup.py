@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +33,7 @@ def test_xlsx_support_loads_openpyxl_only_when_reading_a_workbook():
     assert "openpyxl" not in loaded
 
 
+EXAMPLES = Path(__file__).parents[1] / "examples"
 THREAD_VARIABLES = (
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
@@ -40,25 +42,47 @@ THREAD_VARIABLES = (
 )
 
 
-def _blas_threads_seen(**user: str) -> dict[str, str | None]:
-    """The thread settings NumPy's BLAS reads when the CLI imports it, given the user's env."""
+def _blas_threads_at_numpy_import(*args: str, **user: str) -> dict[str, str | None]:
+    """The thread settings NumPy's BLAS reads when ``ablift ARGS`` loads it."""
     env = {k: v for k, v in os.environ.items() if k not in THREAD_VARIABLES} | user
-    probe = (
-        "import json, os, ablift.cli, numpy\n"
-        f"print(json.dumps({{k: os.environ.get(k) for k in {THREAD_VARIABLES!r}}}))"
-    )
-    out = subprocess.run(
+    probe = f"""
+import json, os, sys
+from ablift.cli import cli
+
+class Probe:
+    def find_spec(self, name, path=None, target=None):
+        if name == "numpy":
+            seen = {{k: os.environ.get(k) for k in {THREAD_VARIABLES!r}}}
+            print(json.dumps(seen), file=sys.stderr)
+
+sys.meta_path.insert(0, Probe())
+cli({list(args)!r})
+"""
+    err = subprocess.run(
         [sys.executable, "-c", probe], check=True, capture_output=True, text=True, env=env
-    ).stdout
-    return json.loads(out)
+    ).stderr
+    return json.loads(err.splitlines()[0])
 
 
-def test_the_cli_runs_blas_on_one_thread_by_default():
+DID = (
+    "did",
+    str(EXAMPLES / "geo_panel.csv"),
+    "--columns",
+    "unit=region,period=week,outcome=sales,treated=live",
+)
+
+
+def test_did_runs_blas_on_one_thread_by_default():
     # A threaded BLAS spins every core on ablift's small matrices for no speedup (issue #260).
-    assert _blas_threads_seen() == dict.fromkeys(THREAD_VARIABLES, "1")
+    assert _blas_threads_at_numpy_import(*DID) == dict.fromkeys(THREAD_VARIABLES, "1")
+
+
+def test_other_commands_keep_the_default_blas_threads():
+    seen = _blas_threads_at_numpy_import("analyze", str(EXAMPLES / "latency_rows.csv"))
+    assert seen == dict.fromkeys(THREAD_VARIABLES)
 
 
 @pytest.mark.parametrize("name", THREAD_VARIABLES)
 def test_a_thread_count_the_user_set_wins(name):
-    seen = _blas_threads_seen(**{name: "8"})
+    seen = _blas_threads_at_numpy_import(*DID, **{name: "8"})
     assert seen == {k: "8" if k == name else None for k in THREAD_VARIABLES}
