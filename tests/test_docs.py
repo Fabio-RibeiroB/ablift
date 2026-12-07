@@ -140,11 +140,11 @@ def test_readme_lists_every_command_and_method() -> None:
 
 
 def test_duration_planning_bounds_are_documented_for_users_and_agents() -> None:
-    """README, the agent skill and docs/duration.md all state the Bayesian duration bounds."""
+    """The agent skill and docs/duration.md state the Bayesian duration bounds."""
     from ablift.planning import MAX_PLAN_DAYS
 
     cap = f"{MAX_PLAN_DAYS:,}"
-    for path in [README, ROOT / "skills" / "ablift" / "SKILL.md", ROOT / "docs" / "duration.md"]:
+    for path in [ROOT / "skills" / "ablift" / "SKILL.md", ROOT / "docs" / "duration.md"]:
         text = path.read_text(encoding="utf-8")
         for fact in ("--prob-threshold", "--assurance-target", "(0, 1)", "2 visitors per arm"):
             assert fact in text, f"{path.relative_to(ROOT)} does not state {fact!r}"

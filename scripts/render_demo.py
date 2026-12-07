@@ -30,15 +30,24 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs" / "demo.svg"
 INPUT = "examples/checkout_test.csv"
 
-ANALYZE_ARGS = ["analyze", INPUT]
+ANALYZE_ARGS = ["analyze", INPUT, "--method", "sequential"]
 ANALYZE_JQ = (
-    "def r: .*1000 | round / 1000; .comparisons[] | {treatment,",
-    "lift: (.relative_lift | r), ci95: ([.relative_ci_low, .relative_ci_high] | map(r)),",
-    "p_beats_control: (.probability_beats_control | r)}",
+    "{srm_passed: .srm.passed, risk_flags},",
+    "(.comparisons[] | {treatment, relative_lift, relative_ci_low, relative_ci_high, significant})",
 )
 
-POWER_ARGS = ["power", "--method", "fixed", "--baseline-rate", "0.04", "--n-per-variant", "30000"]
-POWER_JQ = ("{relative_mde, absolute_mde} | map_values(.*10000 | round / 10000)",)
+DURATION_ARGS = [
+    "duration",
+    "--method",
+    "sequential",
+    "--baseline-rate",
+    "0.04",
+    "--relative-mde",
+    "0.05",
+    "--daily-traffic",
+    "50000",
+]
+DURATION_JQ = ("{n_per_variant, n_total, recommended_days, recommended_weeks}",)
 
 
 @contextmanager
@@ -51,29 +60,32 @@ def _cwd(path: Path):
         os.chdir(previous)
 
 
-def _round(value: float, places: int) -> float | int:
-    """jq's `.*10^k | round / 10^k`: round half away from zero, and 1.0 prints as 1."""
-    scaled = value * 10**places
-    rounded = float(int(scaled + (0.5 if scaled >= 0 else -0.5))) / 10**places
-    return int(rounded) if rounded.is_integer() else rounded
-
-
 def _analyze_jq(result: dict[str, Any]) -> list[dict[str, Any]]:
     """Python equivalent of ANALYZE_JQ."""
+    rows: list[dict[str, Any]] = [
+        {"srm_passed": result["srm"]["passed"], "risk_flags": result["risk_flags"]}
+    ]
+    for comp in result["comparisons"]:
+        rows.append(
+            {
+                "treatment": comp["treatment"],
+                "relative_lift": comp["relative_lift"],
+                "relative_ci_low": comp["relative_ci_low"],
+                "relative_ci_high": comp["relative_ci_high"],
+                "significant": comp["significant"],
+            }
+        )
+    return rows
+
+
+def _duration_jq(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Python equivalent of DURATION_JQ."""
     return [
         {
-            "treatment": comp["treatment"],
-            "lift": _round(comp["relative_lift"], 3),
-            "ci95": [_round(comp["relative_ci_low"], 3), _round(comp["relative_ci_high"], 3)],
-            "p_beats_control": _round(comp["probability_beats_control"], 3),
+            k: result[k]
+            for k in ("n_per_variant", "n_total", "recommended_days", "recommended_weeks")
         }
-        for comp in result["comparisons"]
     ]
-
-
-def _power_jq(result: dict[str, Any]) -> list[dict[str, Any]]:
-    """Python equivalent of POWER_JQ."""
-    return [{k: _round(result[k], 4) for k in ("relative_mde", "absolute_mde")}]
 
 
 def _run(args: list[str]) -> dict[str, Any]:
@@ -84,13 +96,19 @@ def _run(args: list[str]) -> dict[str, Any]:
     return json.loads(run.output)
 
 
-def _prompt(command: str, pipe: tuple[str, ...] = ()) -> Text:
-    """A shell prompt; `pipe` is a jq program shown on the following lines, one per line."""
+def _prompt(
+    command: str,
+    pipe: tuple[str, ...] = (),
+    *,
+    compact: bool = False,
+) -> Text:
+    """A shell prompt; `pipe` is a jq program shown on the following lines."""
     line = Text("$ ", style="bold green")
     line.append(command, style="bold")
     if pipe:
+        jq_flag = "jq -c" if compact else "jq"
         # Newlines inside the single-quoted jq program need no backslash.
-        line.append(" \\\n  | jq -c '" + "\n      ".join(pipe) + "'", style="bold")
+        line.append(f" \\\n  | {jq_flag} '" + "\n    ".join(pipe) + "'", style="bold")
     return line
 
 
@@ -104,20 +122,24 @@ def _jq_step(
     args: list[str],
     jq_lines: tuple[str, ...],
     transform: Callable[[dict[str, Any]], list[dict[str, Any]]],
+    *,
+    compact: bool = False,
+    command_display: str | None = None,
 ) -> None:
     console.print(_comment(comment))
-    console.print(_prompt(f"ablift {' '.join(args)}", jq_lines))
+    command = command_display or f"ablift {' '.join(args)}"
+    console.print(_prompt(command, jq_lines, compact=compact))
     for row in transform(_run(args)):
-        # Exactly what `jq -c` prints: no spaces after separators.
-        console.print(JSON_HIGHLIGHTER(Text(json.dumps(row, separators=(",", ":")))))
+        rendered = json.dumps(row, separators=(",", ":")) if compact else json.dumps(row, indent=2)
+        console.print(JSON_HIGHLIGHTER(Text(rendered)))
 
 
 def render_svg() -> str:
     # legacy_windows=False: rich would otherwise drop a column on Windows consoles (#230).
     console = Console(
         record=True,
-        width=96,
-        height=21,
+        width=100,
+        height=35,
         file=io.StringIO(),
         force_terminal=True,
         legacy_windows=False,
@@ -127,7 +149,7 @@ def render_svg() -> str:
     console.print()
     _jq_step(
         console,
-        "Lift, 95% interval and chance of beating control, per variant (Bayesian by default)",
+        "Always-valid sequential test (safe to peek daily) with automatic SRM check",
         ANALYZE_ARGS,
         ANALYZE_JQ,
         _analyze_jq,
@@ -135,10 +157,15 @@ def render_svg() -> str:
     console.print()
     _jq_step(
         console,
-        "Smallest lift a 30,000-users-per-arm test can detect at 80% power",
-        POWER_ARGS,
-        POWER_JQ,
-        _power_jq,
+        "Sample size and whole-week schedule for a sequential test",
+        DURATION_ARGS,
+        DURATION_JQ,
+        _duration_jq,
+        compact=True,
+        command_display=(
+            "ablift duration --method sequential --baseline-rate 0.04 \\\n"
+            "  --relative-mde 0.05 --daily-traffic 50000"
+        ),
     )
     console.print()  # rich's SVG clips descenders (e.g. underscores) on the last line
     return console.export_svg(title="ablift")
