@@ -53,7 +53,7 @@ For JSON input, `ablift schema analyze-input` is the contract: anything it rejec
 - inference settings: method, metric, priors, alpha, posterior sample count, random seed
 - decision policy: opt-in rule-based recommendations (off by default across all methods)
 
-By default, `ablift analyze` returns statistical estimates (`comparisons`, `bayesian_arms`), `srm`, `guardrails`, `secondary_metrics`, and top-level `risk_flags`, leaving `recommendation` as `null`. Pass `--recommend` (or set `decision_policy.enabled = true` in JSON or `pyproject.toml`) to opt in to an automated recommendation on any method (`bayesian`, `sequential`, or `fixed`). Use `--no-recommend` to disable a policy configured in the input file or `pyproject.toml`.
+By default, `ablift analyze` returns statistical estimates (`comparisons`, `bayesian_arms`), `srm`, `guardrails`, `secondary_metrics`, and top-level `risk_flags`, leaving `recommendation` as `null`. Pass `--recommend` (or set `decision_policy.enabled = true` in JSON or `pyproject.toml`) to opt in to an automated recommendation under `bayesian`, `sequential`, or `fixed` (`group-sequential` does not support one yet and exits `1`). Use `--no-recommend` to disable a policy configured in the input file or `pyproject.toml`.
 
 For analysis inputs:
 - at least 2 variants are required
@@ -77,7 +77,7 @@ Bayesian defaults:
 - ratio posterior uses an asymptotic normal approximation parameterized by the Delta-method variance (`delta_normal_asymptotic`); custom priors are not supported for `ratio`
 - ROPE (Region of Practical Equivalence) is unset by default; configure via JSON `rope: [low, high]` or `--rope HALF` / `--rope=LOW,HIGH` to report `probability_below_rope`, `probability_in_rope`, and `probability_above_rope` on the absolute lift scale
 
-Opt-in recommendations (all methods):
+Opt-in recommendations:
 - `--recommend` / `--no-recommend` enables or disables automated recommendation output (works with `bayesian`, `sequential`, and `fixed`).
 - In Bayesian mode, passing `--prob-threshold` (default `0.95`), `--max-expected-loss` (default `0.001`, in metric units) or `--max-relative-expected-loss` (a fraction of `|control value|`, e.g. `0.01`) also implies `--recommend`. Pass at most one of the two expected-loss flags (both exit `2`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds).
 
@@ -94,7 +94,7 @@ Fixed-horizon defaults (`--method fixed`):
 Method-scoped CLI flag validation:
 - `--sequential-tau` is rejected with exit code 2 unless `--method sequential` is active.
 - `--correction` other than `none` is rejected with exit code 2 under `--method bayesian`, and `--correction ebh` unless `--method sequential` is active.
-- `--samples`, `--prior-beta`, `--prior-nig`, `--rope`, `--prob-threshold`, `--max-expected-loss`, and `--max-relative-expected-loss` (and `--random-seed` unless `--bootstrap-samples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active. Passing both `--prior-beta` and `--prior-nig` also exits with code 2.
+- `--samples`, `--prior-beta`, `--prior-nig`, `--rope`, `--prob-threshold`, `--max-expected-loss`, and `--max-relative-expected-loss` (and `--random-seed` unless `--bootstrap-samples`, `--cuped-folds` or `--aa-resamples` is also passed) are rejected with exit code 2 unless `--method bayesian` is active. Passing both `--prior-beta` and `--prior-nig` also exits with code 2.
 
 Internal field meanings:
 - `name`: variant label
@@ -127,7 +127,7 @@ Top-level fields:
   - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1%. Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
   - Any other field is rejected (exit `1`). Threshold fields sit directly in `decision_policy`, not under a nested `thresholds` object as in `analysis_settings.decision_policy` output
 - `samples` (default `50000`, at least `1000`, Bayesian mode only; rejected for `sequential` and `fixed`). Lower values, including zero and negative ones, are rejected (see [exit codes](agents.md#exit-codes)). More draws steady results near a decision threshold or at small `alpha`; see [Methods](methods.md)
-- `random_seed` (non-negative integer, default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI for any method.
+- `random_seed` (non-negative integer, default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI, `--cuped-folds` cross-fitting and `--aa-resamples` reassignments for any method.
 - `priors` (optional object, Bayesian mode only; rejected for `sequential` and `fixed`):
   - `beta`: `{"alpha_prior": float > 0, "beta_prior": float > 0}` — for unadjusted `conversion_rate` (CLI `--prior-beta ALPHA,BETA`)
   - `nig`: `{"mu0": float, "kappa0": float > 0, "alpha0": float > 0, "beta0": float > 0}` — for `arpu` and CUPED-adjusted metrics (CLI `--prior-nig MU0,KAPPA0,ALPHA0,BETA0`)

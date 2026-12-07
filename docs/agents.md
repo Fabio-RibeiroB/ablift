@@ -137,7 +137,7 @@ Each entry in `comparisons` has:
 
 By default each secondary metric is corrected only across its own treatments, so with many secondary metrics some come out significant by chance (about 40% of null fixed-horizon experiments with one treatment and 10 independent metrics at `alpha = 0.05`). Do not report a lone significant secondary metric as a finding: call it exploratory, or set `secondary_correction: "bh"` and quote only comparisons still `significant` after false discovery rate control across all secondary metrics (see [Multiple comparisons](methods.md#multiple-comparisons)). Bayesian runs have no such correction, so the same caution applies to their secondary posteriors.
 
-`recommendation` is `null` by default across all methods (`bayesian`, `sequential`, and `fixed`). When opted in via `--recommend` or `decision_policy.enabled = true`, it contains:
+`recommendation` is `null` by default across all methods. `group-sequential` does not support one yet (opting in exits `1`). When opted in via `--recommend` or `decision_policy.enabled = true`, it contains:
 - `action` (`ship_<variant>`, `continue_collecting_data`, `do_not_ship`, `investigate_data_quality`, `stop_and_rollback`)
 - `rationale`
 - `evidence`: the statistic the recommendation was decided on, as `{"kind": ..., "value": ...}`. `kind` names what `value` is, so you never need `method` to read it:
