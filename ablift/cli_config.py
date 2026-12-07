@@ -6,8 +6,10 @@ Kept free of numpy, openpyxl, and engine imports so ``ablift --help`` starts fas
 from __future__ import annotations
 
 import math
+import sys
 import tomllib
 from collections.abc import Callable, Sequence
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
@@ -238,62 +240,109 @@ def _parse_expected_split_option(raw: str) -> list[float] | dict[str, float]:
     return weights
 
 
+# Every `[tool.ablift]` key and the TOML value types it takes. Deeper checks (ranges,
+# nested fields) happen where each value is used, as for the same value in JSON input.
+_NUMBER = ("int", "float")
+_CONFIG_KEY_TYPES: dict[str, tuple[str, ...]] = {
+    "experiment_name": ("str",),
+    "method": ("str",),
+    "primary_metric": ("str",),
+    "quantile": _NUMBER,
+    "alpha": _NUMBER,
+    "correction": ("str",),
+    "secondary_correction": ("str",),
+    "sequential_tau": _NUMBER,
+    "samples": ("int",),
+    "random_seed": ("int",),
+    "priors": ("table",),
+    "rope": ("array", "table"),
+    "expected_split": ("array", "table"),
+    "guardrails": ("array",),
+    "secondary_metrics": ("array",),
+    "decision_policy": ("table",),
+    "decision_thresholds": ("table",),
+    "columns": ("str", "table"),
+    "cuped_r_squared": _NUMBER,
+    "cuped_folds": ("int",),
+    "cuped_missing": ("str",),
+    "winsorize": _NUMBER,
+    "winsorize_covariates": ("bool",),
+    "bootstrap_samples": ("int",),
+    "covariate_column": ("str",),
+    "stratum_column": ("str",),
+}
+
+
+def _toml_type(value: Any) -> str:
+    """The TOML type name of a value ``tomllib`` parsed."""
+    if isinstance(value, bool):
+        return "bool"
+    for py_type, name in ((int, "int"), (float, "float"), (str, "str"), (list, "array")):
+        if isinstance(value, py_type):
+            return name
+    return "table" if isinstance(value, dict) else "datetime"
+
+
 def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str | None]:
-    """Return ``[tool.ablift]`` from ``./pyproject.toml`` and the file's absolute path.
+    """Return the validated ``[tool.ablift]`` from ``./pyproject.toml`` and the file's path.
 
     The path is ``None`` when config is disabled, the file is missing, or it has no
-    ``[tool.ablift]`` table, so callers can report exactly where settings came from.
+    ``[tool.ablift]`` table, so callers can report exactly where settings came from. A file
+    that does not parse, or a ``[tool.ablift]`` with an unknown key or a wrongly typed value,
+    exits 1 naming the file and the key.
     """
     if not use_config:
         return {}, None
     pyproject_path = Path.cwd() / "pyproject.toml"
     if not pyproject_path.is_file():
         return {}, None
+
+    def fail(problem: str) -> click.ClickException:
+        return click.ClickException(f"{pyproject_path}: {problem}. Fix it or pass --no-config.")
+
     try:
         data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
-        raise click.ClickException(
-            f"Could not parse {pyproject_path}: {exc}. Fix it or pass --no-config."
-        ) from exc
-    config = data.get("tool", {}).get("ablift")
-    if not isinstance(config, dict):
+        raise fail(f"could not parse it: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise fail(f"could not read it: {exc}") from exc
+    tool = data.get("tool", {})
+    if not isinstance(tool, dict):
+        raise fail(f"'tool' must be a table, got {_toml_type(tool)}")
+    if "ablift" not in tool:
         return {}, None
+    config = tool["ablift"]
+    if not isinstance(config, dict):
+        raise fail(f"'tool.ablift' must be a table, got {_toml_type(config)}")
+    unknown = sorted(set(config) - set(_CONFIG_KEY_TYPES))
+    if unknown:
+        named = []
+        for key in unknown:
+            close = get_close_matches(key, _CONFIG_KEY_TYPES, n=1)
+            named.append(f"{key!r} (did you mean {close[0]!r}?)" if close else repr(key))
+        raise fail(
+            f"[tool.ablift] has unknown key(s) {', '.join(named)} "
+            f"(expected any of: {', '.join(_CONFIG_KEY_TYPES)})"
+        )
+    for key, value in config.items():
+        allowed = _CONFIG_KEY_TYPES[key]
+        if _toml_type(value) not in allowed:
+            raise fail(
+                f"[tool.ablift] {key} must be {' or '.join(allowed)}, "
+                f"got {_toml_type(value)} {value!r}"
+            )
+        if isinstance(value, int) and abs(value) > sys.float_info.max:
+            raise fail(f"[tool.ablift] {key} is too large a number")
     for section in ("decision_policy", "decision_thresholds"):
         block = config.get(section)
-        if isinstance(block, dict) and all(
+        if block is not None and all(
             block.get(k) is not None for k in ("max_expected_loss", "max_relative_expected_loss")
         ):
-            raise click.ClickException(
-                f"[tool.ablift.{section}] in {pyproject_path} sets both max_expected_loss and "
-                "max_relative_expected_loss; specify one, not both. Fix it or pass --no-config."
+            raise fail(
+                f"[tool.ablift.{section}] sets both max_expected_loss and "
+                "max_relative_expected_loss; specify one, not both"
             )
     return config, str(pyproject_path.resolve())
-
-
-def _load_cuped_r_squared_from_config() -> float | None:
-    """Return ``[tool.ablift].cuped_r_squared`` from ``./pyproject.toml``, or ``None``.
-
-    Reads only ``cuped_r_squared`` and ignores unrelated ``[tool.ablift]`` sections (such as
-    ``analyze`` decision policies) so ``duration`` and ``power`` never fail on or mention
-    ``analyze``-only config options like ``--no-config``.
-    """
-    pyproject_path = Path.cwd() / "pyproject.toml"
-    if not pyproject_path.is_file():
-        return None
-    try:
-        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError:
-        return None
-    config = data.get("tool", {}).get("ablift")
-    if not isinstance(config, dict) or config.get("cuped_r_squared") is None:
-        return None
-    raw = config["cuped_r_squared"]
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise click.ClickException(
-            f"[tool.ablift].cuped_r_squared in {pyproject_path} must be a number in [0, 1), "
-            f"got {raw!r}."
-        )
-    return float(raw)
 
 
 def _read_stdin() -> str:

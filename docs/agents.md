@@ -48,8 +48,8 @@ ablift doctor --text     # human-readable results
 
 Exit codes:
 - `0`: success
-- `1`: analysis or input error (a clean `Error: ...` message on stderr, no traceback), including a corrupt `--state` file or a look that does not continue it
-- `2`: CLI usage error (bad flag value, missing file, missing required duration assumptions), including an `--output`, `--report` or `--state` path that is the same file as the input, another of those flags, or the `./pyproject.toml` the command reads (`analyze` without `--no-config`, `duration`, `power`); nothing is written
+- `1`: analysis or input error (a clean `Error: ...` message on stderr, no traceback), including a corrupt `--state` file or a look that does not continue it, and an invalid [`[tool.ablift]`](inputs.md#reusable-project-config) in `./pyproject.toml`
+- `2`: CLI usage error (bad flag value, missing file, missing required duration assumptions), including an `--output`, `--report` or `--state` path that is the same file as the input, another of those flags, or the `./pyproject.toml` the command reads (`analyze`, `duration` and `power` without `--no-config`); nothing is written
 
 Common errors and fixes:
 - `Exactly one variant must have is_control=true`: mark one and only one control row.

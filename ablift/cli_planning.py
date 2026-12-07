@@ -18,8 +18,8 @@ from .cli_config import (
     METHOD,
     SEQ,
     SectionedCommand,
-    _load_cuped_r_squared_from_config,
     _load_duration_request,
+    _load_project_config,
     _option,
     _parse_expected_split_option,
     _validate_sheet_option,
@@ -37,10 +37,10 @@ def _write_text(path: str, content: str) -> None:
     write_text(path, content)
 
 
-def _reject_path_clashes(paths: list[tuple[str, str | None]]) -> None:
+def _reject_path_clashes(paths: list[tuple[str, str | None]], *, reads_config: bool) -> None:
     from .cli import _reject_path_clashes as reject
 
-    reject(paths, reads_config=True)
+    reject(paths, reads_config=reads_config)
 
 
 def _parse_positional_expected_split(raw: str) -> list[float]:
@@ -350,6 +350,13 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
 )
 @_option(
     IO,
+    "--no-config",
+    "no_config",
+    is_flag=True,
+    help="Ignore [tool.ablift] in ./pyproject.toml (its cuped_r_squared planning default).",
+)
+@_option(
+    IO,
     "--output",
     "output_path",
     required=False,
@@ -386,6 +393,7 @@ def duration(
     input_path: str | None,
     input_format: str | None,
     sheet: str | None,
+    no_config: bool,
 ) -> None:
     """Estimate how long an experiment needs to run."""
     from .connectors import UsageOptionError
@@ -403,8 +411,11 @@ def duration(
 
     if input_format is not None and input_path is None:
         raise click.UsageError("--input-format requires --input.")
-    _reject_path_clashes([("--input", input_path), ("--output", output_path)])
+    _reject_path_clashes(
+        [("--input", input_path), ("--output", output_path)], reads_config=not no_config
+    )
     _validate_sheet_option(input_path, input_format, sheet)
+    config, _ = _load_project_config(use_config=not no_config)
     parsed_expected_split = (
         _parse_positional_expected_split(expected_split) if expected_split is not None else None
     )
@@ -486,10 +497,13 @@ def duration(
         )
         file_has_both_mdes = all(k in file_keys for k in ("relative_mde", "absolute_mde"))
         req.update({k: v for k, v in flags.items() if v is not None})
-        if cuped_r_squared is None and "cuped_r_squared" not in file_keys:
-            configured_r2 = _load_cuped_r_squared_from_config()
-            if configured_r2 is not None:
-                req["cuped_r_squared"] = configured_r2
+        configured_r2 = config.get("cuped_r_squared")
+        if (
+            cuped_r_squared is None
+            and "cuped_r_squared" not in file_keys
+            and configured_r2 is not None
+        ):
+            req["cuped_r_squared"] = float(configured_r2)
         if baseline_sd is not None and baseline_cv is None:
             req.pop("baseline_cv", None)
         elif baseline_cv is not None and baseline_sd is None:
@@ -800,6 +814,12 @@ Examples:
     default=None,
     help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
+@click.option(
+    "--no-config",
+    "no_config",
+    is_flag=True,
+    help="Ignore [tool.ablift] in ./pyproject.toml (its cuped_r_squared planning default).",
+)
 def power(
     metric: str,
     method: str | None,
@@ -821,16 +841,19 @@ def power(
     cluster_size: float | None,
     cluster_size_cv: float | None,
     output_path: str | None,
+    no_config: bool,
 ) -> None:
     """Power for a given sample size, or the smallest lift it can detect."""
     from .planning import _resolve_split
     from .power import power_analysis
 
+    config, _ = _load_project_config(use_config=not no_config)
+
     if method is None:
         raise _missing_method_error(("sequential", "fixed"))
     if (n_per_variant is None) == (n_total is None):
         raise click.UsageError("Give exactly one of --n-per-variant or --n-total.")
-    _reject_path_clashes([("--output", output_path)])
+    _reject_path_clashes([("--output", output_path)], reads_config=not no_config)
     parsed_expected_split = (
         _parse_positional_expected_split(expected_split) if expected_split is not None else None
     )
@@ -876,7 +899,7 @@ def power(
     cluster_design = _cluster_design(icc, cluster_size, cluster_size_cv)
     resolved_cuped_r2 = cuped_r_squared
     if resolved_cuped_r2 is None:
-        resolved_cuped_r2 = _load_cuped_r_squared_from_config() or 0.0
+        resolved_cuped_r2 = float(config.get("cuped_r_squared") or 0.0)
 
     try:
         result = power_analysis(
