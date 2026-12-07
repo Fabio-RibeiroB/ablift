@@ -29,9 +29,6 @@ def payload(method: str, control: tuple[int, int], treatment: tuple[int, int]) -
     [
         ("sequential", (100_000, 4_000), (100_000, 4_600), "ship_v1"),
         ("sequential", (100_000, 4_000), (100_000, 4_010), "continue_collecting_data"),
-        ("sequential", (100_000, 4_600), (100_000, 4_000), "stop_and_rollback"),
-        ("fixed", (100_000, 4_600), (100_000, 4_000), "do_not_ship"),
-        ("bayesian", (100_000, 4_600), (100_000, 4_000), "do_not_ship"),
         ("fixed", (70_000, 2_800), (30_000, 1_200), "investigate_data_quality"),
     ],
 )

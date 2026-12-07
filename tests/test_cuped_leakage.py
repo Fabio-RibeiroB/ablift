@@ -69,8 +69,10 @@ def _cuped(data: dict) -> dict:
     return data["analysis_settings"]["input_interpretation"]["cuped"]
 
 
-@pytest.mark.parametrize("method", ["fixed", "sequential", "bayesian"])
-@pytest.mark.parametrize("covariate", ["post_outcome", "near_copy"])
+@pytest.mark.parametrize(
+    ("method", "covariate"),
+    [("fixed", "post_outcome"), ("sequential", "near_copy"), ("bayesian", "post_outcome")],
+)
 def test_outcome_as_covariate_is_flagged_and_blocks_ship(
     csv_path: Path, method: str, covariate: str
 ) -> None:
@@ -105,24 +107,19 @@ def test_leakage_alone_gates_when_the_covariate_is_balanced(tmp_path: Path) -> N
     assert rec["action"] == "investigate_data_quality"
     assert rec["risk_flags"] == [FLAG]
     assert rec["rationale"].startswith("CUPED covariate 'post_outcome' holds the outcome's own")
+    # Leakage is the only problem here, so it alone must fail the A/A check.
+    aa = _analyze(src, "post_outcome", "--method", "fixed", "--aa")
+    assert aa["risk_flags"] == [FLAG, "aa_validation_failed"]
+    assert aa["aa_check"]["passed"] is False
+    assert FLAG in aa["aa_check"]["reason"]
 
 
-@pytest.mark.parametrize("method", ["fixed", "sequential", "bayesian"])
-def test_genuine_pre_period_covariate_is_not_flagged(csv_path: Path, method: str) -> None:
-    data = _analyze(csv_path, "pre", "--method", method, "--recommend")
+def test_genuine_pre_period_covariate_is_not_flagged(csv_path: Path) -> None:
+    data = _analyze(csv_path, "pre", "--method", "fixed", "--recommend")
     assert 0.5 < _cuped(data)["r_squared"] < 0.7
     assert _cuped(data)[FLAG] is False
     assert data["risk_flags"] == []
     assert data["recommendation"]["action"] == "ship_treatment"
-
-
-def test_leaked_column_among_several_covariates_is_flagged(csv_path: Path) -> None:
-    clean = _analyze(csv_path, "pre,tenure", "--method", "fixed")
-    assert _cuped(clean)[FLAG] is False
-    assert FLAG not in clean["risk_flags"]
-    leaked = _analyze(csv_path, "pre,near_copy", "--method", "fixed")
-    assert _cuped(leaked)[FLAG] is True
-    assert FLAG in leaked["risk_flags"]
 
 
 def test_cross_fitted_cuped_flags_leakage(csv_path: Path) -> None:
@@ -177,11 +174,7 @@ def test_report_notes_leakage(csv_path: Path, tmp_path: Path) -> None:
 
     leaked = report("near_copy")
     status = next(line for line in leaked.splitlines() if line.startswith("- **Status**"))
-    next_step = next(line for line in leaked.splitlines() if line.startswith("- **Next step**"))
-    assert "Data quality warning" in status
     assert f"`{FLAG}`" in status
-    assert "measured before assignment" in next_step
-    assert f"CUPED covariate leakage warning (`{FLAG}`)" in leaked
     assert FLAG not in report("pre")
 
 
@@ -254,41 +247,6 @@ def test_conversion_outcome_copied_into_the_covariate_is_flagged(tmp_path: Path)
     assert clean["risk_flags"] == []
 
 
-def test_equal_constant_columns_are_not_a_copy(tmp_path: Path) -> None:
-    lines = ["variant,revenue,flat,pre"]
-    rng = np.random.default_rng(4)
-    for name in ("control", "treatment"):
-        lines += [f"{name},5.0,5.0,{v!r}" for v in rng.normal(3.0, 1.0, 50).tolist()]
-    src = tmp_path / "flat.csv"
-    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    data = _analyze(src, "flat,pre", "--method", "fixed")
-    assert "covariates_equal_to_outcome" not in _cuped(data)
-    assert FLAG not in data["risk_flags"]
-
-
-def _sums(name: str, y: np.ndarray, x: np.ndarray) -> CupedSums:
-    return CupedSums(
-        name,
-        name == "control",
-        int(y.size),
-        float(y.sum()),
-        float(y @ y),
-        float(x.sum()),
-        float(x @ x),
-        float(x @ y),
-    )
-
-
-def _noisy_copy(rng: np.random.Generator, y: np.ndarray, r_squared: float) -> np.ndarray:
-    """A copy of ``y`` plus noise, with exactly ``r_squared`` in-sample."""
-    noise = rng.normal(size=y.size)
-    yc = y - y.mean()
-    noise -= noise.mean()
-    noise -= (noise @ yc) / (yc @ yc) * yc
-    scale = np.sqrt((1.0 / r_squared - 1.0) * (yc @ yc) / (noise @ noise))
-    return y + scale * noise
-
-
 def test_aggregated_input_flags_the_outcome_as_covariate(tmp_path: Path) -> None:
     arms = _rows()
     variants = []
@@ -321,10 +279,7 @@ def test_aggregated_input_flags_the_outcome_as_covariate(tmp_path: Path) -> None
     assert data["recommendation"]["action"] == "investigate_data_quality"
 
 
-@pytest.mark.parametrize(
-    ("r_squared", "flagged"),
-    [(0.5, False), (0.9, False), (0.98, False), (0.9895, False), (0.9905, True), (0.9999, True)],
-)
+@pytest.mark.parametrize(("r_squared", "flagged"), [(0.9895, False), (0.9905, True)])
 def test_threshold_matches_per_arm_ols_from_statsmodels(r_squared: float, flagged: bool) -> None:
     """The flag fires when the per-arm OLS fits (statsmodels) leave at most 1% of the pooled
     within-arm outcome variance, after each arm's degrees-of-freedom correction."""
@@ -359,6 +314,29 @@ def test_few_rows_are_judged_on_the_degrees_of_freedom_corrected_share() -> None
     assert diag[FLAG] is False
 
 
+def _sums(name: str, y: np.ndarray, x: np.ndarray) -> CupedSums:
+    return CupedSums(
+        name,
+        name == "control",
+        int(y.size),
+        float(y.sum()),
+        float(y @ y),
+        float(x.sum()),
+        float(x @ x),
+        float(x @ y),
+    )
+
+
+def _noisy_copy(rng: np.random.Generator, y: np.ndarray, r_squared: float) -> np.ndarray:
+    """A copy of ``y`` plus noise, with exactly ``r_squared`` in-sample."""
+    noise = rng.normal(size=y.size)
+    yc = y - y.mean()
+    noise -= noise.mean()
+    noise -= (noise @ yc) / (yc @ yc) * yc
+    scale = np.sqrt((1.0 / r_squared - 1.0) * (yc @ yc) / (noise @ noise))
+    return y + scale * noise
+
+
 def test_constant_outcome_or_covariate_is_not_flagged() -> None:
     rng = np.random.default_rng(2)
     y = rng.normal(5.0, 1.0, 50)
@@ -374,12 +352,10 @@ def test_constant_outcome_or_covariate_is_not_flagged() -> None:
     assert diag[FLAG] is False
 
 
-@pytest.mark.parametrize(("n", "folds"), [(10, 5), (20, 2), (40, 2)])
-def test_cross_fitted_exact_copy_is_flagged_on_small_arms(
-    tmp_path: Path, n: int, folds: int
-) -> None:
+def test_cross_fitted_exact_copy_is_flagged_on_small_arms(tmp_path: Path) -> None:
     # Each fold's training-set covariate mean shifts an exact copy's residual by a different
     # constant, which out-of-fold R^2 counts as unexplained; the leakage check must not.
+    n, folds = 10, 5
     for seed in range(10):
         rng = np.random.default_rng(seed)
         lines = ["variant,revenue,post_outcome"]

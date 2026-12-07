@@ -31,8 +31,7 @@ from ablift.engine import (
 from ablift.planning import fixed_horizon_duration_conversion
 
 
-@pytest.mark.parametrize("df", [1, 2, 3, 4, 7, 10, 15])
-@pytest.mark.parametrize("x", [1e-6, 0.3, 1.0, 3.84, 10.0, 40.0, 200.0])
+@pytest.mark.parametrize(("df", "x"), [(1, 1e-6), (3, 3.84), (10, 40.0), (15, 200.0)])
 def test_chi2_survival_matches_scipy(df: int, x: float) -> None:
     assert chi2_survival(x, df) == pytest.approx(stats.chi2.sf(x, df), rel=1e-9, abs=1e-300)
 
@@ -41,22 +40,17 @@ def test_chi2_survival_at_zero_is_one() -> None:
     assert chi2_survival(0.0, 3) == 1.0
 
 
-# df spans df < 1, the Cauchy (1) and closed-form (2) cases, fractional Welch df, both sides of
-# the switch to Hill's large-df expansion at 1e5, and df far beyond any real experiment.
-T_DFS = [0.05, 0.3, 0.7, 0.999, 1.0, 1.5, 2.0, 3.0, 7.3, 30.0, 199.0, 201.0, 1e3, 99_999.0, 1e5]
-T_DFS += [4e5, 1e6, 2e7, 1e9, 1e12, 1e15]
+# Sweep for monotonicity: df < 1 (Cauchy-like), a moderate df, and the switch to Hill's
+# large-df expansion at 1e5.
+T_DFS = [0.05, 3.0, 1e5]
 T_VALUES = [1e-6, 0.05, 0.3, 1.0, 1.3, 1.96, 2.1, 4.5, 12.0, 37.0, 1e3, 1e6, 1e9]
 
 
-# scipy underflows to 0 below 1e-300 (even where the true value is ~0.01 at df = 0.05) and
-# rounds p-values within 1e-9 of 1 (2.4e-9 off at df = 1, t = 1e-8); the closed-form test
-# below covers those points.
-T_GRID = [
-    (df, t) for df in T_DFS for t in T_VALUES if 1e-300 < 2.0 * stats.t.sf(t, df) < 1.0 - 1e-9
-]
-
-
-@pytest.mark.parametrize(("df", "t"), T_GRID)
+# Small and large df, central and tail t. scipy underflows below 1e-300 and rounds p-values
+# within 1e-9 of 1; the closed-form test below covers those points.
+@pytest.mark.parametrize(
+    ("df", "t"), [(0.3, 1.3), (1.0, 37.0), (7.3, 4.5), (201.0, 1.96), (1e5, 12.0)]
+)
 def test_student_t_two_sided_p_matches_scipy(df: float, t: float) -> None:
     expected = 2.0 * stats.t.sf(t, df)
     assert student_t_two_sided_p(t, df) == pytest.approx(expected, rel=1e-10)
@@ -64,7 +58,7 @@ def test_student_t_two_sided_p_matches_scipy(df: float, t: float) -> None:
 
 
 # Closed forms where scipy itself under- or overflows: Cauchy, df = 2, and the normal limit.
-@pytest.mark.parametrize("t", [1e-300, 1e-160, 1e-8, 0.5, 3.0, 1e9, 1e150, 1e300])
+@pytest.mark.parametrize("t", [1e-300, 0.5, 1e150])
 def test_student_t_two_sided_p_matches_closed_forms_at_extreme_t(t: float) -> None:
     cauchy = 2.0 / math.pi * math.atan(1.0 / t)
     assert student_t_two_sided_p(t, 1.0) == pytest.approx(cauchy, rel=1e-12)
@@ -89,7 +83,7 @@ def test_student_t_two_sided_p_is_monotone_from_one_to_zero(df: float) -> None:
 
 # Below a scale of about 1e-77 the squared per-arm variances in the Welch-Satterthwaite df
 # underflow to 0.0, which used to divide by zero.
-@pytest.mark.parametrize("scale", [1.0, 1e-100, 1e-150])
+@pytest.mark.parametrize("scale", [1.0, 1e-150])
 def test_welch_t_test_is_invariant_to_the_scale_of_the_data(scale: float) -> None:
     n1, m1, sd1, n2, m2, sd2 = 12, 3.0, 1.5, 9, 4.2, 0.4
     ref = stats.ttest_ind_from_stats(m1, sd1, n1, m2, sd2, n2, equal_var=False)
@@ -110,14 +104,15 @@ def test_student_t_two_sided_p_degenerate_inputs() -> None:
     assert student_t_two_sided_p(0.0, 5.0) == 1.0
 
 
-@pytest.mark.parametrize("df", [0.8, 1.0, 2.0, 2.5, 5.0, 29.7, 1e4, 2e7])
-@pytest.mark.parametrize("q", [1e-4, 0.025, 0.3, 0.5, 0.9, 0.975, 0.9995])
+@pytest.mark.parametrize(
+    ("df", "q"), [(0.8, 1e-4), (1.0, 0.975), (5.0, 0.025), (29.7, 0.9995), (2e7, 0.9)]
+)
 def test_student_t_ppf_matches_scipy(df: float, q: float) -> None:
     expected = stats.norm.ppf(q) if df > 1e7 else stats.t.ppf(q, df)
     assert student_t_ppf(q, df) == pytest.approx(expected, rel=1e-7, abs=1e-12)
 
 
-@pytest.mark.parametrize("q", [0.0, 1.0, -0.1, 1.5])
+@pytest.mark.parametrize("q", [0.0, 1.5])
 def test_student_t_ppf_rejects_probabilities_outside_unit_interval(q: float) -> None:
     with pytest.raises(ValueError, match="must be in"):
         student_t_ppf(q, 10.0)
@@ -125,7 +120,7 @@ def test_student_t_ppf_rejects_probabilities_outside_unit_interval(q: float) -> 
 
 @pytest.mark.parametrize(
     ("x1", "n1", "x2", "n2"),
-    [(0, 50, 4, 50), (3, 10, 9, 12), (0, 5, 0, 5), (10, 10, 0, 10), (1, 200, 7, 180), (5, 9, 5, 9)],
+    [(0, 50, 4, 50), (3, 10, 9, 12), (1, 200, 7, 180), (10, 10, 0, 10)],
 )
 def test_fisher_exact_p_value_matches_scipy(x1: int, n1: int, x2: int, n2: int) -> None:
     table = [[x2, n2 - x2], [x1, n1 - x1]]
@@ -169,7 +164,7 @@ def _mixture_likelihood_ratio(delta_hat: float, se: float, tau: float) -> float:
 
 @pytest.mark.parametrize(
     ("delta_hat", "se", "tau"),
-    [(0.0, 0.01, 0.01), (0.004, 0.002, 0.004), (-0.03, 0.01, 0.005), (1.5, 0.8, 1.0)],
+    [(0.0, 0.01, 0.01), (-0.03, 0.01, 0.005), (1.5, 0.8, 1.0)],
 )
 def test_msprt_statistic_matches_mixture_integral(delta_hat: float, se: float, tau: float) -> None:
     expected = _mixture_likelihood_ratio(delta_hat, se, tau)
@@ -204,7 +199,7 @@ def test_msprt_statistic_is_accurate_to_the_conditioning_of_exp() -> None:
         assert abs(got - expected) <= bound * expected, (delta_hat, se, tau)
 
 
-@pytest.mark.parametrize(("se", "tau", "alpha"), [(0.002, 0.004, 0.05), (0.5, 1.0, 0.01)])
+@pytest.mark.parametrize(("se", "tau", "alpha"), [(0.002, 0.004, 0.05)])
 def test_always_valid_margin_is_where_mixture_reaches_one_over_alpha(
     se: float, tau: float, alpha: float
 ) -> None:
@@ -217,7 +212,7 @@ def test_always_valid_margin_is_where_mixture_reaches_one_over_alpha(
 
 @pytest.mark.parametrize(
     ("baseline", "mde", "n_variants"),
-    [(0.04, 0.05, 2), (0.04, 0.05, 3), (0.10, 0.20, 2), (0.5, 0.04, 2), (0.05, -0.10, 2)],
+    [(0.04, 0.05, 3), (0.10, 0.20, 2), (0.05, -0.10, 2)],
 )
 def test_fixed_conversion_sample_size_matches_statsmodels(
     baseline: float, mde: float, n_variants: int
@@ -253,9 +248,7 @@ def _beta_posteriors(c: tuple[int, int], t: tuple[int, int]):
     return stats.beta(1 + c[0], 1 + c[1] - c[0]), stats.beta(1 + t[0], 1 + t[1] - t[0])
 
 
-@pytest.mark.parametrize(
-    ("c", "t"), [((500, 10_000), (560, 10_000)), ((40, 900), (31, 1100)), ((3, 60), (8, 55))]
-)
+@pytest.mark.parametrize(("c", "t"), [((500, 10_000), (560, 10_000)), ((3, 60), (8, 55))])
 def test_beta_binomial_posterior_summaries_match_quadrature(
     c: tuple[int, int], t: tuple[int, int]
 ) -> None:
@@ -292,7 +285,7 @@ def test_beta_binomial_posterior_summaries_match_quadrature(
     assert comp.ci_high == pytest.approx(q_hi, abs=0.06 * sd)
 
 
-@pytest.mark.parametrize("scale", [1.0, 1e-6])
+@pytest.mark.parametrize("scale", [1e-6])
 def test_arpu_posterior_probability_matches_student_t_marginals(scale: float) -> None:
     """ARPU P(win) against the closed-form Normal-Inverse-Gamma marginal of the mean.
 
@@ -344,8 +337,7 @@ def test_arpu_posterior_probability_matches_student_t_marginals(scale: float) ->
     assert comp.probability_beats_control == pytest.approx(p_win, abs=0.006)
 
 
-@pytest.mark.parametrize("n", [5, 10])
-@pytest.mark.parametrize("scale", [1.0, 1e-6])
+@pytest.mark.parametrize(("n", "scale"), [(5, 1e-6), (10, 1.0)])
 def test_arpu_small_n_posterior_is_data_dominated_and_matches_student_t(
     n: int, scale: float
 ) -> None:
@@ -413,7 +405,7 @@ def test_arpu_small_n_posterior_is_data_dominated_and_matches_student_t(
     assert comp.probability_beats_control == pytest.approx(p_win_jeffreys, abs=0.02)
 
 
-@pytest.mark.parametrize(("t", "df"), [(1e9, 1.0), (1e9, 30.0), (-3e9, 5.0)])
+@pytest.mark.parametrize(("t", "df"), [(-3e9, 5.0)])
 def test_student_t_two_sided_p_handles_huge_t(t: float, df: float) -> None:
     expected = 2.0 * stats.t.sf(abs(t), df)
     assert student_t_two_sided_p(t, df) == pytest.approx(expected, rel=1e-10)

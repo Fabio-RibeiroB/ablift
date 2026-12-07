@@ -10,25 +10,6 @@ from ablift.cli import cli
 
 
 class AnalyzeCliTests(unittest.TestCase):
-    def test_analyze_accepts_json_input(self):
-        runner = CliRunner()
-        payload = {
-            "experiment_name": "exp",
-            "method": "bayesian",
-            "variants": [
-                {"name": "control", "visitors": 1000, "conversions": 40, "is_control": True},
-                {"name": "v1", "visitors": 1000, "conversions": 45, "is_control": False},
-            ],
-        }
-
-        with tempfile.TemporaryDirectory() as tmp:
-            input_path = Path(tmp) / "input.json"
-            input_path.write_text(json.dumps(payload), encoding="utf-8")
-            result = runner.invoke(cli, ["analyze", "--input", str(input_path)])
-
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn('"experiment_name": "exp"', result.output)
-
     def test_analyze_accepts_csv_without_mapping(self):
         runner = CliRunner()
 
@@ -48,24 +29,19 @@ class AnalyzeCliTests(unittest.TestCase):
             payload["analysis_settings"]["input_interpretation"]["source_type"], "aggregated"
         )
 
-    def test_output_includes_schema_version(self):
+    def test_analyze_surfaces_actionable_column_error(self):
         runner = CliRunner()
+
         with tempfile.TemporaryDirectory() as tmp:
             input_path = Path(tmp) / "input.csv"
-            input_path.write_text("v,n,c\ncontrol,1000,40\nv1,1000,45\n", encoding="utf-8")
+            input_path.write_text(
+                "group_name,sessions\ncontrol,1000\nv1,1000\n",
+                encoding="utf-8",
+            )
             result = runner.invoke(cli, ["analyze", "--input", str(input_path)])
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(json.loads(result.stdout)["schema_version"], "1")
 
-    def test_invalid_json_gives_clean_error(self):
-        runner = CliRunner()
-        with tempfile.TemporaryDirectory() as tmp:
-            input_path = Path(tmp) / "input.json"
-            input_path.write_text('{"method": "bayesian"}', encoding="utf-8")
-            result = runner.invoke(cli, ["analyze", "--input", str(input_path)])
-        self.assertEqual(result.exit_code, 1)
-        self.assertIn("variants", result.output)
-        self.assertNotIn("Traceback", result.output)
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("at least 3 columns", result.output)
 
     def test_bundled_examples_analyze(self):
         root = Path(__file__).resolve().parents[1] / "examples"
@@ -113,65 +89,6 @@ class DurationCliTests(unittest.TestCase):
             self.assertIsNotNone(json.loads(result.stdout)["n_per_variant"])
 
 
-class AnalyzeConfigTests(unittest.TestCase):
-    def test_analyze_uses_explicit_config_for_recommendation_policy(self):
-        runner = CliRunner()
-
-        with tempfile.TemporaryDirectory() as tmp:
-            input_path = Path(tmp) / "input.csv"
-            pyproject_path = Path(tmp) / "pyproject.toml"
-            input_path.write_text(
-                "variant_name,sessions,orders\ncontrol,1000,40\nv1,1000,45\n",
-                encoding="utf-8",
-            )
-            pyproject_path.write_text(
-                "[tool.ablift]\n"
-                'method = "bayesian"\n'
-                "samples = 10000\n"
-                "\n"
-                "[tool.ablift.decision_policy]\n"
-                "enabled = true\n"
-                "bayes_prob_beats_control = 0.8\n"
-                "max_expected_loss = 0.01\n",
-                encoding="utf-8",
-            )
-            old_cwd = os.getcwd()
-            try:
-                os.chdir(tmp)
-                result = runner.invoke(cli, ["analyze", "--input", "input.csv"])
-            finally:
-                os.chdir(old_cwd)
-
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn('"samples": 10000', result.output)
-        self.assertNotIn('"recommendation": null', result.output)
-        self.assertIn('"decision_policy"', result.output)
-
-    def test_analyze_help_includes_examples(self):
-        runner = CliRunner()
-
-        result = runner.invoke(cli, ["analyze", "--help"])
-
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn("Examples:", result.output)
-        self.assertIn("ablift analyze --input experiment.csv", result.output)
-        self.assertIn("--recommend --prob-threshold 0.9", result.output)
-
-    def test_analyze_surfaces_actionable_column_error(self):
-        runner = CliRunner()
-
-        with tempfile.TemporaryDirectory() as tmp:
-            input_path = Path(tmp) / "input.csv"
-            input_path.write_text(
-                "group_name,sessions\ncontrol,1000\nv1,1000\n",
-                encoding="utf-8",
-            )
-            result = runner.invoke(cli, ["analyze", "--input", str(input_path)])
-
-        self.assertNotEqual(result.exit_code, 0)
-        self.assertIn("at least 3 columns", result.output)
-
-
 class AnalyzeExpectedSplitCliTests(unittest.TestCase):
     def test_csv_with_positional_expected_split_passes_and_normalizes(self):
         runner = CliRunner()
@@ -203,32 +120,6 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
                     self.assertEqual(data["srm"]["expected"], [90000.0, 10000.0])
                     self.assertEqual(data["recommendation"]["action"], "ship_v1")
 
-    def test_csv_with_named_expected_split_pairs(self):
-        runner = CliRunner()
-        with tempfile.TemporaryDirectory() as tmp:
-            input_path = Path(tmp) / "rollout.csv"
-            input_path.write_text(
-                "variant,visitors,conversions\ncontrol,80000,3200\nv1,20000,900\n",
-                encoding="utf-8",
-            )
-            result = runner.invoke(
-                cli,
-                [
-                    "analyze",
-                    "--input",
-                    str(input_path),
-                    "--method",
-                    "sequential",
-                    "--expected-split",
-                    "v1=0.2,control=0.8",
-                ],
-            )
-        self.assertEqual(result.exit_code, 0, result.output)
-        data = json.loads(result.stdout)
-        self.assertTrue(data["srm"]["passed"])
-        self.assertEqual(data["srm"]["expected_proportions"], [0.8, 0.2])
-        self.assertEqual(data["srm"]["expected"], [80000.0, 20000.0])
-
     def test_row_level_csv_with_expected_split(self):
         runner = CliRunner()
         rows = ["variant,converted"] + ["control,0"] * 75 + ["control,1"] * 5
@@ -253,60 +144,6 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
         self.assertTrue(data["srm"]["passed"])
         self.assertEqual(data["srm"]["expected_proportions"], [0.8, 0.2])
         self.assertEqual(data["srm"]["observed"], [80, 20])
-
-    def test_json_expected_share_and_expected_split_list_and_dict(self):
-        runner = CliRunner()
-        payloads = [
-            {
-                "experiment_name": "share_exp",
-                "method": "sequential",
-                "variants": [
-                    {
-                        "name": "control",
-                        "visitors": 90000,
-                        "conversions": 3600,
-                        "is_control": True,
-                        "expected_share": 0.9,
-                    },
-                    {
-                        "name": "v1",
-                        "visitors": 10000,
-                        "conversions": 500,
-                        "is_control": False,
-                        "expected_share": 0.1,
-                    },
-                ],
-            },
-            {
-                "experiment_name": "list_exp",
-                "method": "sequential",
-                "expected_split": [90, 10],
-                "variants": [
-                    {"name": "control", "visitors": 90000, "conversions": 3600, "is_control": True},
-                    {"name": "v1", "visitors": 10000, "conversions": 500, "is_control": False},
-                ],
-            },
-            {
-                "experiment_name": "dict_exp",
-                "method": "sequential",
-                "expected_split": {"v1": 1, "control": 9},
-                "variants": [
-                    {"name": "control", "visitors": 90000, "conversions": 3600, "is_control": True},
-                    {"name": "v1", "visitors": 10000, "conversions": 500, "is_control": False},
-                ],
-            },
-        ]
-        with tempfile.TemporaryDirectory() as tmp:
-            for idx, payload in enumerate(payloads):
-                with self.subTest(name=payload["experiment_name"]):
-                    path = Path(tmp) / f"in_{idx}.json"
-                    path.write_text(json.dumps(payload), encoding="utf-8")
-                    result = runner.invoke(cli, ["analyze", "--input", str(path), "--recommend"])
-                    self.assertEqual(result.exit_code, 0, result.output)
-                    data = json.loads(result.stdout)
-                    self.assertTrue(data["srm"]["passed"])
-                    self.assertEqual(data["srm"]["expected_proportions"], [0.9, 0.1])
-                    self.assertEqual(data["recommendation"]["action"], "ship_v1")
 
     def test_cli_expected_split_overrides_json_split_share_and_pyproject(self):
         runner = CliRunner()

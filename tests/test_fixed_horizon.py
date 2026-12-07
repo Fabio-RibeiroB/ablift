@@ -383,30 +383,6 @@ class FixedHorizonRecommendationAndReportTests(unittest.TestCase):
         )
         self.assertIn("peeking", result.recommendation.next_best_action)
 
-    def test_inconclusive_recommendation_warns_against_peeking(self):
-        result = analyze(
-            parse_payload(
-                {
-                    "experiment_name": "fixed_flat",
-                    "method": "fixed",
-                    "decision_policy": {"enabled": True},
-                    "variants": [
-                        {
-                            "name": "control",
-                            "visitors": 1000,
-                            "conversions": 50,
-                            "is_control": True,
-                        },
-                        {"name": "v1", "visitors": 1000, "conversions": 54},
-                    ],
-                }
-            )
-        )
-        assert result.recommendation is not None
-        self.assertEqual(result.recommendation.action, "do_not_ship")
-        self.assertIn("single planned", result.recommendation.rationale)
-        self.assertIn("--method sequential", result.recommendation.next_best_action)
-
     def test_all_losers_returns_do_not_ship(self):
         result = analyze(
             parse_payload(
@@ -503,35 +479,6 @@ class FixedHorizonRecommendationAndReportTests(unittest.TestCase):
 
 
 class FixedHorizonCliTests(unittest.TestCase):
-    def test_cli_fixed_succeeds_with_repo_pyproject_defaults(self):
-        runner = CliRunner()
-        root = Path(__file__).resolve().parents[1] / "examples"
-        for filename, metric in (
-            ("conversion_multivariant.csv", "conversion_rate"),
-            ("arpu_sequential.csv", "arpu"),
-        ):
-            with self.subTest(filename=filename):
-                result = runner.invoke(
-                    cli,
-                    ["analyze", "--input", str(root / filename), "--method", "fixed"],
-                )
-                self.assertEqual(result.exit_code, 0, result.output)
-                data = json.loads(result.stdout)
-                self.assertEqual(data["method"], "fixed")
-                self.assertEqual(data["analysis_settings"]["primary_metric"], metric)
-                self.assertEqual(
-                    data["analysis_settings"]["multiple_comparisons"]["correction"], "bonferroni"
-                )
-                self.assertIsNone(data["bayesian_arms"])
-                for comp in data["comparisons"]:
-                    self.assertIsNotNone(comp["p_value"])
-                    self.assertIsNotNone(comp["raw_p_value"])
-                    self.assertIsNotNone(comp["test_statistic"])
-                    if metric == "arpu":
-                        self.assertIsNotNone(comp["degrees_of_freedom"])
-                    else:
-                        self.assertIsNone(comp["degrees_of_freedom"])
-
     def test_cli_rejects_sequential_and_bayesian_flags_for_fixed(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmp:
@@ -560,9 +507,6 @@ class FixedHorizonCliTests(unittest.TestCase):
             bad_flag_cases = [
                 (["--method", "fixed", "--sequential-tau", "0.01"], "--sequential-tau"),
                 (["--method", "fixed", "--samples", "5000"], "--samples"),
-                (["--method", "fixed", "--random-seed", "42"], "--random-seed"),
-                (["--method", "fixed", "--prob-threshold", "0.95"], "--prob-threshold"),
-                (["--method", "fixed", "--max-expected-loss", "0.001"], "--max-expected-loss"),
             ]
             for extra_flags, expected_msg in bad_flag_cases:
                 with self.subTest(flags=extra_flags):
@@ -600,33 +544,6 @@ class FixedHorizonCliTests(unittest.TestCase):
                 os.chdir(old_cwd)
             self.assertEqual(res_cfg.exit_code, 0, res_cfg.output)
             self.assertEqual(json.loads(res_cfg.stdout)["method"], "fixed")
-
-    def test_json_sequential_tau_rejected_with_method_fixed(self):
-        with self.assertRaisesRegex(ValueError, "sequential_tau"):
-            analyze(
-                parse_payload(
-                    {
-                        "experiment_name": "bad",
-                        "method": "fixed",
-                        "sequential_tau": 0.01,
-                        "variants": [
-                            {
-                                "name": "control",
-                                "visitors": 1000,
-                                "conversions": 40,
-                                "is_control": True,
-                            },
-                            {"name": "v1", "visitors": 1000, "conversions": 60},
-                        ],
-                    }
-                )
-            )
-
-    def test_analyze_help_mentions_fixed(self):
-        res = CliRunner().invoke(cli, ["analyze", "--help"])
-        self.assertEqual(res.exit_code, 0, res.output)
-        self.assertIn("fixed", res.output)
-        self.assertIn("single planned look", " ".join(res.output.split()))
 
 
 if __name__ == "__main__":

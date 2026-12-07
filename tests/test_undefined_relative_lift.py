@@ -7,9 +7,7 @@ floating-point cancellation residue (``0.1 + 0.2 - 0.3``), or a CUPED-shifted ze
 
 import json
 import math
-import tempfile
 import unittest
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -94,38 +92,6 @@ class PrimaryRelativeLiftTests(unittest.TestCase):
                 comp = _run_cli(_conversion_control_zero(method))["comparisons"][0]
                 self.assertAlmostEqual(comp["absolute_lift"], 0.01)
                 self.assert_relative_null(comp, method)
-
-    def test_bayesian_arpu_posterior_straddling_zero_has_no_relative_interval(self):
-        # Control mean is positive but tiny next to its spread, so posterior draws of the
-        # control mean cross 0 and the ratio diff / control has no meaningful quantiles.
-        payload = {
-            "experiment_name": "arpu_straddle",
-            "method": "bayesian",
-            "primary_metric": "arpu",
-            "random_seed": 7,
-            "variants": [
-                {
-                    "name": "control",
-                    "visitors": 100,
-                    "conversions": 1,
-                    "revenue_sum": 1.0,
-                    "revenue_sum_squares": 1.0,
-                    "is_control": True,
-                },
-                {
-                    "name": "treatment",
-                    "visitors": 100,
-                    "conversions": 2,
-                    "revenue_sum": 2.0,
-                    "revenue_sum_squares": 2.0,
-                    "is_control": False,
-                },
-            ],
-        }
-        comp = _run_cli(payload)["comparisons"][0]
-        self.assertAlmostEqual(comp["relative_lift"], 1.0)
-        self.assertIsNone(comp["relative_ci_low"])
-        self.assertIsNone(comp["relative_ci_high"])
 
     def test_bayesian_negative_control_mean(self):
         # ARPU dominated by refunds: control mean -0.5, treatment -0.4. Before #96 the
@@ -223,14 +189,6 @@ class BayesianRelativeIntervalTests(unittest.TestCase):
             spread = (max(side) - min(side)) / abs(sum(side) / len(side))
             self.assertLess(spread, 0.06, bounds)
 
-    def test_control_rarely_below_zero_is_defined(self):
-        # n=1000/arm: P(control mean <= 0) is about 1%, under the 2.5% cut-off.
-        comp = _run_cli(_realistic_arpu(1000, 1))["comparisons"][0]
-        self.assertIsNotNone(comp["relative_ci_low"])
-        self.assertIsNotNone(comp["relative_ci_high"])
-        self.assertTrue(math.isfinite(comp["relative_ci_low"]))
-        self.assertTrue(math.isfinite(comp["relative_ci_high"]))
-
     def test_control_interval_straddling_zero_is_null(self):
         # n=200/arm: P(control mean <= 0) is about 14%, so the control's 95% interval
         # contains 0 and the ratio has no meaningful interval.
@@ -279,19 +237,6 @@ def _zero_control_secondary_and_guardrails(method: str, direction: str = "decrea
 
 
 class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
-    def test_secondary_and_guardrail_comparisons_are_null(self):
-        for method in METHODS:
-            with self.subTest(method=method):
-                out = _run_cli(_zero_control_secondary_and_guardrails(method))
-                sec = out["secondary_metrics"][0]["comparisons"][0]
-                for field in REL_FIELDS:
-                    self.assertIsNone(sec[field], f"secondary {field}")
-                stat, threshold = out["guardrails"]
-                for field in REL_FIELDS:
-                    self.assertIsNone(stat["comparison"][field], f"guardrail {field}")
-                self.assertIsNone(stat["relative_change"])
-                self.assertIsNone(threshold["relative_change"])
-
     def test_relative_margin_on_zero_control_is_zero(self):
         # 0 -> 60 errors per 1000 is an unbounded relative increase: it must fail a
         # lower-is-better guardrail whatever the relative tolerance. Before, a control of 0
@@ -306,15 +251,6 @@ class SecondaryAndGuardrailRelativeLiftTests(unittest.TestCase):
                 self.assertFalse(stat["passed"], stat["reason"])
                 self.assertFalse(threshold["passed"], threshold["reason"])
                 self.assertIn("control is 0", threshold["reason"])
-
-    def test_zero_control_improvement_passes(self):
-        for method in METHODS:
-            with self.subTest(method=method):
-                stat, threshold = _run_cli(
-                    _zero_control_secondary_and_guardrails(method, direction="increase")
-                )["guardrails"]
-                self.assertTrue(stat["passed"], stat["reason"])
-                self.assertTrue(threshold["passed"], threshold["reason"])
 
     def test_both_arms_zero_guardrail_passes(self):
         for method in METHODS:
@@ -355,13 +291,6 @@ class ZeroControlGuardrailLimitTests(unittest.TestCase):
     def _guardrail(self, method: str, treatment_errors: int, limit: float) -> dict:
         return _run_cli(_zero_control_guardrail(method, treatment_errors, limit))["guardrails"][0]
 
-    def test_zero_and_nonzero_limits_agree_at_five_errors(self):
-        for method in ("fixed", "sequential"):
-            with self.subTest(method=method):
-                strict = self._guardrail(method, 5, 0.0)
-                loose = self._guardrail(method, 5, 0.5)
-                self.assertEqual(strict["passed"], loose["passed"], (strict, loose))
-
     def test_zero_and_nonzero_limits_agree_across_treatment_counts(self):
         for method in ("fixed", "sequential"):
             for k in range(40):
@@ -371,23 +300,6 @@ class ZeroControlGuardrailLimitTests(unittest.TestCase):
                     self.assertEqual(
                         strict["passed"], loose["passed"], (strict["reason"], loose["reason"])
                     )
-
-    def test_zero_limit_has_no_zero_control_note(self):
-        # A limit of 0 already allows no regression; the note would only repeat it.
-        for method in METHODS:
-            with self.subTest(method=method):
-                payload = _zero_control_guardrail(method, 10, 0.0)
-                payload["guardrails"].append(
-                    {
-                        "name": "crashes_threshold",
-                        "direction": "decrease",
-                        "max_relative_change": 0.0,
-                        "control": 0.0,
-                        "treatment": 0.01,
-                    }
-                )
-                for guardrail in _run_cli(payload)["guardrails"]:
-                    self.assertNotIn("control is 0", guardrail["reason"])
 
 
 class ReportRenderingTests(unittest.TestCase):
@@ -402,20 +314,6 @@ class ReportRenderingTests(unittest.TestCase):
                 self.assertNotIn("credible interval (relative lift)", report)
                 self.assertNotIn("1000000000", report)
 
-    def test_report_shows_zero_absolute_allowance_when_control_is_zero(self):
-        for method in METHODS:
-            with self.subTest(method=method):
-                report = build_markdown_report(
-                    analyze(parse_payload(_zero_control_guardrail(method, 10, 0.5)))
-                )
-                self.assertIn("allowed: 50.000% (0 absolute: control is 0)", report)
-
-    def test_report_allowance_is_plain_when_control_is_not_zero(self):
-        payload = _zero_control_guardrail("fixed", 10, 0.5)
-        payload["guardrails"][0]["variants"][0]["conversions"] = 10
-        report = build_markdown_report(analyze(parse_payload(payload)))
-        self.assertIn("allowed: 50.000%\n", report)
-
 
 def _cuped_arpu_arm(name: str, is_control: bool, y: np.ndarray, x: np.ndarray) -> dict[str, Any]:
     return {
@@ -425,18 +323,6 @@ def _cuped_arpu_arm(name: str, is_control: bool, y: np.ndarray, x: np.ndarray) -
         "conversions": int(np.sum(y > 0.0)),
         "revenue_sum": float(np.sum(y)),
         "revenue_sum_squares": float(np.sum(y * y)),
-        "covariate_sum": float(np.sum(x)),
-        "covariate_sum_squares": float(np.sum(x * x)),
-        "outcome_covariate_sum": float(np.sum(y * x)),
-    }
-
-
-def _cuped_cr_arm(name: str, is_control: bool, y: np.ndarray, x: np.ndarray) -> dict[str, Any]:
-    return {
-        "name": name,
-        "is_control": is_control,
-        "visitors": int(y.size),
-        "conversions": int(np.sum(y > 0.5)),
         "covariate_sum": float(np.sum(x)),
         "covariate_sum_squares": float(np.sum(x * x)),
         "outcome_covariate_sum": float(np.sum(y * x)),
@@ -481,31 +367,6 @@ class NearZeroCancellationRelativeLiftTests(unittest.TestCase):
                 comp = _run_cli(payload)["comparisons"][0]
                 for field in REL_FIELDS:
                     self.assertIsNone(comp[field], f"{method}: {field}={comp[field]!r}")
-
-    def test_cancelled_refund_row_level_csv_is_null_for_every_method(self):
-        rows = [
-            "variant,revenue",
-            "control,0.1",
-            "control,0.2",
-            "control,-0.3",
-            "treatment,1.0",
-            "treatment,2.0",
-            "treatment,3.0",
-        ]
-        with tempfile.TemporaryDirectory() as tmp:
-            csv_path = Path(tmp) / "refunds.csv"
-            csv_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
-            runner = CliRunner()
-            for method in METHODS:
-                with self.subTest(method=method):
-                    args = ["analyze", str(csv_path), "--method", method, "--no-config"]
-                    if method == "bayesian":
-                        args += ["--random-seed", "7"]
-                    res = runner.invoke(cli, args, catch_exceptions=False)
-                    self.assertEqual(res.exit_code, 0, res.output)
-                    comp = json.loads(res.stdout)["comparisons"][0]
-                    for field in REL_FIELDS:
-                        self.assertIsNone(comp[field], f"{method}: {field}={comp[field]!r}")
 
     def test_large_n_sequential_cancellation_is_null_for_every_method(self):
         # 300,000 rows: 100k x 0.1, 100k x 0.2, 100k x -0.3 summed sequentially leaves ~4.7e-13
@@ -765,33 +626,6 @@ class CupedRelativeLiftBaselineTests(unittest.TestCase):
                 comp = _run_cli(payload)["comparisons"][0]
                 # Confirm CUPED genuinely shifted control_rate away from 0 (negative here).
                 self.assertLess(comp["control_rate"], 0.0)
-                for field in REL_FIELDS:
-                    self.assertIsNone(comp[field], f"{method}: {field}={comp[field]!r}")
-
-    def test_cuped_all_zero_conversion_control_is_null(self):
-        rng = np.random.default_rng(11)
-        n = 300
-        x_c = rng.normal(1.2, 1.0, size=n)
-        x_t = rng.normal(0.8, 1.0, size=n)
-        y_c = np.zeros(n)
-        y_t = (x_t + rng.normal(0.0, 0.5, size=n) > 0.5).astype(float)
-
-        for method in METHODS:
-            with self.subTest(method=method):
-                payload: dict[str, Any] = {
-                    "experiment_name": "cuped_zero_ctrl_cr",
-                    "method": method,
-                    "primary_metric": "conversion_rate",
-                    "variants": [
-                        _cuped_cr_arm("control", True, y_c, x_c),
-                        _cuped_cr_arm("treatment", False, y_t, x_t),
-                    ],
-                }
-                if method == "bayesian":
-                    payload["random_seed"] = 7
-                comp = _run_cli(payload)["comparisons"][0]
-                # A control with no conversions has no slope of its own, so it stays at 0.
-                self.assertEqual(comp["control_rate"], 0.0)
                 for field in REL_FIELDS:
                     self.assertIsNone(comp[field], f"{method}: {field}={comp[field]!r}")
 

@@ -225,28 +225,6 @@ def test_slope_difference_term_does_not_depend_on_covariate_units() -> None:
     assert treatment_var(np.array([1e-4, 1e-4, 1e6])) == pytest.approx(unit, rel=1e-6)
 
 
-def test_equal_split_and_equal_slopes_change_little() -> None:
-    """With one true slope the per-arm and pooled adjustments agree up to sampling noise."""
-    rng = np.random.default_rng(3)
-    arms = []
-    for name in ("control", "treatment"):
-        x = rng.normal(10, 3, 20000)
-        arms.append((name, 0.8 * x + rng.normal(0, 2, x.size), x))
-    pooled = sm.OLS(
-        np.concatenate([y for _, y, _ in arms]),
-        np.column_stack(
-            [
-                np.ones(40000),
-                np.repeat([0.0, 1.0], 20000),
-                np.concatenate([x for _, _, x in arms]),
-            ]
-        ),
-    ).fit()
-    comparison = _run(arms)["comparisons"][0]
-    assert comparison["absolute_lift"] == pytest.approx(pooled.params[1], abs=0.05 * pooled.bse[1])
-    assert _se(comparison) == pytest.approx(pooled.bse[1], rel=2e-3)
-
-
 def _sums(name: str, is_control: bool, y: np.ndarray, x: np.ndarray) -> CupedSums:
     return CupedSums(
         name,

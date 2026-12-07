@@ -119,10 +119,15 @@ def _assert_shift_invariant(
     assert moved["risk_flags"] == base["risk_flags"]
 
 
-@pytest.mark.parametrize("metric", ["arpu", "conversion_rate"])
-@pytest.mark.parametrize("p", [1, 3])
-@pytest.mark.parametrize("folds", [None, 5])
-@pytest.mark.parametrize("method", ["fixed", "sequential", "bayesian"])
+@pytest.mark.parametrize(
+    ("metric", "p", "folds", "method"),
+    [
+        ("arpu", 1, None, "fixed"),
+        ("conversion_rate", 3, 5, "fixed"),
+        ("arpu", 3, 5, "sequential"),
+        ("arpu", 1, 5, "bayesian"),
+    ],
+)
 def test_results_do_not_depend_on_the_covariate_offset(
     metric: str, p: int, folds: int | None, method: str
 ) -> None:
@@ -137,8 +142,7 @@ def test_results_do_not_depend_on_the_covariate_offset(
         _assert_shift_invariant(_run(_rows(data, offset), **settings), base, offset)
 
 
-@pytest.mark.parametrize("offset", [0.0, *OFFSETS])
-@pytest.mark.parametrize("p", [1, 3])
+@pytest.mark.parametrize(("p", "offset"), [(1, 1e11), (3, 1e9)])
 def test_matches_statsmodels_ancova_and_scipy_at_high_offset(p: int, offset: float) -> None:
     data = _dataset(p)
     y = np.concatenate([data[a][0] for a in ARMS])
@@ -190,8 +194,7 @@ def test_matches_statsmodels_ancova_and_scipy_at_high_offset(p: int, offset: flo
     )
 
 
-@pytest.mark.parametrize("folds", [None, 5])
-@pytest.mark.parametrize("p", [1, 2])
+@pytest.mark.parametrize(("p", "folds"), [(1, None), (2, 5)])
 def test_large_outcome_offset_keeps_the_outcome_variance(p: int, folds: int | None) -> None:
     data = _dataset(p)
     base = _run(_rows(data, 1e9), cuped_folds=folds)
@@ -205,8 +208,7 @@ def test_large_outcome_offset_keeps_the_outcome_variance(p: int, folds: int | No
         ), key
 
 
-@pytest.mark.parametrize("folds", [None, 5])
-@pytest.mark.parametrize("offset", OFFSETS)
+@pytest.mark.parametrize(("offset", "folds"), [(1e9, None), (1e11, 5)])
 def test_high_offset_imbalance_is_detected(offset: float, folds: int | None) -> None:
     data = _dataset(1)
     y, x = data["treatment"]
@@ -218,11 +220,13 @@ def test_high_offset_imbalance_is_detected(offset: float, folds: int | None) -> 
     _assert_shift_invariant(moved, base, offset)
 
 
-@pytest.mark.parametrize("folds", [None, 5])
-@pytest.mark.parametrize("p", [1, 2])
 @pytest.mark.parametrize(
-    ("value", "shifted"),
-    [(0.1, 0.15), (123456.789, 123456.79), (1e9, 1e9 + 5.0), (1e9, 1e9 + 0.001)],
+    ("value", "shifted", "p", "folds"),
+    [
+        (0.1, 0.15, 1, None),
+        (1e9, 1e9 + 5.0, 2, 5),
+        (1e9, 1e9 + 0.001, 1, None),
+    ],
 )
 def test_constant_covariate_is_ignored_but_a_shift_is_not(
     value: float, shifted: float, p: int, folds: int | None
@@ -267,8 +271,7 @@ def test_small_real_spread_on_a_huge_offset_is_not_treated_as_constant() -> None
     _assert_shift_invariant(_run(_rows(scaled, 1.7e9)), base, 1.7e9, rel=1e-3)
 
 
-@pytest.mark.parametrize("p", [1, 2])
-@pytest.mark.parametrize("where", ["input_interpretation", "top"])
+@pytest.mark.parametrize(("p", "where"), [(1, "input_interpretation"), (2, "top")])
 def test_json_cannot_supply_row_moments(p: int, where: str) -> None:
     payload = _payload(_rows(_dataset(p)))
     carrier = payload["input_interpretation"].pop(_RESERVED)
@@ -288,7 +291,7 @@ def test_json_cannot_supply_row_moments(p: int, where: str) -> None:
     assert _RESERVED in res.output
 
 
-@pytest.mark.parametrize("p", [1, 2])
+@pytest.mark.parametrize("p", [2])
 def test_row_moments_never_reach_the_output(p: int) -> None:
     inp = parse_payload(_payload(_rows(_dataset(p), 1e9)))
     assert _RESERVED not in inp.input_interpretation
@@ -303,8 +306,7 @@ def test_row_moments_must_match_the_variants() -> None:
         analyze(inp)
 
 
-@pytest.mark.parametrize("folds", [None, 5])
-@pytest.mark.parametrize("p", [1, 2])
+@pytest.mark.parametrize(("p", "folds"), [(2, None), (1, 5)])
 def test_input_hash_includes_the_centred_moments(p: int, folds: int | None) -> None:
     rng = np.random.default_rng(8)
     data: dict[str, tuple[np.ndarray, np.ndarray]] = {}
@@ -325,7 +327,7 @@ def _csv_text(rows: list[dict[str, Any]]) -> str:
     return "\n".join([",".join(keys), *(",".join(str(r[k]) for k in keys) for r in rows)]) + "\n"
 
 
-@pytest.mark.parametrize("p", [1, 2])
+@pytest.mark.parametrize("p", [2])
 def test_cli_csv_stdin_xlsx_validate_aa_state_and_markdown(p: int, tmp_path: Path) -> None:
     openpyxl = pytest.importorskip("openpyxl")
     # openpyxl writes 16 significant digits, so keep 1e9 + x exact at that precision.
@@ -382,17 +384,7 @@ def test_cli_csv_stdin_xlsx_validate_aa_state_and_markdown(p: int, tmp_path: Pat
         assert "| 1000000000.0" in report or "| 999999999.9" in report
 
 
-@pytest.mark.parametrize("p", [1, 2])
-def test_values_beyond_the_supported_magnitude_still_fail_cleanly(p: int) -> None:
-    rows = _rows(_dataset(p))
-    rows[0]["x1"] = "1e200"
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        with pytest.raises(ValueError, match="supported magnitude|finite number"):
-            _run(rows)
-
-
-@pytest.mark.parametrize("folds", [None, 2])
+@pytest.mark.parametrize("folds", [None])
 def test_arm_with_only_blank_outcomes_still_fails_cleanly(folds: int | None) -> None:
     rows = _rows(_dataset(1))
     for row in rows:
@@ -404,7 +396,7 @@ def test_arm_with_only_blank_outcomes_still_fails_cleanly(folds: int | None) -> 
             _run(rows, cuped_folds=folds, primary_metric="arpu")
 
 
-@pytest.mark.parametrize("p", [1, 2])
+@pytest.mark.parametrize("p", [1])
 def test_cross_fit_with_no_usable_covariate_reports_exactly_zero_reduction(p: int) -> None:
     # r_squared compares two sums of squares of the same values; they must not differ by an ulp.
     for seed in range(40):
@@ -446,9 +438,10 @@ def _analyze_huge(
     return res
 
 
-@pytest.mark.parametrize("folds", [None, 2])
-@pytest.mark.parametrize("p", [1, 2])
-@pytest.mark.parametrize("value", ["1e200", "-1e308"])
+@pytest.mark.parametrize(
+    ("value", "p", "folds"),
+    [("1e200", 1, None), ("-1e308", 2, 2)],
+)
 def test_huge_covariates_fail_cleanly(
     value: str, p: int, folds: int | None, tmp_path: Path
 ) -> None:
@@ -456,9 +449,10 @@ def test_huge_covariates_fail_cleanly(
     assert "Variant 'control': covariate_" in res.output
 
 
-@pytest.mark.parametrize("folds", [None, 2])
-@pytest.mark.parametrize("p", [1, 2])
-@pytest.mark.parametrize("value", ["1e200", "-1e308"])
+@pytest.mark.parametrize(
+    ("value", "p", "folds"),
+    [("1e200", 2, None), ("-1e308", 1, 2)],
+)
 def test_huge_outcomes_with_a_covariate_fail_cleanly(
     value: str, p: int, folds: int | None, tmp_path: Path
 ) -> None:

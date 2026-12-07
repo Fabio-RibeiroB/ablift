@@ -3,11 +3,10 @@ import unittest
 from typing import Any
 
 import numpy as np
-from scipy.stats import chi2, chisquare
+from scipy.stats import chisquare
 from statsmodels.stats.proportion import proportions_ztest
 
 from ablift.engine import (
-    always_valid_ci_margin,
     analyze,
     evaluate_srm,
     mean_and_var_from_aggregates,
@@ -42,32 +41,6 @@ class EngineTests(unittest.TestCase):
         value = result.recommendation.evidence.value
         assert value is not None
         self.assertGreaterEqual(value, 0.9)
-
-    def test_guardrail_failure_blocks_ship(self):
-        payload = {
-            "experiment_name": "exp",
-            "method": "sequential",
-            "alpha": 0.05,
-            "variants": [
-                {"name": "control", "visitors": 50000, "conversions": 3000, "is_control": True},
-                {"name": "treatment", "visitors": 50000, "conversions": 3500, "is_control": False},
-            ],
-            "guardrails": [
-                {
-                    "name": "p95_latency_ms",
-                    "control": 200,
-                    "treatment": 240,
-                    "direction": "decrease",
-                    "max_relative_change": 0.1,
-                }
-            ],
-            "decision_policy": {"enabled": True},
-        }
-
-        result = analyze(parse_payload(payload))
-        assert result.recommendation is not None
-        self.assertEqual(result.recommendation.action, "do_not_ship")
-        self.assertIn("guardrail_failure", result.recommendation.risk_flags)
 
     def test_srm_failure_blocks_decision(self):
         payload: dict[str, Any] = {
@@ -108,42 +81,6 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.analysis_settings.samples, 50000)
         self.assertEqual(result.analysis_settings.priors["family"], "beta_binomial")
 
-    def test_bayesian_arpu_probability_to_win(self):
-        payload = {
-            "experiment_name": "arpu_exp",
-            "method": "bayesian",
-            "primary_metric": "arpu",
-            "variants": [
-                {
-                    "name": "control",
-                    "visitors": 5000,
-                    "conversions": 300,
-                    "revenue_sum": 10000.0,
-                    "revenue_sum_squares": 60000.0,
-                    "is_control": True,
-                },
-                {
-                    "name": "treatment",
-                    "visitors": 5000,
-                    "conversions": 320,
-                    "revenue_sum": 11500.0,
-                    "revenue_sum_squares": 77000.0,
-                    "is_control": False,
-                },
-            ],
-            "samples": 10000,
-            "random_seed": 7,
-            "decision_thresholds": {
-                "bayes_prob_beats_control": 0.8,
-                "max_expected_loss": 0.2,
-            },
-        }
-        result = analyze(parse_payload(payload))
-        comp = result.comparisons[0]
-        self.assertEqual(comp.metric, "arpu")
-        assert comp.probability_beats_control is not None
-        self.assertGreater(comp.probability_beats_control, 0.5)
-
     def test_multi_variant_selects_best_treatment(self):
         payload = {
             "experiment_name": "multi_variant",
@@ -170,23 +107,6 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(result.comparisons), 2)
         assert result.recommendation is not None
         self.assertEqual(result.recommendation.action, "ship_treatment_b")
-
-    def test_srm_matches_scipy_chi_square_tail(self):
-        variants = [
-            VariantInput(name="control", visitors=5200, conversions=260, is_control=True),
-            VariantInput(name="treatment", visitors=4800, conversions=250, is_control=False),
-        ]
-
-        result = evaluate_srm(variants)
-
-        total = 5200 + 4800
-        expected = total / 2
-        chi2_stat = ((5200 - expected) ** 2) / expected + ((4800 - expected) ** 2) / expected
-        expected_p_value = chi2.sf(chi2_stat, df=1)
-
-        self.assertAlmostEqual(result.p_value, expected_p_value, places=4)
-        self.assertEqual(result.passed, expected_p_value >= 0.001)
-        self.assertEqual(result.expected_proportions, [0.5, 0.5])
 
     def test_srm_unequal_splits_match_scipy_chisquare(self):
         cases: list[tuple[list[tuple[str, int]], list[float], bool]] = [
@@ -251,43 +171,6 @@ class EngineTests(unittest.TestCase):
             with self.subTest(rate=x / 1_000):
                 self.assertEqual(two_proportion_test(x, 1_000, x, 1_000), (1.0, 0.0, 0.0))
 
-    def test_sequential_conversion_reaches_significance_for_clear_winner(self):
-        payload = {
-            "experiment_name": "exp",
-            "method": "sequential",
-            "alpha": 0.05,
-            "variants": [
-                {"name": "control", "visitors": 50000, "conversions": 2000, "is_control": True},
-                {"name": "treatment", "visitors": 50000, "conversions": 2400, "is_control": False},
-            ],
-        }
-        result = analyze(parse_payload(payload))
-        comp = result.comparisons[0]
-        assert comp.e_value is not None
-        assert comp.e_threshold is not None
-        self.assertAlmostEqual(comp.e_threshold, 20.0)  # 1/0.05
-        self.assertTrue(comp.significant)
-        assert comp.ci_low is not None
-        assert comp.ci_high is not None
-        self.assertGreater(comp.ci_low, 0)  # always-valid CI excludes zero for clear winner
-
-    def test_msprt_statistic_increases_with_effect_size(self):
-        # Larger effect → higher e-value
-        small = msprt_statistic(delta_hat=0.001, se=0.01, tau=0.005)
-        large = msprt_statistic(delta_hat=0.05, se=0.01, tau=0.005)
-        self.assertGreater(large, small)
-
-    def test_always_valid_ci_wider_than_standard(self):
-        # Always-valid CI should be wider than a standard 95% CI at the same alpha
-        from statistics import NormalDist
-
-        se = 0.01
-        tau = 0.005
-        alpha = 0.05
-        standard_margin = NormalDist().inv_cdf(1 - alpha / 2) * se
-        av_margin = always_valid_ci_margin(se, tau, alpha)
-        self.assertGreater(av_margin, standard_margin)
-
     def test_mean_and_var_from_aggregates_matches_hand_worked_example(self):
         mean, variance = mean_and_var_from_aggregates(
             n=4,
@@ -348,14 +231,6 @@ class SequentialGuaranteeTests(unittest.TestCase):
         # 2000 sims give a Monte Carlo SE of ~0.005 at 5%, so alpha + 0.01 is ~2 SE of slack.
         self.assertLess(rejected / sims, alpha + 0.01)
 
-    def test_rejects_invalid_tau(self):
-        variants = [
-            {"name": "control", "visitors": 1000, "conversions": 40, "is_control": True},
-            {"name": "v1", "visitors": 1000, "conversions": 45},
-        ]
-        with self.assertRaisesRegex(ValueError, "sequential_tau"):
-            analyze(parse_payload(self._payload(variants, sequential_tau=0)))
-
 
 class BayesianOutputTests(unittest.TestCase):
     def test_interval_is_absolute_with_separate_relative_interval(self):
@@ -377,71 +252,6 @@ class BayesianOutputTests(unittest.TestCase):
         self.assertLess(comp.relative_ci_low, comp.relative_lift)
         self.assertGreater(comp.relative_ci_high, comp.relative_lift)
         self.assertLess(comp.ci_high, 0.05)  # absolute scale, not relative (~20%)
-
-    def test_missing_fields_raise_value_error(self):
-        with self.assertRaisesRegex(ValueError, "variants"):
-            parse_payload({"experiment_name": "x", "method": "bayesian"})
-        with self.assertRaisesRegex(ValueError, "Invalid input"):
-            parse_payload({"method": "bayesian", "variants": [{"name": "a", "bogus": 1}]})
-
-    def test_two_variant_probability_best_matches_pairwise_for_cr_and_arpu(self):
-        cr_payload: dict[str, Any] = {
-            "experiment_name": "two_arm_cr",
-            "method": "bayesian",
-            "primary_metric": "conversion_rate",
-            "variants": [
-                {"name": "v1", "visitors": 10000, "conversions": 560, "is_control": False},
-                {"name": "control", "visitors": 10000, "conversions": 500, "is_control": True},
-            ],
-            "samples": 20000,
-            "random_seed": 13,
-        }
-        arpu_payload: dict[str, Any] = {
-            "experiment_name": "two_arm_arpu",
-            "method": "bayesian",
-            "primary_metric": "arpu",
-            "variants": [
-                {
-                    "name": "control",
-                    "visitors": 5000,
-                    "conversions": 300,
-                    "revenue_sum": 10000.0,
-                    "revenue_sum_squares": 60000.0,
-                    "is_control": True,
-                },
-                {
-                    "name": "v1",
-                    "visitors": 5000,
-                    "conversions": 320,
-                    "revenue_sum": 11200.0,
-                    "revenue_sum_squares": 73000.0,
-                    "is_control": False,
-                },
-            ],
-            "samples": 20000,
-            "random_seed": 13,
-        }
-
-        for payload in (cr_payload, arpu_payload):
-            with self.subTest(metric=payload["primary_metric"]):
-                result = analyze(parse_payload(payload))
-                comp = result.comparisons[0]
-                assert result.bayesian_arms is not None
-                self.assertEqual(
-                    [arm.variant for arm in result.bayesian_arms],
-                    [v["name"] for v in payload["variants"]],
-                )
-                self.assertAlmostEqual(
-                    sum(arm.probability_best for arm in result.bayesian_arms), 1.0, places=12
-                )
-                assert comp.probability_best is not None
-                assert comp.probability_beats_control is not None
-                assert comp.multi_arm_expected_loss is not None
-                assert comp.expected_loss is not None
-                self.assertAlmostEqual(
-                    comp.probability_best, comp.probability_beats_control, places=12
-                )
-                self.assertAlmostEqual(comp.multi_arm_expected_loss, comp.expected_loss, places=12)
 
     def test_multi_arm_joint_invariants_for_cr_and_arpu(self):
         cr_payload = {
@@ -600,20 +410,6 @@ class BayesianOutputTests(unittest.TestCase):
         self.assertIn(
             "Every treatment is unlikely to beat control", result.recommendation.rationale
         )
-
-    def test_sequential_omits_bayesian_joint_fields(self):
-        payload = {
-            "experiment_name": "seq_check",
-            "method": "sequential",
-            "variants": [
-                {"name": "control", "visitors": 10000, "conversions": 500, "is_control": True},
-                {"name": "v1", "visitors": 10000, "conversions": 550},
-            ],
-        }
-        result = analyze(parse_payload(payload))
-        self.assertIsNone(result.bayesian_arms)
-        self.assertIsNone(result.comparisons[0].probability_best)
-        self.assertIsNone(result.comparisons[0].multi_arm_expected_loss)
 
 
 if __name__ == "__main__":

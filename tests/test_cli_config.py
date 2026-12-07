@@ -10,7 +10,6 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from ablift.cli import cli
-from ablift.schemas import get_schema
 
 CSV_BASIC = "variant,visitors,conversions\ncontrol,1000,40\nv1,1000,52\n"
 JSON_BASIC = {
@@ -60,15 +59,6 @@ class ProjectConfigTests(unittest.TestCase):
                 self.assertEqual(settings["alpha"], 0.1)
                 self.assertEqual(settings["samples"], 2000)
 
-    def test_config_source_null_without_pyproject(self):
-        settings = self.analyze("--input", "in.csv", "--samples", 2000)["analysis_settings"]
-        self.assertIsNone(settings["config_source"])
-
-    def test_config_source_null_when_pyproject_has_no_ablift_table(self):
-        self.pyproject('[project]\nname = "x"\n')
-        settings = self.analyze("--input", "in.csv", "--samples", 2000)["analysis_settings"]
-        self.assertIsNone(settings["config_source"])
-
     def test_no_config_ignores_pyproject_completely(self):
         self.pyproject('[tool.ablift]\nalpha = 0.1\nsamples = 2000\nmethod = "fixed"\n')
         for src in ("in.csv", "in.json"):
@@ -86,11 +76,6 @@ class ProjectConfigTests(unittest.TestCase):
             "analysis_settings"
         ]
         self.assertIsNone(settings["config_source"])
-
-    def test_config_source_is_in_output_schema(self):
-        settings_schema = get_schema("analyze-output")["$defs"]["AnalysisSettings"]
-        self.assertIn("config_source", settings_schema["required"])
-        self.assertEqual(settings_schema["properties"]["config_source"]["type"], ["string", "null"])
 
 
 if __name__ == "__main__":

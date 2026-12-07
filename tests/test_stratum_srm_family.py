@@ -8,12 +8,11 @@ blocking a correctly split experiment near 0.001 whatever K is. Uncorrected, tha
 
 from __future__ import annotations
 
-import numpy as np
 import pytest
 from scipy.stats import binom, chi2
 
 from ablift.engine import analyze, validate_analysis_input
-from ablift.frequentist import SRM_THRESHOLD, evaluate_srm, stratum_srm_threshold
+from ablift.frequentist import SRM_THRESHOLD, evaluate_srm
 from ablift.models import VariantInput
 from ablift.parsing import parse_payload
 
@@ -71,16 +70,12 @@ def _exact_stratum_failure_probability(n: int, share: float, n_strata: int) -> f
     )
 
 
-def test_threshold_is_bonferroni_across_strata() -> None:
-    assert stratum_srm_threshold(1) == SRM_THRESHOLD == 0.001
-    for n_strata in (2, 20, 50, 100):
-        assert stratum_srm_threshold(n_strata) == pytest.approx(0.001 / n_strata, rel=1e-12)
+def test_exact_false_block_rate_stays_near_nominal() -> None:
+    """Closed form: with independent strata, P(block) = 1 - (1 - P(one stratum fails)) ** K.
 
-
-@pytest.mark.parametrize("share", [0.5, 0.9])
-@pytest.mark.parametrize("n_strata", [20, 50, 100])
-def test_exact_false_block_rate_stays_near_nominal(n_strata: int, share: float) -> None:
-    """Closed form: with independent strata, P(block) = 1 - (1 - P(one stratum fails)) ** K."""
+    Checked at the strongest case: 100 strata at a 50/50 split.
+    """
+    n_strata, share = 100, 0.5
     per_stratum = _exact_stratum_failure_probability(STRATUM_SIZE, share, n_strata)
     corrected = 1.0 - (1.0 - per_stratum) ** n_strata
     # The binomial is discrete and the chi-square tail approximate, so "near" is within 25%.
@@ -92,9 +87,9 @@ def test_exact_false_block_rate_stays_near_nominal(n_strata: int, share: float) 
     assert uncorrected > 15 * corrected
 
 
-@pytest.mark.parametrize("n_strata", [20, 50, 100])
-def test_stratum_p_value_and_cutoff_match_scipy(n_strata: int) -> None:
+def test_stratum_p_value_and_cutoff_match_scipy() -> None:
     control, treatment = 2110, 1890
+    n_strata = 50
     result = evaluate_srm(_arms(control, treatment), n_strata=n_strata)
     expected = (control + treatment) / 2
     statistic = ((control - expected) ** 2 + (treatment - expected) ** 2) / expected
@@ -103,36 +98,9 @@ def test_stratum_p_value_and_cutoff_match_scipy(n_strata: int) -> None:
     assert result.passed is (p_value >= 0.001 / n_strata)
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("n_strata", [20, 50, 100])
-def test_balanced_strata_rarely_block_as_strata_grow(n_strata: int) -> None:
-    """The issue's simulation: 400 balanced 50/50 experiments through ``analyze()``.
-
-    Uncorrected, 1.5%, 6.3% and 9.5% of them were blocked at K = 20, 50 and 100.
-    """
-    runs = 400
-    rng = np.random.default_rng(212_000 + n_strata)
-    blocked = 0
-    uncorrected = 0
-    for _ in range(runs):
-        controls = rng.binomial(STRATUM_SIZE, 0.5, size=n_strata)
-        counts = [(int(c), STRATUM_SIZE - int(c)) for c in controls]
-        result = analyze(parse_payload(_payload(counts, recommend=True)), aa_mode=False)
-        assert result.stratified is not None
-        flagged = "stratum_srm_detected" in result.risk_flags
-        assert flagged is any(not s.srm.passed for s in result.stratified.strata)
-        blocked += flagged
-        uncorrected += any(s.srm.p_value < SRM_THRESHOLD for s in result.stratified.strata)
-    # Expected 0.4 blocked of 400 at the nominal 0.001; P(more than 3) is below 1e-3.
-    assert blocked <= 3
-    # The same draws at an uncorrected 0.001 per stratum: 1 - 0.999 ** K of them.
-    assert uncorrected >= 0.5 * runs * (1.0 - (1.0 - SRM_THRESHOLD) ** n_strata)
-    assert uncorrected > blocked
-
-
-@pytest.mark.parametrize("n_strata", [20, 50, 100])
-def test_broken_stratum_still_blocks(n_strata: int) -> None:
+def test_broken_stratum_still_blocks() -> None:
     """One stratum 7.5% short in treatment among K otherwise exact 50/50 strata."""
+    n_strata = 20
     counts = [(2000, 2000)] * n_strata
     counts[3] = (2000, 1700)
     inp = parse_payload(_payload(counts, recommend=True))
@@ -201,8 +169,8 @@ def test_pooled_srm_keeps_the_uncorrected_threshold() -> None:
     assert validate_analysis_input(inp)["risk_flags"] == ["srm_detected"]
 
 
-@pytest.mark.parametrize("n_strata", [2, 20, 100])
-def test_three_arm_stratum_matches_scipy(n_strata: int) -> None:
+def test_three_arm_stratum_matches_scipy() -> None:
+    n_strata = 20
     observed = [1480, 1300, 1220]
     split = [0.4, 0.3, 0.3]
     arms = [

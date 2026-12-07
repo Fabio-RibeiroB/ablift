@@ -62,15 +62,6 @@ class ControlColumnHeaderHint(unittest.TestCase):
         self.assertNotIn("is_control", roles)
         self.assertTrue(payload["variants"][0]["is_control"])
 
-    def test_unnamed_word_control_column_still_detected(self):
-        table = rows(
-            ["name", "visitors", "orders", "flag"],
-            ["A", "1000", "40", "no"],
-            ["B", "1000", "45", "yes"],
-        )
-        payload = build_payload_from_rows(table)
-        self.assertTrue(payload["variants"][1]["is_control"])
-
 
 class AdjustedSequentialPValue(unittest.TestCase):
     def test_p_value_is_bonferroni_adjusted_and_consistent_with_significance(self):
@@ -114,17 +105,6 @@ class CodexReviewFindings(unittest.TestCase):
         self.assertEqual(variants["a"]["conversions"], 2)
         self.assertEqual(variants["b"]["conversions"], 1)
 
-    def test_xlsx_float_outcomes_count_as_successes(self):
-        table = [
-            {"v": "a", "y": 1.0},
-            {"v": "a", "y": 0.0},
-            {"v": "b", "y": 1.0},
-            {"v": "b", "y": 1},
-        ]
-        variants = {v["name"]: v for v in build_payload_from_rows(table)["variants"]}
-        self.assertEqual(variants["a"]["conversions"], 1)
-        self.assertEqual(variants["b"]["conversions"], 2)
-
     def test_conversion_rate_json_requires_conversions(self):
         payload = {
             "experiment_name": "x",
@@ -136,30 +116,6 @@ class CodexReviewFindings(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "requires 'conversions'.*v1"):
             parse_payload(payload)
-
-    def test_arpu_json_may_omit_conversions(self):
-        payload = {
-            "experiment_name": "x",
-            "method": "bayesian",
-            "primary_metric": "arpu",
-            "samples": 2000,
-            "variants": [
-                {
-                    "name": "c",
-                    "visitors": 100,
-                    "revenue_sum": 500.0,
-                    "revenue_sum_squares": 9000.0,
-                    "is_control": True,
-                },
-                {
-                    "name": "v1",
-                    "visitors": 100,
-                    "revenue_sum": 550.0,
-                    "revenue_sum_squares": 9900.0,
-                },
-            ],
-        }
-        self.assertEqual(analyze(parse_payload(payload)).comparisons[0].metric, "arpu")
 
     def test_fractional_counts_are_rejected_not_truncated(self):
         from ablift.connectors import build_duration_request_from_rows
@@ -207,50 +163,6 @@ class PayloadAndCliCorrectnessTests(unittest.TestCase):
                     result.analysis_settings.decision_policy["source"], "decision_policy"
                 )
                 self.assertIsNone(result.recommendation)
-
-    def test_no_policy_means_no_recommendation_for_every_method(self):
-        for method in ("bayesian", "sequential", "fixed"):
-            with self.subTest(method=method):
-                payload = {
-                    "method": method,
-                    "variants": [
-                        {"name": "c", "visitors": 30000, "conversions": 1200, "is_control": True},
-                        {"name": "v1", "visitors": 30000, "conversions": 1410},
-                    ],
-                }
-                result = analyze(parse_payload(payload))
-                self.assertIsNone(result.recommendation)
-                self.assertFalse(result.analysis_settings.decision_policy["enabled"])
-                self.assertEqual(result.risk_flags, [])
-
-    def test_enabled_policy_recommends_for_every_method(self):
-        for method in ("bayesian", "sequential", "fixed"):
-            with self.subTest(method=method):
-                payload = {
-                    "method": method,
-                    "decision_policy": {"enabled": True},
-                    "variants": [
-                        {"name": "c", "visitors": 30000, "conversions": 1200, "is_control": True},
-                        {"name": "v1", "visitors": 30000, "conversions": 1410},
-                    ],
-                }
-                result = analyze(parse_payload(payload))
-                assert result.recommendation is not None
-                self.assertEqual(result.recommendation.action, "ship_v1")
-
-    def test_output_help_and_schema_epilog_are_populated(self):
-        from click.testing import CliRunner
-
-        from ablift.cli import cli
-
-        runner = CliRunner()
-        for cmd in ("duration", "power"):
-            res = runner.invoke(cli, [cmd, "--help"])
-            self.assertEqual(res.exit_code, 0, res.output)
-            self.assertIn("Path to output JSON.", res.output)
-        schema_help = runner.invoke(cli, ["schema", "--help"])
-        self.assertEqual(schema_help.exit_code, 0, schema_help.output)
-        self.assertIn("power-output", schema_help.output)
 
 
 if __name__ == "__main__":

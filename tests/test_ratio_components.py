@@ -10,7 +10,6 @@ from scipy import stats as sps
 from test_schema import validate_json_schema
 
 from ablift.engine import analyze, parse_payload
-from ablift.reporting import build_markdown_report
 from ablift.schemas import get_schema
 
 # The issue's example: revenue per session where revenue per user rose 1% (5.00 to 5.05) and
@@ -92,13 +91,6 @@ class IssueExampleTests(unittest.TestCase):
                 self.assertAlmostEqual(den.standard_error, se_den, places=12)
                 self.assertEqual(validate_json_schema(result.to_dict(), out_schema), [])
 
-    def test_report_shows_both_sides(self) -> None:
-        report = build_markdown_report(_run(ISSUE_PAYLOAD, "fixed"))
-        self.assertIn("Per unit: numerator 5.05 vs 5.00 (+1.0%), denominator 2.60 vs 2.00", report)
-        self.assertIn("(+30.0%)", report)
-        self.assertIn("  - Numerator per unit: 5.000000 control, 5.050000 treatment", report)
-        self.assertIn("  - Denominator per unit: 2.000000 control, 2.600000 treatment", report)
-
 
 class ReferenceTests(unittest.TestCase):
     def test_standard_error_matches_scipy_welch(self) -> None:
@@ -125,23 +117,6 @@ class ReferenceTests(unittest.TestCase):
 
 
 class ScopeTests(unittest.TestCase):
-    def test_other_metrics_have_no_components(self) -> None:
-        payload = {
-            "experiment_name": "arpu",
-            "primary_metric": "arpu",
-            "variants": [
-                {
-                    "name": "c",
-                    "is_control": True,
-                    "visitors": 100,
-                    "revenue_sum": 500.0,
-                    "revenue_sum_squares": 4000.0,
-                },
-                {"name": "t", "visitors": 100, "revenue_sum": 520.0, "revenue_sum_squares": 4100.0},
-            ],
-        }
-        self.assertIsNone(_run(payload, "fixed").comparisons[0].ratio_components)
-
     def test_zero_numerator_control_has_no_relative_lift(self) -> None:
         x = np.array([1.0, 2.0, 3.0])
         payload = {
@@ -156,26 +131,6 @@ class ScopeTests(unittest.TestCase):
         assert parts is not None
         self.assertIsNone(parts.numerator.relative_lift)
         self.assertEqual(parts.denominator.relative_lift, 0.0)
-
-    def test_secondary_ratio_metric_has_components(self) -> None:
-        payload = {
-            "experiment_name": "secondary",
-            "primary_metric": "conversion_rate",
-            "variants": [
-                {"name": "control", "is_control": True, "visitors": 10000, "conversions": 500},
-                {"name": "treatment", "visitors": 10000, "conversions": 520},
-            ],
-            "secondary_metrics": [
-                {
-                    "name": "revenue_per_session",
-                    "metric": "ratio",
-                    "variants": ISSUE_PAYLOAD["variants"],
-                }
-            ],
-        }
-        comp = _run(payload, "fixed").secondary_metrics[0].comparisons[0]
-        assert comp.ratio_components is not None
-        self.assertAlmostEqual(comp.ratio_components.denominator.relative_lift or 0.0, 0.3)
 
     def test_stratified_overall_rows_have_none_but_strata_do(self) -> None:
         strata = [

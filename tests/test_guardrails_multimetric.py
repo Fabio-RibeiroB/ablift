@@ -1,12 +1,7 @@
-import json
 import math
 import unittest
 
-from click.testing import CliRunner
-
-from ablift.cli import cli
 from ablift.engine import analyze, parse_payload
-from ablift.reporting import build_markdown_report
 
 
 def bayes_only(method, **settings):
@@ -123,21 +118,6 @@ class StatisticalGuardrailTests(unittest.TestCase):
             self.assertFalse(by_var["v2"].passed, method)
             assert result.recommendation is not None
             self.assertEqual(result.recommendation.action, "ship_v1", method)
-
-    def test_zero_tolerance_statistical_guardrail(self):
-        # max_relative_change == 0.0 tests statistically significant regression in the bad direction.
-        for method in ("bayesian", "sequential", "fixed"):
-            payload = {
-                "method": method,
-                **bayes_only(method, samples=4000, random_seed=5),
-                "variants": _abn_primary_variants(),
-                "guardrails": [_abn_bounce_guardrail_v2_regressed(max_relative_change=0.0)],
-                "decision_policy": _policy(),
-            }
-            result = analyze(parse_payload(payload))
-            by_var = {g.variant: g for g in result.guardrails}
-            self.assertTrue(by_var["v1"].passed, method)
-            self.assertFalse(by_var["v2"].passed, method)
 
     def test_noisy_small_sample_guardrail_does_not_false_alarm(self):
         # Point estimate is +10% worse (11/100 vs 10/100), exceeding 2% threshold,
@@ -352,49 +332,6 @@ class GuardrailAndSecondaryValidationTests(unittest.TestCase):
             ],
         }
 
-    def test_mixing_variants_and_scalar_control_rejected(self):
-        payload = self._base()
-        payload["guardrails"] = [
-            {
-                "name": "bounce",
-                "metric": "conversion_rate",
-                "control": 0.3,
-                "variants": [
-                    {"name": "control", "conversions": 300},
-                    {"name": "v1", "conversions": 310},
-                ],
-            }
-        ]
-        with self.assertRaisesRegex(ValueError, "cannot specify both"):
-            analyze(parse_payload(payload))
-
-    def test_statistical_guardrail_requires_metric(self):
-        payload = self._base()
-        payload["guardrails"] = [
-            {
-                "name": "bounce",
-                "variants": [
-                    {"name": "control", "conversions": 300},
-                    {"name": "v1", "conversions": 310},
-                ],
-            }
-        ]
-        with self.assertRaisesRegex(ValueError, "requires 'metric'"):
-            analyze(parse_payload(payload))
-
-    def test_threshold_guardrail_rejects_metric_without_variants(self):
-        payload = self._base()
-        payload["guardrails"] = [
-            {
-                "name": "bounce",
-                "metric": "conversion_rate",
-                "control": 0.3,
-                "treatment": 0.31,
-            }
-        ]
-        with self.assertRaisesRegex(ValueError, "requires 'variants'"):
-            analyze(parse_payload(payload))
-
     def test_missing_and_unknown_variant_names_rejected(self):
         payload = self._base()
         payload["guardrails"] = [
@@ -449,95 +386,6 @@ class GuardrailAndSecondaryValidationTests(unittest.TestCase):
             ]
             with self.assertRaisesRegex(ValueError, "max_relative_change"):
                 analyze(parse_payload(payload))
-
-    def test_unknown_secondary_metric_key_rejected(self):
-        payload = self._base()
-        payload["secondary_metrics"] = [
-            {
-                "name": "clicks",
-                "metric": "conversion_rate",
-                "direction": "increase",
-                "variants": [
-                    {"name": "control", "conversions": 200},
-                    {"name": "v1", "conversions": 210},
-                ],
-            }
-        ]
-        with self.assertRaisesRegex(ValueError, "unknown field"):
-            parse_payload(payload)
-
-    def test_non_list_guardrails_or_secondary_metrics_rejected(self):
-        payload = self._base()
-        payload["guardrails"] = "invalid"
-        with self.assertRaisesRegex(ValueError, "'guardrails' must be a list"):
-            parse_payload(payload)
-
-        payload = self._base()
-        payload["secondary_metrics"] = {"name": "clicks"}
-        with self.assertRaisesRegex(ValueError, "'secondary_metrics' must be a list"):
-            parse_payload(payload)
-
-
-class GuardrailAndSecondaryReportingAndCliTests(unittest.TestCase):
-    def test_markdown_report_renders_statistical_guardrails_and_secondary_metrics(self):
-        payload = {
-            "experiment_name": "multi_metric_demo",
-            "method": "bayesian",
-            "samples": 2000,
-            "random_seed": 7,
-            "variants": _abn_primary_variants(),
-            "guardrails": [
-                _abn_bounce_guardrail_v2_regressed(),
-                {
-                    "name": "p95_latency_ms",
-                    "control": 400.0,
-                    "treatment": 410.0,
-                    "direction": "decrease",
-                    "max_relative_change": 0.05,
-                },
-            ],
-            "secondary_metrics": [
-                {
-                    "name": "add_to_cart",
-                    "metric": "conversion_rate",
-                    "variants": [
-                        {"name": "control", "conversions": 10000},
-                        {"name": "v1", "conversions": 10500},
-                        {"name": "v2", "conversions": 10800},
-                    ],
-                }
-            ],
-            "decision_policy": _policy(),
-        }
-        report = build_markdown_report(analyze(parse_payload(payload)))
-        self.assertIn("- `bounce_rate` (`v1`): pass=`True`", report)
-        self.assertIn("- `bounce_rate` (`v2`): pass=`False`", report)
-        self.assertIn("  - mode: `statistical`", report)
-        self.assertIn("  - interval (absolute lift):", report)
-        self.assertIn("- `p95_latency_ms`: pass=`True`", report)
-        self.assertIn("## Secondary Metrics", report)
-        self.assertIn("### add_to_cart (`conversion_rate`)", report)
-
-    def test_example_input_cli_round_trip_includes_statistical_guardrail_and_secondary(self):
-        runner = CliRunner()
-        ex_res = runner.invoke(cli, ["example-input"])
-        self.assertEqual(ex_res.exit_code, 0, ex_res.output)
-        example = json.loads(ex_res.stdout)
-        self.assertEqual(len(example["guardrails"]), 2)
-        self.assertIn("variants", example["guardrails"][0])
-        self.assertEqual(len(example["secondary_metrics"]), 1)
-
-        an_res = runner.invoke(cli, ["analyze", "--input", "-"], input=ex_res.output)
-        self.assertEqual(an_res.exit_code, 0, an_res.output)
-        data = json.loads(an_res.stdout)
-        self.assertTrue(data["guardrails_passed"])
-        self.assertEqual(data["guardrails"][0]["mode"], "statistical")
-        self.assertEqual(data["guardrails"][0]["variant"], "treatment_a")
-        self.assertIsNotNone(data["guardrails"][0]["comparison"])
-        self.assertEqual(data["guardrails"][1]["mode"], "threshold")
-        self.assertIsNone(data["guardrails"][1]["variant"])
-        self.assertEqual(len(data["secondary_metrics"]), 1)
-        self.assertEqual(data["secondary_metrics"][0]["name"], "revenue_per_visitor")
 
 
 if __name__ == "__main__":

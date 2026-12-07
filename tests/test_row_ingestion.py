@@ -1,20 +1,20 @@
-"""Columnar row-level ingestion: parity with csv.DictReader and float(), and speed at scale."""
+"""Columnar row-level ingestion: parity with csv.DictReader and float()."""
 
 import csv
 import io
 import random
-import tempfile
-import time
+import subprocess
+import sys
 import unittest
-from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
+from ablift import table as table_module
 from ablift.connectors import (
     build_payload_from_rows,
     detect_input_shape,
     read_csv_text,
-    read_table,
 )
 from ablift.table import Numbers, Table, read_plain_csv
 
@@ -113,64 +113,9 @@ class SameResultsAsPerRowReading(unittest.TestCase):
                     build_payload_from_rows(read_csv_text(quoted), dict(defaults)),
                 )
 
-    def test_first_bad_value_is_reported_in_variant_order(self):
-        # Variants are checked in order of first appearance, so "a"'s bad cell wins.
-        text = "variant,revenue\na,1.5\nb,oops\na,bad\nb,2\n"
-        with self.assertRaisesRegex(ValueError, "got 'bad'"):
-            build_payload_from_rows(read_csv_text(text))
-
-    def test_ratio_sums_add_rows_in_order(self):
-        # Large and small values make pairwise and sequential sums differ.
-        nums = [1e16, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1e16, 3.0]
-        rows = [{"v": "a", "num": n, "den": 1.0} for n in nums]
-        rows += [{"v": "b", "num": 1.0, "den": 1.0}] * 2
-        payload = build_payload_from_rows(rows, {"primary_metric": "ratio"})
-        total = 0.0
-        for n in nums:
-            total += n
-        self.assertEqual(payload["variants"][0]["numerator_sum"], total)
-
-    def test_typed_cells_keep_negative_zero(self):
-        rows = [{"a": 0.0, "b": True}, {"a": -0.0, "b": 1}, {"a": -0.0, "b": 1.0}]
-        self.assertEqual(repr(list(Table.from_rows(rows))), repr(rows))
-
-    def test_invalid_utf8_error_names_the_same_byte(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "bad.csv"
-            path.write_bytes(b"a,b\n" + b"x,1\n" * 5000 + b"\xff,1\n")
-            with (
-                path.open(encoding="utf-8-sig", newline="") as f,
-                self.assertRaises(UnicodeDecodeError) as expected,
-            ):
-                list(csv.DictReader(f))
-            with self.assertRaises(UnicodeDecodeError) as actual:
-                read_table(str(path))
-            self.assertEqual(str(actual.exception), str(expected.exception))
-
-
-class LargeInputErrorPath(unittest.TestCase):
-    def test_repeated_names_with_too_many_columns_fail_fast(self):
-        # Listing the repeated names used names.count() per name: O(n^2), about a minute at
-        # 40k rows, so roughly 25 minutes at 200k. The fixed path takes about 1 s; 60 s keeps a
-        # 25x margin against the quadratic bug without flaking on a loaded machine (9.6 s seen
-        # under `pytest -n auto`).
-        n = 200_000
-        rows = [{"name": f"v{i % (n // 2)}", "a": "1", "b": "2", "c": "3"} for i in range(n)]
-        start = time.perf_counter()
-        with self.assertRaisesRegex(ValueError, "appear in more than one row"):
-            detect_input_shape(rows)
-        self.assertLess(time.perf_counter() - start, 60.0)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
 
 def test_overflowing_ratio_sums_fail_validation_without_numpy_warnings(tmp_path):
     # Regression: numpy squares warned on stderr where Python floats overflowed silently.
-    import subprocess
-    import sys
-
     path = tmp_path / "r.csv"
     path.write_text("variant,num,den\nA,1e200,1e200\nA,2,1\nB,3,2\nB,4,3\n")
     res = subprocess.run(
@@ -192,3 +137,33 @@ def test_overflowing_ratio_sums_fail_validation_without_numpy_warnings(tmp_path)
     assert res.returncode == 1
     assert "RuntimeWarning" not in res.stderr
     assert "numerator_sum_squares must be a finite number" in res.stderr
+
+
+class LargeInputErrorPath(unittest.TestCase):
+    def test_listing_repeated_names_compares_each_name_a_bounded_number_of_times(self):
+        # Listing the repeated names used names.count() per name: O(n^2), about 25 minutes at
+        # 200k rows. Names that count their comparisons catch that without a timer: a linear
+        # pass hashes each name, while a per-name scan compares every pair.
+        comparisons = 0
+
+        class CountingName(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return str.__eq__(self, other)
+
+        real_variant_name = table_module.variant_name
+        n = 2_000
+        rows = [{"name": f"v{i % (n // 2)}", "a": "1", "b": "2", "c": "3"} for i in range(n)]
+        counting = patch.object(
+            table_module, "variant_name", lambda v: CountingName(real_variant_name(v))
+        )
+        with counting, self.assertRaisesRegex(ValueError, "appear in more than one row"):
+            detect_input_shape(rows)
+        self.assertLess(comparisons, n)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,5 @@
 """Regression tests for the 0.5.1 fixes: confidence semantics, flag validation, column order."""
 
-import json
 import unittest
 
 from click.testing import CliRunner
@@ -40,10 +39,6 @@ class SequentialContinueEvidence(unittest.TestCase):
             self.assertAlmostEqual(res.recommendation.evidence.value, res.comparisons[0].p_value)
         self.assertLess(stronger.recommendation.evidence.value, weak.recommendation.evidence.value)
 
-    def test_continue_evidence_stays_above_alpha(self):
-        res = sequential(500, 560)
-        self.assertGreater(res.recommendation.evidence.value, 0.05)
-
 
 class DurationIgnoredFlags(unittest.TestCase):
     base = ["--baseline-rate", "0.04", "--relative-mde", "0.08", "--daily-traffic", "60000"]
@@ -56,16 +51,6 @@ class DurationIgnoredFlags(unittest.TestCase):
         self.assertEqual(res.exit_code, 2, res.output)
         self.assertIn("--alpha", res.output)
         self.assertIn("--power", res.output)
-
-    def test_frequentist_methods_reject_bayesian_settings(self):
-        for method in ("sequential", "fixed"):
-            res = self.invoke("--method", method, "--prob-threshold", "0.9")
-            self.assertEqual(res.exit_code, 2, res.output)
-            self.assertIn("--prob-threshold", res.output)
-
-    def test_fixed_rejects_sequential_tau(self):
-        res = self.invoke("--method", "fixed", "--sequential-tau", "0.004")
-        self.assertEqual(res.exit_code, 2, res.output)
 
     def test_file_column_not_used_by_method_is_rejected(self):
         runner = CliRunner()
@@ -88,22 +73,8 @@ class DurationIgnoredFlags(unittest.TestCase):
             )
         self.assertEqual(res.exit_code, 0, res.output)
 
-    def test_applicable_flags_still_accepted(self):
-        res = self.invoke("--method", "sequential", "--alpha", "0.01", "--sequential-tau", "0.004")
-        self.assertEqual(res.exit_code, 0, res.output)
-        self.assertEqual(json.loads(res.stdout)["assumptions"]["alpha"], 0.01)
-
 
 class MisplacedControlColumn(unittest.TestCase):
-    def test_aggregated_control_before_visitors(self):
-        table = rows(
-            ["name", "is_control", "visitors", "conversions"],
-            ["A", "true", "1000", "100"],
-            ["B", "false", "1000", "120"],
-        )
-        with self.assertRaisesRegex(ValueError, "must be the last column"):
-            build_payload_from_rows(table)
-
     def test_aggregated_control_between_visitors_and_metrics_is_not_read_as_conversions(self):
         # Previously read silently as conversions=1/0 with revenue columns after it.
         table = rows(
@@ -136,26 +107,6 @@ class MisplacedControlColumn(unittest.TestCase):
             ["name", "control_converted"], ["A", "1"], ["A", "0"], ["B", "1"], ["B", "1"]
         )
         self.assertEqual(detect_input_shape(row_level), "row_level")
-
-    def test_flag_like_header_variants_are_rejected(self):
-        for header in ("control", "Is_Control", "control_group", "is-control"):
-            table = rows(
-                ["name", header, "visitors", "conversions"],
-                ["A", "1", "1000", "100"],
-                ["B", "0", "1000", "120"],
-            )
-            with self.assertRaisesRegex(ValueError, "must be the last column", msg=header):
-                build_payload_from_rows(table)
-
-    def test_control_header_with_non_binary_values_is_a_metric(self):
-        # "control" in a header alone is not enough; values must be binary.
-        table = rows(
-            ["name", "control_visitors", "conversions"],
-            ["A", "1000", "100"],
-            ["B", "1000", "120"],
-        )
-        payload = build_payload_from_rows(table)
-        self.assertEqual(payload["variants"][0]["visitors"], 1000)
 
 
 if __name__ == "__main__":

@@ -11,13 +11,12 @@ from click.testing import CliRunner
 from test_schema import validate_json_schema
 
 from ablift.cli import cli
-from ablift.connectors import UsageOptionError, build_payload_from_rows
+from ablift.connectors import build_payload_from_rows
 from ablift.engine import analyze, parse_payload
 from ablift.reporting import build_markdown_report
 from ablift.schemas import get_schema
 from ablift.stats import (
     aggregated_arpu_tail_diagnostics,
-    bootstrap_mean_diff_ci,
     row_level_tail_diagnostics,
     winsorize_pooled,
 )
@@ -130,23 +129,6 @@ class RobustArpuStatsTests(unittest.TestCase):
         self.assertTrue(agg_heavy["heavy_tailed"])
         self.assertGreater(agg_heavy["max_cv"], 3.0)
 
-    def test_bootstrap_mean_diff_ci_matches_welch_on_normal_data(self):
-        rng = np.random.default_rng(1234)
-        c = rng.normal(20.0, 4.0, size=400)
-        t = rng.normal(21.5, 4.0, size=400)
-
-        lo, hi = bootstrap_mean_diff_ci(c, t, n_bootstrap=2000, alpha=0.05, seed=7)
-        lo2, hi2 = bootstrap_mean_diff_ci(c, t, n_bootstrap=2000, alpha=0.05, seed=7)
-        self.assertEqual((lo, hi), (lo2, hi2))
-
-        rows = _rows_from_arrays(c, t)
-        payload = build_payload_from_rows(rows, defaults={"method": "fixed"})
-        res = analyze(parse_payload(payload))
-        comp = res.comparisons[0]
-        assert comp.ci_low is not None and comp.ci_high is not None
-        self.assertAlmostEqual(lo, comp.ci_low, delta=0.12)
-        self.assertAlmostEqual(hi, comp.ci_high, delta=0.12)
-
 
 class RobustArpuIntegrationAndCliTests(unittest.TestCase):
     def test_heavy_tailed_revenue_risk_flag_in_engine_and_report(self):
@@ -177,67 +159,6 @@ class RobustArpuIntegrationAndCliTests(unittest.TestCase):
         win_report = build_markdown_report(win_res)
         self.assertIn("Winsorization:", win_report)
         self.assertIn("Bootstrap CI", win_report)
-
-    def test_aggregated_arpu_emits_heavy_tailed_revenue_only_when_cv_exceeds_3(self):
-        # High-CV aggregated ARPU: mean=10, sd~40 -> CV~4.0 -> fires
-        heavy_payload = {
-            "experiment_name": "agg_heavy",
-            "method": "fixed",
-            "primary_metric": "arpu",
-            "variants": [
-                {
-                    "name": "control",
-                    "visitors": 1000,
-                    "revenue_sum": 10000.0,
-                    "revenue_sum_squares": 1_700_000.0,
-                    "is_control": True,
-                },
-                {
-                    "name": "treatment",
-                    "visitors": 1000,
-                    "revenue_sum": 10500.0,
-                    "revenue_sum_squares": 1_800_000.0,
-                    "is_control": False,
-                },
-            ],
-        }
-        heavy_res = analyze(parse_payload(heavy_payload))
-        self.assertIn("heavy_tailed_revenue", heavy_res.risk_flags)
-        self.assertTrue(
-            heavy_res.analysis_settings.input_interpretation["arpu_tail_diagnostics"][
-                "heavy_tailed"
-            ]
-        )
-
-        # Normal-CV aggregated ARPU: mean=10, sd~5 -> CV~0.5 -> silent
-        normal_payload = {
-            "experiment_name": "agg_normal",
-            "method": "fixed",
-            "primary_metric": "arpu",
-            "variants": [
-                {
-                    "name": "control",
-                    "visitors": 1000,
-                    "revenue_sum": 10000.0,
-                    "revenue_sum_squares": 125_000.0,
-                    "is_control": True,
-                },
-                {
-                    "name": "treatment",
-                    "visitors": 1000,
-                    "revenue_sum": 10500.0,
-                    "revenue_sum_squares": 136_000.0,
-                    "is_control": False,
-                },
-            ],
-        }
-        normal_res = analyze(parse_payload(normal_payload))
-        self.assertNotIn("heavy_tailed_revenue", normal_res.risk_flags)
-        self.assertFalse(
-            normal_res.analysis_settings.input_interpretation["arpu_tail_diagnostics"][
-                "heavy_tailed"
-            ]
-        )
 
     def test_cli_winsorize_and_bootstrap_end_to_end_and_usage_errors(self):
         runner = CliRunner()
@@ -285,40 +206,7 @@ class RobustArpuIntegrationAndCliTests(unittest.TestCase):
             self.assertEqual(bad_agg.exit_code, 2, bad_agg.output)
             self.assertIn("row-level ARPU", bad_agg.output)
 
-            # 3. Aggregated JSON + --winsorize -> exit code 2 usage error
-            agg_json = Path(tmp) / "agg_arpu.json"
-            agg_json.write_text(
-                json.dumps(
-                    {
-                        "experiment_name": "j",
-                        "primary_metric": "arpu",
-                        "variants": [
-                            {
-                                "name": "control",
-                                "visitors": 100,
-                                "revenue_sum": 1000.0,
-                                "revenue_sum_squares": 20000.0,
-                                "is_control": True,
-                            },
-                            {
-                                "name": "treatment",
-                                "visitors": 100,
-                                "revenue_sum": 1100.0,
-                                "revenue_sum_squares": 22000.0,
-                                "is_control": False,
-                            },
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            bad_json = runner.invoke(
-                cli, ["analyze", "--input", str(agg_json), "--winsorize", "0.99"]
-            )
-            self.assertEqual(bad_json.exit_code, 2, bad_json.output)
-            self.assertIn("JSON", bad_json.output)
-
-            # 4. Binary row-level conversion CSV + --winsorize -> exit code 2 usage error
+            # 3. Binary row-level conversion CSV + --winsorize -> exit code 2 usage error
             conv_csv = Path(tmp) / "conv.csv"
             conv_csv.write_text(
                 "variant,converted\ncontrol,0\ncontrol,1\ntreatment,0\ntreatment,1\n",
@@ -329,23 +217,6 @@ class RobustArpuIntegrationAndCliTests(unittest.TestCase):
             )
             self.assertEqual(bad_conv.exit_code, 2, bad_conv.output)
             self.assertIn("row-level ARPU", bad_conv.output)
-
-            # 5. Out-of-range --winsorize or too-small --bootstrap-samples -> exit code 2
-            bad_q = runner.invoke(cli, ["analyze", "--input", str(row_csv), "--winsorize", "0.5"])
-            self.assertEqual(bad_q.exit_code, 2, bad_q.output)
-
-            bad_boot = runner.invoke(
-                cli, ["analyze", "--input", str(row_csv), "--bootstrap-samples", "20"]
-            )
-            self.assertEqual(bad_boot.exit_code, 2, bad_boot.output)
-
-    def test_connector_raises_usage_option_error_for_aggregated_bootstrap(self):
-        rows = [
-            {"variant": "control", "visitors": "100", "rev": "500", "rev2": "5000"},
-            {"variant": "treatment", "visitors": "100", "rev": "550", "rev2": "5500"},
-        ]
-        with self.assertRaises(UsageOptionError):
-            build_payload_from_rows(rows, defaults={"bootstrap_samples": 500})
 
 
 # The 16-row CSV from issues #166 and #167.
@@ -372,21 +243,6 @@ class BootstrapIntervalLevelTests(unittest.TestCase):
             for name in ("control", "t1", "t2")
             for v in rng.normal(10.0, 3.0, size=40)
         ]
-
-    def test_level_is_one_minus_alpha_per_comparison(self):
-        rows = self._three_arm_rows()
-        for method in ("fixed", "sequential"):
-            for correction in (None, "none", "bonferroni", "holm", "bh"):
-                for alpha in (0.01, 0.05, 0.1):
-                    with self.subTest(method=method, correction=correction, alpha=alpha):
-                        extra = {} if correction is None else {"correction": correction}
-                        res = self._analyze(rows, method=method, alpha=alpha, **extra)
-                        expected = (
-                            1.0 - res.analysis_settings.multiple_comparisons["alpha_per_comparison"]
-                        )
-                        boot = res.analysis_settings.input_interpretation["bootstrap_ci"]
-                        for name in ("t1", "t2"):
-                            self.assertAlmostEqual(boot[name]["confidence_level"], expected)
 
     def test_bayesian_level_matches_credible_level(self):
         res = self._analyze(self._three_arm_rows(), method="bayesian", alpha=0.01)

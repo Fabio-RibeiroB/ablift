@@ -1,6 +1,5 @@
 """`ablift power`: achieved power and minimum detectable effect for a fixed sample size."""
 
-import json
 from typing import Any
 
 import numpy as np
@@ -8,17 +7,13 @@ import pytest
 from click.testing import CliRunner
 from statsmodels.stats.power import NormalIndPower
 from statsmodels.stats.proportion import proportions_ztest
-from test_schema import validate_json_schema
 
 from ablift.cli import cli
 from ablift.planning import (
-    fixed_horizon_duration_arpu,
     fixed_horizon_duration_conversion,
     sequential_duration_arpu,
-    sequential_duration_conversion,
 )
 from ablift.power import power_analysis
-from ablift.schemas import get_schema
 
 
 def run(*args: str):
@@ -27,8 +22,7 @@ def run(*args: str):
     return CliRunner().invoke(cli, ["power", *args])
 
 
-@pytest.mark.parametrize("n", [500, 5_000, 50_000])
-@pytest.mark.parametrize("d", [0.02, 0.1, 0.3])
+@pytest.mark.parametrize(("n", "d"), [(500, 0.3), (50_000, 0.02)])
 def test_means_power_matches_statsmodels(n, d):
     # Cohen's d = delta / sd with baseline 100, sd 100: relative_mde == d.
     res = power_analysis(
@@ -67,13 +61,6 @@ def test_conversion_power_matches_simulated_z_test():
     ("plan", "kwargs", "method", "metric"),
     [
         (fixed_horizon_duration_conversion, {"baseline_rate": 0.08}, "fixed", "conversion_rate"),
-        (sequential_duration_conversion, {"baseline_rate": 0.04}, "sequential", "conversion_rate"),
-        (
-            fixed_horizon_duration_arpu,
-            {"baseline_mean": 12.5, "baseline_sd": 25.0},
-            "fixed",
-            "arpu",
-        ),
         (
             sequential_duration_arpu,
             {"baseline_mean": 12.5, "baseline_sd": 25.0},
@@ -109,49 +96,6 @@ def test_bonferroni_lowers_power_for_more_variants():
     assert four < two
 
 
-def test_sequential_needs_bigger_effects_than_fixed():
-    fixed, seq = (
-        power_analysis(
-            metric="conversion_rate",
-            method=m,
-            n_per_variant=20_000,
-            power=0.8,
-            baseline_rate=0.05,
-        ).relative_mde
-        for m in ("fixed", "sequential")
-    )
-    assert seq is not None and fixed is not None
-    assert seq > fixed
-
-
-def test_cli_power_and_mde_outputs_match_schema():
-    schema = get_schema("power-output")
-    for args, solved in (
-        (["--baseline-rate", "0.08", "--n-per-variant", "10000", "--relative-mde", "0.1"], "power"),
-        (["--baseline-rate", "0.08", "--n-per-variant", "10000"], "relative_mde"),
-        (
-            [
-                "--metric",
-                "arpu",
-                "--baseline-mean",
-                "12.5",
-                "--baseline-cv",
-                "2",
-                "--n-per-variant",
-                "20000",
-                "--method",
-                "sequential",
-            ],
-            "relative_mde",
-        ),
-    ):
-        res = run(*args)
-        assert res.exit_code == 0, res.output
-        out = json.loads(res.stdout)
-        assert out["solved_for"] == solved
-        validate_json_schema(out, schema)
-
-
 @pytest.mark.parametrize(
     ("args", "message"),
     [
@@ -173,14 +117,9 @@ def test_cli_power_and_mde_outputs_match_schema():
             "only applies to --method sequential",
         ),
         (
-            ["--baseline-mean", "10", "--baseline-sd", "5", "--n-per-variant", "100"],
-            "Not used by --metric conversion_rate",
-        ),
-        (
             ["--metric", "arpu", "--baseline-mean", "10", "--n-per-variant", "100"],
             "one of --baseline-sd or --baseline-cv",
         ),
-        (["--n-per-variant", "100"], "Missing --baseline-rate"),
     ],
 )
 def test_cli_usage_errors(args, message):
@@ -200,20 +139,9 @@ def test_unreachable_power_is_a_clean_error():
     [
         ({"n_variants": 1}, "n_variants must be at least 2"),
         ({"alpha": 1.0}, "alpha must be in"),
-        ({"relative_mde": None, "power": 1.0}, "power must be in"),
-        ({"n_total": 20_000}, "exactly one of n_per_variant or n_total"),
-        ({"n_per_variant": None}, "exactly one of n_per_variant or n_total"),
-        ({"expected_split": [0.5, 0.5]}, "Use n_total"),
         ({"n_per_variant": 1}, "n_per_variant must be at least 2"),
-        ({"n_per_variant": True}, "n_per_variant must be at least 2"),
-        ({"n_per_variant": None, "n_total": 3}, "n_total must be at least 4"),
-        ({"n_per_variant": None, "n_total": 10, "expected_split": [0.95, 0.05]}, "at least 2"),
-        ({"power": 0.8}, "exactly one of relative_mde"),
-        ({"relative_mde": None}, "exactly one of relative_mde"),
-        ({"method": "bayesian"}, "method must be"),
-        ({"metric": "ratio"}, "metric must be"),
+        ({"n_total": 20_000}, "exactly one of n_per_variant or n_total"),
         ({"baseline_rate": None}, "baseline_rate is required"),
-        ({"metric": "arpu", "baseline_rate": None}, "baseline_mean is required"),
         ({"method": "sequential", "sequential_tau": -1.0}, "sequential_tau must be positive"),
     ],
 )

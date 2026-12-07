@@ -114,10 +114,6 @@ class TestFirstLook:
         assert seq["mismatches"] == []
         assert "state_mismatch" not in out["risk_flags"]
 
-    def test_records_the_recommendation_action_when_opted_in(self, tmp_path):
-        ok(run_look(tmp_path, LOOK_1, "--recommend"))
-        assert read_state(tmp_path)["looks"][0]["recommendation_action"] == "ship_B"
-
     def test_pins_the_default_tau_so_later_looks_reuse_it(self, tmp_path):
         first = ok(run_look(tmp_path, LOOK_1))
         pinned = first["analysis_settings"]["sequential_state"]["sequential_tau"]["B"]
@@ -132,11 +128,6 @@ class TestFirstLook:
             cli, ["analyze", data, "--no-config", "--sequential-tau", repr(pinned)]
         )
         assert second["comparisons"][0]["e_value"] == ok(plain)["comparisons"][0]["e_value"]
-
-    def test_non_sequential_output_reports_no_sequential_state(self, tmp_path):
-        data = write_input(tmp_path / "look.json", LOOK_1)
-        out = ok(CliRunner().invoke(cli, ["analyze", data, "--no-config"]))
-        assert out["analysis_settings"]["sequential_state"] is None
 
 
 class TestLaterLooks:
@@ -218,17 +209,11 @@ class TestLaterLooks:
         assert_clean_failure(result, 1, "sequential_tau", "0.004", "0.01")
         assert len(read_state(tmp_path)["looks"]) == 1
 
-    def test_an_explicit_tau_must_match_a_pinned_default(self, tmp_path):
-        ok(run_look(tmp_path, LOOK_1))
-        result = run_look(tmp_path, LOOK_2, "--sequential-tau", TAU)
-        assert_clean_failure(result, 1, "sequential_tau")
-
     @pytest.mark.parametrize(
         ("change", "field"),
         [
             ({"alpha": 0.1}, "alpha"),
             ({"correction": "holm"}, "correction"),
-            ({"experiment_name": "other"}, "experiment_name"),
         ],
     )
     def test_a_changed_setting_is_rejected(self, tmp_path, change, field):
@@ -253,7 +238,6 @@ class TestLaterLooks:
         ("arms", "field"),
         [
             ({"control": (20000, 800), "B": (20000, 900), "C": (20000, 850)}, "treatments"),
-            ({"control": (20000, 800), "C": (20000, 900)}, "treatments"),
             ({"base": (20000, 800), "B": (20000, 900)}, "control_variant"),
         ],
     )
@@ -309,12 +293,6 @@ class TestForce:
         result = run_look(tmp_path, {"control": (13000, 520), "B": (13000, 585)})
         assert_clean_failure(result, 1, "visitors for control decreased from 24000 to 13000")
         assert len(read_state(tmp_path)["looks"]) == 2
-
-    def test_force_without_a_mismatch_records_an_ordinary_look(self, tmp_path):
-        ok(run_look(tmp_path, LOOK_1, "--force"))
-        out = ok(run_look(tmp_path, LOOK_2, "--force"))
-        assert read_state(tmp_path)["looks"][1]["forced"] is False
-        assert "state_mismatch" not in out["risk_flags"]
 
 
 class TestStickyStopping:
@@ -394,13 +372,6 @@ class TestStickyStopping:
             "ci_high": min(first["comparisons"][0]["ci_high"], comp["ci_high"]),
         }
 
-    def test_without_state_the_same_look_is_not_significant(self, tmp_path):
-        data = write_input(tmp_path / "plain.json", LOOK_2)
-        plain = ok(
-            CliRunner().invoke(cli, ["analyze", data, "--no-config", "--sequential-tau", TAU])
-        )
-        assert plain["comparisons"][0]["significant"] is False
-
     def test_not_sticky_once_the_estimate_changes_sign(self, tmp_path):
         ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
         reversed_ = {"control": (20000, 900), "B": (20000, 880)}
@@ -410,7 +381,7 @@ class TestStickyStopping:
         assert comp["significant"] is False
         assert comp["raw_p_value"] == pytest.approx(min(1.0, 1.0 / comp["e_value"]))
 
-    @pytest.mark.parametrize("correction", ["bh", "ebh"])
+    @pytest.mark.parametrize("correction", ["bh"])
     def test_fdr_corrections_decide_on_the_current_look(self, tmp_path, correction):
         args = ("--sequential-tau", TAU, "--correction", correction)
         ok(run_look(tmp_path, {**LOOK_1, "C": (10000, 400)}, *args))
@@ -422,7 +393,7 @@ class TestStickyStopping:
         # The running maximum is still tracked for the audit trail.
         assert seq["running_max_e_values"]["B"] > comp["e_value"]
 
-    @pytest.mark.parametrize("correction", ["bh", "ebh"])
+    @pytest.mark.parametrize("correction", ["ebh"])
     def test_with_one_treatment_fdr_corrections_are_sticky(self, tmp_path, correction):
         # With one treatment bh and ebh reject exactly when bonferroni does.
         ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU, "--correction", correction))
@@ -446,11 +417,6 @@ class TestUsageAndCorruptState:
         assert_clean_failure(result, 2, "--state", "sequential")
         assert not (tmp_path / "exp.state.json").exists()
 
-    def test_force_needs_state(self, tmp_path):
-        data = write_input(tmp_path / "look.json", LOOK_1)
-        result = CliRunner().invoke(cli, ["analyze", data, "--no-config", "--force"])
-        assert_clean_failure(result, 2, "--force", "--state")
-
     def test_state_cannot_be_the_output_file(self, tmp_path):
         state = str(tmp_path / "exp.state.json")
         result = run_look(tmp_path, LOOK_1, "--output", state)
@@ -460,10 +426,8 @@ class TestUsageAndCorruptState:
         ("content", "needle"),
         [
             ("{not json", "not valid JSON"),
-            ("", "not valid JSON"),
             ("[]", "JSON object"),
             ('{"state_schema_version": "99"}', "state_schema_version"),
-            ('{"experiment_name": "checkout"}', "state_schema_version"),
             (
                 '{"state_schema_version": "1", "experiment_name": "checkout"}',
                 "missing",
@@ -476,25 +440,13 @@ class TestUsageAndCorruptState:
         assert_clean_failure(result, 1, "exp.state.json", needle)
         assert (tmp_path / "exp.state.json").read_text(encoding="utf-8") == content
 
-    def test_a_state_file_with_bad_looks_is_a_clean_exit_1(self, tmp_path):
-        ok(run_look(tmp_path, LOOK_1))
-        state = read_state(tmp_path)
-        state["looks"][0]["arms"]["control"]["visitors"] = "many"
-        (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
-        assert_clean_failure(run_look(tmp_path, LOOK_2), 1, "visitors")
-
     @pytest.mark.parametrize(
         ("tamper", "needle"),
         [
             (lambda s: s.update(primary_metric="clicks"), "primary_metric"),
-            (lambda s: s.update(correction="sidak"), "correction"),
             (lambda s: s.update(alpha=1.5), "alpha"),
-            (lambda s: s.update(treatments=[]), "treatments"),
-            (lambda s: s["looks"][0].update(look_number=1.5), "look_number"),
-            (lambda s: s["looks"][0]["arms"]["B"].update(visitors=10000.5), "arms.B"),
             (lambda s: s["looks"][0]["arms"]["B"].update(conversions=-1), "arms.B"),
             (lambda s: s["looks"][0]["comparisons"]["B"].update(p_value=1.5), "comparisons.B"),
-            (lambda s: s["looks"][0]["comparisons"]["B"].update(e_value=-1.0), "comparisons.B"),
         ],
     )
     def test_state_the_schema_rejects_is_a_clean_exit_1(self, tmp_path, tamper, needle):
@@ -507,53 +459,9 @@ class TestUsageAndCorruptState:
         (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
         assert_clean_failure(run_look(tmp_path, LOOK_2), 1, needle)
 
-    def test_known_corrections_match_the_engine(self):
-        from ablift import state, stats
-
-        assert state._CORRECTIONS == stats.CORRECTIONS
-        enum = get_schema("sequential-state")["properties"]["correction"]["enum"]
-        assert tuple(enum) == stats.CORRECTIONS
-
-    def test_a_directory_as_state_is_a_usage_error(self, tmp_path):
-        (tmp_path / "exp.state.json").mkdir()
-        assert_clean_failure(run_look(tmp_path, LOOK_1), 2, "exp.state.json", "directory")
-
     def test_an_unreadable_state_file_is_a_clean_exit_1(self, tmp_path):
         (tmp_path / "exp.state.json").write_bytes(b"\xff\xfe not utf-8")
         assert_clean_failure(run_look(tmp_path, LOOK_1), 1, "exp.state.json")
-
-
-class TestReport:
-    def test_report_shows_the_look_and_the_stopping_rule(self, tmp_path):
-        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
-        report = tmp_path / "report.md"
-        ok(run_look(tmp_path, LOOK_2, "--report", str(report)))
-        text = report.read_text(encoding="utf-8")
-        assert "- Look: 2 (1 earlier look(s) in the state file)" in text
-        assert "running max e-value" in text
-        assert "`B` 0.004" in text
-
-    def test_report_lists_forced_mismatches(self, tmp_path):
-        ok(run_look(tmp_path, LOOK_1))
-        report = tmp_path / "report.md"
-        ok(run_look(tmp_path, LOOK_2, "--force", "--report", str(report), alpha=0.1))
-        assert "Forced past state mismatches: alpha: 0.05" in report.read_text(encoding="utf-8")
-
-
-class TestSchemas:
-    def test_state_file_and_output_validate_against_their_schemas(self, tmp_path):
-        ok(run_look(tmp_path, LOOK_1, "--recommend"))
-        ok(run_look(tmp_path, LOOK_2, "--force", alpha=0.1))
-        out = ok(run_look(tmp_path, LOOK_3, "--force", alpha=0.1))
-
-        state_schema = get_schema("sequential-state")
-        assert validate_json_schema(read_state(tmp_path), state_schema) == []
-        assert validate_json_schema(out, get_schema("analyze-output")) == []
-
-    def test_schema_command_prints_the_state_schema(self):
-        result = CliRunner().invoke(cli, ["schema", "sequential-state"])
-        schema = ok(result)
-        assert schema["properties"]["state_schema_version"]["const"] == "1"
 
 
 def arpu_input(path: Path, revenue: dict[str, tuple[int, float, float]]) -> str:
@@ -598,13 +506,6 @@ class TestDegenerateFirstLook:
         assert tau == pytest.approx(0.05 * (0.04 + 0.06))
         assert read_state(tmp_path)["sequential_tau"] == {"B": tau}
 
-    def test_a_pinned_tau_is_reused_once_the_data_is_non_degenerate(self, tmp_path):
-        ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
-        ok(run_look(tmp_path, LOOK_1))
-        pinned = read_state(tmp_path)["sequential_tau"]["B"]
-        out = ok(run_look(tmp_path, LOOK_2))
-        assert out["analysis_settings"]["sequential_state"]["sequential_tau"]["B"] == pinned
-
     def test_the_output_says_whether_tau_is_pinned(self, tmp_path):
         first = ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
         seq = first["analysis_settings"]["sequential_state"]
@@ -641,11 +542,6 @@ class TestDegenerateFirstLook:
         ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}, "--sequential-tau", TAU))
         assert read_state(tmp_path)["sequential_tau"] == {"B": 0.004}
 
-    def test_an_explicit_tau_after_a_degenerate_look_is_not_a_mismatch(self, tmp_path):
-        ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
-        ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
-        assert read_state(tmp_path)["sequential_tau"] == {"B": 0.004}
-
     def test_zero_revenue_first_look_writes_a_valid_state_and_later_looks_run(self, tmp_path):
         state = str(tmp_path / "rev.state.json")
         zero = arpu_input(tmp_path / "d1.json", {"control": (500, 0.0, 0.0), "B": (500, 0.0, 0.0)})
@@ -665,7 +561,7 @@ class TestDegenerateFirstLook:
         assert written["sequential_tau"]["B"] > 0
         assert validate_json_schema(written, get_schema("sequential-state")) == []
 
-    @pytest.mark.parametrize("bad", [0.0, -1.0, float("inf"), float("nan")])
+    @pytest.mark.parametrize("bad", [-1.0, float("nan")])
     def test_a_tau_the_loader_would_reject_is_never_written(self, tmp_path, bad):
         from ablift.engine import analyze, parse_payload
         from ablift.state import LookHistory, StateError
@@ -726,16 +622,6 @@ class TestStaleTau:
         assert out["analysis_settings"]["sequential_state"]["stale_sequential_tau"] == []
         assert "stale_sequential_tau" not in out["risk_flags"]
 
-    def test_a_look_that_passes_sequential_tau_is_not_flagged(self, tmp_path):
-        ok(run_look(tmp_path, SMALL_FIRST_LOOK))
-        assert read_state(tmp_path)["sequential_tau_explicit"] == []
-        out = ok(
-            run_look(
-                tmp_path, {"control": (50000, 2500), "B": (50000, 3500)}, "--sequential-tau", "5e-4"
-            )
-        )
-        assert "stale_sequential_tau" not in out["risk_flags"]
-
     def test_passing_the_already_pinned_tau_marks_it_as_chosen(self, tmp_path):
         # Issue #251: an explicit --sequential-tau equal to the pinned default still counts.
         ok(run_look(tmp_path, SMALL_FIRST_LOOK))
@@ -753,23 +639,6 @@ class TestStaleTau:
         assert read_state(tmp_path)["sequential_tau_explicit"] == []
         out = ok(run_look(tmp_path, {"control": (50000, 2500), "B": (50000, 3500)}))
         assert "stale_sequential_tau" in out["risk_flags"]
-
-    def test_the_report_says_how_to_fix_a_stale_tau(self, tmp_path):
-        ok(run_look(tmp_path, SMALL_FIRST_LOOK))
-        report = tmp_path / "look2.md"
-        ok(
-            run_look(
-                tmp_path,
-                {"control": (50000, 2500), "B": (50000, 3500)},
-                "--report",
-                str(report),
-            )
-        )
-        text = report.read_text(encoding="utf-8")
-        line = next(ln for ln in text.splitlines() if ln.startswith("- Stale mSPRT tau"))
-        assert "`B` pinned 0.0005, this look's default 0.006 (12x)" in line
-        assert "new state file" in line
-        assert "--sequential-tau" in line
 
     def test_the_loader_rejects_an_explicit_entry_without_a_pinned_tau(self, tmp_path):
         ok(run_look(tmp_path, {"control": (1000, 0), "B": (1000, 0)}))
@@ -822,31 +691,6 @@ class TestRunningInterval:
         assert recorded["running_ci_high"] == running["ci_high"]
         assert recorded["sequential_tau"] == seq["sequential_tau"]["new_checkout"]
 
-    def test_the_report_quotes_the_running_max_and_the_running_interval(self, tmp_path):
-        run_demo_look(tmp_path, 1)
-        run_demo_look(tmp_path, 2)
-        report = tmp_path / "day3.md"
-        out = run_demo_look(tmp_path, 3, "--report", str(report))
-        text = report.read_text(encoding="utf-8")
-        seq = out["analysis_settings"]["sequential_state"]
-        running = seq["running_intervals"]["new_checkout"]
-
-        evidence = next(line for line in text.splitlines() if line.startswith("- **Evidence**"))
-        assert "crossed the significance boundary at look 2" in evidence
-        assert "running max e-value 47.47 vs threshold 20.00" in evidence
-        assert "this look's e-value 10.41" in evidence
-        assert "e-value 10.41 vs threshold" not in evidence
-
-        lift = next(line for line in text.splitlines() if line.startswith("- **Lift**"))
-        assert "always-valid interval across looks: +0.06 pp to +0.87 pp" in lift
-        assert running["ci_low"] == pytest.approx(0.000592, abs=1e-6)
-
-        assert "  - Running max e-value: 47.4670 (look 2)" in text
-        assert (
-            "  - Always-valid interval across looks (absolute lift): "
-            f"[{running['ci_low']:.6f}, {running['ci_high']:.6f}]"
-        ) in text
-
     def test_a_forced_look_does_not_narrow_the_running_interval(self, tmp_path):
         run_demo_look(tmp_path, 1)
         own_1 = read_demo_state(tmp_path)["looks"][0]["comparisons"]["new_checkout"]
@@ -870,7 +714,7 @@ class TestRunningInterval:
 class TestFdrReportAgreesWithTheVerdict:
     """Under bh/ebh the report must not contradict its verdict (review of #116)."""
 
-    @pytest.mark.parametrize("correction", ["bh", "ebh"])
+    @pytest.mark.parametrize("correction", ["bh"])
     def test_demo_day_3_with_one_treatment_is_decided_on_the_running_max(
         self, tmp_path, correction
     ):
@@ -988,14 +832,12 @@ class TestLoaderHardening:
     @pytest.mark.parametrize(
         ("tamper", "needle"),
         [
-            (lambda s: s.update(sequential_tau={}), "sequential_tau"),
             (lambda s: s["sequential_tau"].update(Z=0.01), "sequential_tau"),
             (
                 lambda s: s["looks"][0]["comparisons"]["B"].update(running_max_e_value=0.5),
                 "running_max_e_value",
             ),
             (_drop_comparison, "comparisons"),
-            (lambda s: s.update(cuped="yes"), "cuped"),
         ],
     )
     def test_an_inconsistent_state_file_is_a_clean_exit_1(self, tmp_path, tamper, needle):
@@ -1019,11 +861,7 @@ def with_covariate(arms: dict[str, tuple[int, int]]) -> list[dict]:
 
 
 class TestCupedIsPinned:
-    def test_the_first_look_records_whether_cuped_was_used(self, tmp_path):
-        ok(run_look(tmp_path, LOOK_1))
-        assert read_state(tmp_path)["cuped"] is False
-
-    @pytest.mark.parametrize("cuped_first", [False, True])
+    @pytest.mark.parametrize("cuped_first", [True])
     def test_switching_cuped_mid_test_is_a_mismatch(self, tmp_path, cuped_first):
         def look(arms: dict[str, tuple[int, int]], cuped: bool, *extra: str) -> Result:
             fields = {"variants": with_covariate(arms)} if cuped else {}

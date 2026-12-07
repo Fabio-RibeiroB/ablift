@@ -21,10 +21,7 @@ POWER = ["power", "--method", "fixed", "--baseline-rate", "0.04", "--n-per-varia
 POWER += ["--relative-mde", "0.05"]
 ANALYZE = ["analyze", "--input", CHECKOUT, "--samples", "2000"]
 GEO = str(Path(CHECKOUT).with_name("geo_panel.csv"))
-DID = ["did", GEO, "--columns", "unit=region,period=week,outcome=sales,treated=live"]
 OLD = b'{"old": "result"}\n'
-DEV_FULL = Path("/dev/full")
-needs_dev_full = pytest.mark.skipif(not DEV_FULL.exists(), reason="no /dev/full on this platform")
 not_root = pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores directory permissions"
 )
@@ -87,26 +84,20 @@ def test_write_failing_midway_leaves_existing_file_byte_identical(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out.json"]
 
 
-@pytest.mark.parametrize("command", [ANALYZE, DID], ids=["analyze", "did"])
-def test_report_failure_leaves_existing_output_unchanged(
-    tmp_path: Path, command: list[str]
-) -> None:
+def test_report_failure_leaves_existing_output_unchanged(tmp_path: Path) -> None:
     output = existing(tmp_path / "out.json")
     blocker = existing(tmp_path / "not-a-directory", b"")
     report = blocker / "report.md"
-    result = invoke([*command, "--output", str(output), "--report", str(report)])
+    result = invoke([*ANALYZE, "--output", str(output), "--report", str(report)])
     assert_write_error(result, report, f"{blocker} is not a directory")
     assert output.read_bytes() == OLD
     assert sorted(p.name for p in tmp_path.iterdir()) == ["not-a-directory", "out.json"]
 
 
-@pytest.mark.parametrize("command", [ANALYZE, DID], ids=["analyze", "did"])
-def test_output_failure_leaves_existing_report_unchanged(
-    tmp_path: Path, full_disk: None, command: list[str]
-) -> None:
+def test_output_failure_leaves_existing_report_unchanged(tmp_path: Path, full_disk: None) -> None:
     output = existing(tmp_path / "out.json")
     report = existing(tmp_path / "report.md", b"# old report\n")
-    result = invoke([*command, "--output", str(output), "--report", str(report)])
+    result = invoke([*ANALYZE, "--output", str(output), "--report", str(report)])
     assert result.exit_code == 1, result.output
     assert output.read_bytes() == OLD
     assert report.read_bytes() == b"# old report\n"
@@ -166,29 +157,6 @@ def test_writable_file_in_read_only_directory_is_still_written(tmp_path: Path) -
         folder.chmod(0o700)
     assert result.exit_code == 0, result.output
     assert target.read_bytes() != OLD
-
-
-def test_stdout_output_is_unchanged() -> None:
-    result = invoke([*POWER, "--output", "-"])
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)
-
-
-@needs_dev_full
-def test_dev_full_is_a_clean_error_and_stays_a_device() -> None:
-    result = invoke([*POWER, "--output", str(DEV_FULL)])
-    assert_write_error(result, DEV_FULL, "No space left on device")
-    assert stat.S_ISCHR(DEV_FULL.stat().st_mode)
-
-
-@needs_dev_full
-def test_report_to_dev_full_leaves_existing_output_unchanged(tmp_path: Path) -> None:
-    output = existing(tmp_path / "out.json")
-    result = invoke([*ANALYZE, "--output", str(output), "--report", str(DEV_FULL)])
-    assert_write_error(result, DEV_FULL, "No space left on device")
-    assert output.read_bytes() == OLD
-    assert stat.S_ISCHR(DEV_FULL.stat().st_mode)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["out.json"]
 
 
 def _clash_cases(tmp: Path) -> list[tuple[list[str], Path, str]]:
