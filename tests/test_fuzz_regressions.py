@@ -291,7 +291,7 @@ def test_srm_applies_the_variant_name_rules_issue_235(visitors, message):
 
 def test_srm_visitors_flag_rejects_names_differing_only_by_case_issue_235():
     result = _run(["srm", "--visitors", "control=500,Control=600"])
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert "differ only by case or Unicode form" in result.output
 
 

@@ -48,9 +48,9 @@ def _parse_positional_expected_split(raw: str) -> list[float]:
     try:
         parsed = _parse_expected_split_option(raw)
     except ValueError as exc:
-        raise click.UsageError(str(exc)) from exc
+        raise click.ClickException(str(exc)) from exc
     if isinstance(parsed, dict):
-        raise click.UsageError(
+        raise click.ClickException(
             "--expected-split takes positional comma-separated positive weights in variant order "
             "(control first), e.g. '0.9,0.1', not name=weight pairs."
         )
@@ -63,16 +63,15 @@ _METHOD_HINT = (
 
 
 def _missing_method_error(
-    choices: tuple[str, ...], *, from_input: bool = False
-) -> click.UsageError:
+    choices: tuple[str, ...], *, from_input: bool = False, exit_one: bool = False
+) -> click.ClickException:
     """Planning commands have no default method, so a plan never silently switches framework."""
     where = " (as a flag or a 'method' input field)" if from_input else ""
     hint = _METHOD_HINT + (
         ", 'bayesian' to plan a Bayesian analysis." if "bayesian" in choices else "."
     )
-    return click.UsageError(
-        f"Missing --method{where}. Choose one of: {', '.join(repr(c) for c in choices)}. {hint}"
-    )
+    msg = f"Missing --method{where}. Choose one of: {', '.join(repr(c) for c in choices)}. {hint}"
+    return click.ClickException(msg) if exit_one else click.UsageError(msg)
 
 
 _CLUSTER_HELP = {
@@ -91,18 +90,23 @@ _CLUSTER_HELP = {
 
 
 def _cluster_design(
-    icc: float | None, cluster_size: float | None, cluster_size_cv: float | None
+    icc: float | None,
+    cluster_size: float | None,
+    cluster_size_cv: float | None,
+    *,
+    from_input_only: bool = False,
 ) -> ClusterDesign | None:
     """``ClusterDesign`` for the clustering settings, or None when none are given."""
+    error_cls = click.ClickException if from_input_only else click.UsageError
     if icc is None and cluster_size is None:
         if cluster_size_cv is not None:
-            raise click.UsageError("--cluster-size-cv needs --icc and --cluster-size.")
+            raise error_cls("--cluster-size-cv needs --icc and --cluster-size.")
         return None
     if icc is None or cluster_size is None:
         given, missing = (
             ("--icc", "--cluster-size") if icc is not None else ("--cluster-size", "--icc")
         )
-        raise click.UsageError(
+        raise error_cls(
             f"{given} needs {missing}: a cluster-randomized plan takes both the intraclass "
             "correlation and the mean cluster size."
         )
@@ -515,7 +519,7 @@ def duration(
             req.pop("max_expected_loss", None)
             file_has_both_losses = False
         if file_has_both_losses:
-            raise click.UsageError(
+            raise ValueError(
                 "Specify either max_expected_loss or max_relative_expected_loss, not both."
             )
         if relative_mde is not None:
@@ -523,34 +527,36 @@ def duration(
         elif absolute_mde is not None:
             req.pop("relative_mde", None)
         elif file_has_both_mdes:
-            raise click.UsageError("Specify either relative_mde or absolute_mde, not both.")
+            raise ValueError("Specify either relative_mde or absolute_mde, not both.")
 
         if req["metric"] not in {"conversion_rate", "arpu"}:
-            raise click.UsageError(
-                f"Unknown metric '{req['metric']}'. Use conversion_rate or arpu."
-            )
+            raise ValueError(f"Unknown metric '{req['metric']}'. Use conversion_rate or arpu.")
         if req.get("method") not in {None, "sequential", "fixed", "bayesian", "group-sequential"}:
-            raise click.UsageError(
+            raise ValueError(
                 f"Unknown method '{req['method']}'. Use sequential, fixed, bayesian, or "
                 "group-sequential."
             )
 
         # Reject settings the chosen metric or planner would silently ignore.
-        explicit = {k for k, v in flags.items() if v is not None} | file_keys
+        explicit_flags = {k for k, v in flags.items() if v is not None}
+        explicit = explicit_flags | file_keys
         not_applicable_metric = {
             "conversion_rate": _ARPU_ONLY,
             "arpu": _CONVERSION_ONLY,
         }[req["metric"]]
-        ignored_metric = [
-            f"--{k.replace('_', '-')}" for k in not_applicable_metric if k in explicit
-        ]
-        if ignored_metric:
-            raise click.UsageError(
+        ignored_metric_keys = [k for k in not_applicable_metric if k in explicit]
+        if ignored_metric_keys:
+            ignored_metric = [f"--{k.replace('_', '-')}" for k in ignored_metric_keys]
+            msg = (
                 f"Not used by --metric {req['metric']}: {', '.join(ignored_metric)} "
                 "(set as a flag or input-file column). Remove them or choose a metric that "
                 "uses them."
             )
+            if any(k in explicit_flags for k in ignored_metric_keys):
+                raise click.UsageError(msg)
+            raise ValueError(msg)
 
+        missing_error = ValueError if input_path is not None else click.UsageError
         mde_missing = req.get("relative_mde") is None and req.get("absolute_mde") is None
         if req["metric"] == "conversion_rate":
             missing = []
@@ -561,10 +567,12 @@ def duration(
             if req.get("daily_traffic") is None:
                 missing.append("--daily-traffic")
             if missing:
-                raise click.UsageError(f"Missing required assumptions: {', '.join(missing)}.")
+                raise missing_error(f"Missing required assumptions: {', '.join(missing)}.")
         else:
-            if (baseline_sd is not None and baseline_cv is not None) or file_has_both_sd_cv:
+            if baseline_sd is not None and baseline_cv is not None:
                 raise click.UsageError("Specify either --baseline-sd or --baseline-cv, not both.")
+            if file_has_both_sd_cv:
+                raise ValueError("Specify either --baseline-sd or --baseline-cv, not both.")
             missing = []
             if req.get("baseline_mean") is None:
                 missing.append("--baseline-mean")
@@ -575,11 +583,13 @@ def duration(
             if req.get("daily_traffic") is None:
                 missing.append("--daily-traffic")
             if missing:
-                raise click.UsageError(f"Missing required assumptions: {', '.join(missing)}.")
+                raise missing_error(f"Missing required assumptions: {', '.join(missing)}.")
 
         if req.get("method") is None:
             raise _missing_method_error(
-                ("sequential", "fixed", "bayesian", "group-sequential"), from_input=True
+                ("sequential", "fixed", "bayesian", "group-sequential"),
+                from_input=True,
+                exit_one=input_path is not None,
             )
         not_applicable_method = {
             "bayesian": ("alpha", "power", "sequential_tau", *_GROUP_SEQUENTIAL_ONLY),
@@ -587,29 +597,32 @@ def duration(
             "sequential": (*_GROUP_SEQUENTIAL_ONLY, *_BAYESIAN_ONLY),
             "group-sequential": ("sequential_tau", *_BAYESIAN_ONLY, *_CLUSTER_SETTINGS),
         }[req["method"]]
-        ignored_method = [
-            f"--{k.replace('_', '-')}" for k in not_applicable_method if k in explicit
-        ]
-        if ignored_method:
-            raise click.UsageError(
+        ignored_method_keys = [k for k in not_applicable_method if k in explicit]
+        if ignored_method_keys:
+            ignored_method = [f"--{k.replace('_', '-')}" for k in ignored_method_keys]
+            msg = (
                 f"Not used by --method {req['method']}: {', '.join(ignored_method)} "
                 "(set as a flag or input-file column). Remove them or choose a method that "
                 "uses them."
             )
+            if any(k in explicit_flags for k in ignored_method_keys):
+                raise click.UsageError(msg)
+            raise ValueError(msg)
 
         if req.get("expected_split") is not None:
             if req["n_variants"] < 2:
-                raise click.UsageError(
-                    "n_variants must be at least 2 (control plus one treatment)."
-                )
-            try:
-                _resolve_split(req["expected_split"], req["n_variants"])
-            except ValueError as exc:
-                raise click.UsageError(str(exc)) from exc
+                raise ValueError("n_variants must be at least 2 (control plus one treatment).")
+            _resolve_split(req["expected_split"], req["n_variants"])
 
         resolved_cuped_r2 = _validate_cuped_r_squared(req["cuped_r_squared"])
+        cluster_from_input_only = input_path is not None and not any(
+            k in explicit_flags for k in _CLUSTER_SETTINGS
+        )
         cluster_design = _cluster_design(
-            req.get("icc"), req.get("cluster_size"), req.get("cluster_size_cv")
+            req.get("icc"),
+            req.get("cluster_size"),
+            req.get("cluster_size_cv"),
+            from_input_only=cluster_from_input_only,
         )
 
         if req["metric"] == "conversion_rate":
@@ -861,11 +874,13 @@ def power(
         if n_per_variant is not None:
             raise click.UsageError("Use --n-total (not --n-per-variant) with --expected-split.")
         if n_variants < 2:
-            raise click.UsageError("n_variants must be at least 2 (control plus one treatment).")
+            raise click.ClickException(
+                "n_variants must be at least 2 (control plus one treatment)."
+            )
         try:
             _resolve_split(parsed_expected_split, n_variants)
         except ValueError as exc:
-            raise click.UsageError(str(exc)) from exc
+            raise click.ClickException(str(exc)) from exc
     if relative_mde is not None and absolute_mde is not None:
         raise click.UsageError("Specify either --relative-mde or --absolute-mde, not both.")
     if target_power is not None and (relative_mde is not None or absolute_mde is not None):

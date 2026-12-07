@@ -158,7 +158,7 @@ class StdinCliTests(unittest.TestCase):
             }
         )
         rejected = self.runner.invoke(cli, ["duration", "--input", "-"], input=bad_combo)
-        self.assertEqual(rejected.exit_code, 2, rejected.output)
+        self.assertEqual(rejected.exit_code, 1, rejected.output)
         self.assertIn("--alpha", rejected.output)
 
     def test_empty_and_whitespace_stdin_clean_error(self):

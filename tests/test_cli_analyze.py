@@ -296,7 +296,7 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
                 encoding="utf-8",
             )
             for flag, expected_code in [
-                *((f, 2) for f in malformed_flags),
+                *((f, 1) for f in malformed_flags),
                 *((f, 1) for f in mismatched_flags),
             ]:
                 with self.subTest(flag=flag):

@@ -382,5 +382,5 @@ def test_group_sequential_duration_rejects_cluster_settings(tmp_path) -> None:
     path = tmp_path / "plan.json"
     path.write_text(json.dumps({"icc": 0.02, "cluster_size": 25}))
     from_file = _invoke(*base, "--input", str(path))
-    assert from_file.exit_code == 2, from_file.output
+    assert from_file.exit_code == 1, from_file.output
     assert "--icc, --cluster-size" in from_file.output

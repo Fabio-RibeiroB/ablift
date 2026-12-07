@@ -75,7 +75,7 @@ class SrmCommandTests(unittest.TestCase):
                 self.assertEqual(out.pop("schema_version"), "1")
                 self.assertEqual(out, srm_block)
 
-    def test_bad_flag_values_exit_2(self):
+    def test_bad_flag_values_exit_1_and_invocation_errors_exit_2(self):
         cases = {
             "50000": "at least 2 arms",
             "50000,": "empty entry",
@@ -88,21 +88,28 @@ class SrmCommandTests(unittest.TestCase):
         }
         for visitors, fragment in cases.items():
             with self.subTest(visitors=visitors):
-                self.assert_usage_error(self.run_srm("--visitors", visitors), fragment)
+                self.assert_usage_error(self.run_srm("--visitors", visitors), fragment, code=1)
         self.assert_usage_error(
-            self.run_srm("--visitors", "100,100,100", "--expected-split", "90,10"), "length"
+            self.run_srm("--visitors", "100,100,100", "--expected-split", "90,10"),
+            "length",
+            code=1,
         )
         self.assert_usage_error(
-            self.run_srm("--visitors", "100,100", "--expected-split", "a=1,b=1"), "named visitor"
+            self.run_srm("--visitors", "100,100", "--expected-split", "a=1,b=1"),
+            "named visitor",
+            code=1,
         )
         self.assert_usage_error(
-            self.run_srm("--visitors", "a=1,b=2", "--expected-split", "a=1,c=1"), "c"
+            self.run_srm("--visitors", "a=1,b=2", "--expected-split", "a=1,c=1"), "c", code=1
         )
-        self.assert_usage_error(self.run_srm("--visitors", "1,2", "--expected-split", "0,1"))
-        self.assert_usage_error(self.run_srm(), "exactly one of --visitors or --input")
+        self.assert_usage_error(
+            self.run_srm("--visitors", "1,2", "--expected-split", "0,1"), code=1
+        )
+        self.assert_usage_error(self.run_srm(), "exactly one of --visitors or --input", code=2)
         self.assert_usage_error(
             self.run_srm("--visitors", "1,2", "--input", "-", input='{"visitors": [1, 2]}'),
             "exactly one",
+            code=2,
         )
 
     def test_bad_json_input_exits_1(self):

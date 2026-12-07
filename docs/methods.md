@@ -229,7 +229,7 @@ echo '{"visitors": [50000, 48500], "expected_split": [1, 1]}' | ablift srm --inp
 - `--visitors` takes counts in assignment order (`50000,48500`) or `name=count` pairs. `--expected-split` is parsed like `analyze --expected-split`; `name=weight` pairs need named counts. Omit it for an equal split.
 - `--input FILE` (or `-` for stdin) reads a JSON object with `visitors` (a list of counts or an object of `name: count`) and an optional `expected_split`. A `--expected-split` flag overrides the file's. Pass either `--visitors` or `--input`, not both.
 - The output is the `srm` object from `analyze` (`passed`, `p_value`, `observed`, `expected`, `expected_proportions`, `reason`) plus `schema_version`, and is identical to it for the same counts and split. Its schema is `ablift schema srm-output`. `--output FILE` writes it to a file.
-- `passed` is `false` when `p < 0.001`; the command still exits `0`, so check `passed`. Fewer than 2 arms, counts that are not integers `>= 0`, all-zero counts, or a split that doesn't match the arms exit `2` when they come from flags, and `1` when they come from an input file.
+- `passed` is `false` when `p < 0.001`; the command still exits `0`, so check `passed`. Fewer than 2 arms, counts that are not integers `>= 0`, all-zero counts, or a split that doesn't match the arms exit `1`, whether they come from flags or an input file.
 
 ## Diagnosing a failed SRM check
 

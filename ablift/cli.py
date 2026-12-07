@@ -786,7 +786,7 @@ def analyze(
     if look_id is not None:
         stripped_look_id = look_id.strip()
         if not stripped_look_id:
-            raise click.UsageError("--look-id must be a non-empty string.")
+            raise click.ClickException("--look-id must be a non-empty string.")
         look_id = stripped_look_id
 
     if validate_only and aa:
@@ -813,7 +813,7 @@ def analyze(
         if not aa:
             raise click.UsageError("--aa-resamples requires --aa.")
         if aa_resamples < 100:
-            raise click.UsageError("--aa-resamples must be an integer >= 100.")
+            raise click.ClickException("--aa-resamples must be an integer >= 100.")
         for flag, value in (
             ("--bootstrap-samples", bootstrap_samples),
             ("--stratum-column", stratum_column),
@@ -854,15 +854,15 @@ def analyze(
     _validate_sheet_option(input_path, input_format, sheet)
 
     if winsorize is not None and (not math.isfinite(winsorize) or not (0.5 < winsorize < 1.0)):
-        raise click.UsageError(
+        raise click.ClickException(
             "--winsorize must be a finite quantile strictly between 0.5 and 1.0 (e.g. 0.99)."
         )
     if quantile is not None and (not math.isfinite(quantile) or not (0.0 < quantile < 1.0)):
-        raise click.UsageError("--quantile must be strictly between 0 and 1 (e.g. 0.95).")
+        raise click.ClickException("--quantile must be strictly between 0 and 1 (e.g. 0.95).")
     if bootstrap_samples is not None and bootstrap_samples < 100:
-        raise click.UsageError("--bootstrap-samples must be an integer >= 100.")
+        raise click.ClickException("--bootstrap-samples must be an integer >= 100.")
     if cuped_folds is not None and cuped_folds < 2:
-        raise click.UsageError("--cuped-folds must be an integer >= 2.")
+        raise click.ClickException("--cuped-folds must be an integer >= 2.")
 
     if max_expected_loss is not None and max_relative_expected_loss is not None:
         raise click.UsageError(
@@ -876,19 +876,19 @@ def analyze(
         try:
             parsed_priors = _parse_prior_beta_option(prior_beta)
         except ValueError as exc:
-            raise click.UsageError(str(exc)) from exc
+            raise click.ClickException(str(exc)) from exc
     elif prior_nig is not None:
         try:
             parsed_priors = _parse_prior_nig_option(prior_nig)
         except ValueError as exc:
-            raise click.UsageError(str(exc)) from exc
+            raise click.ClickException(str(exc)) from exc
 
     parsed_rope = None
     if rope is not None:
         try:
             parsed_rope = _parse_rope_option(rope)
         except ValueError as exc:
-            raise click.UsageError(str(exc)) from exc
+            raise click.ClickException(str(exc)) from exc
 
     decision_policy = None
     if (
@@ -909,7 +909,7 @@ def analyze(
         try:
             parsed_expected_split = _parse_expected_split_option(expected_split)
         except ValueError as exc:
-            raise click.UsageError(str(exc)) from exc
+            raise click.ClickException(str(exc)) from exc
 
     defaults = {
         "experiment_name": experiment_name,
@@ -1165,7 +1165,7 @@ def srm(
         if visitors is not None:
             counts = parse_visitor_counts(visitors)
     except ValueError as exc:
-        raise click.UsageError(str(exc)) from exc
+        raise click.ClickException(str(exc)) from exc
     if input_path is not None:
         try:
             raw = _read_stdin() if input_path == "-" else Path(input_path).read_text("utf-8-sig")
@@ -1177,12 +1177,6 @@ def srm(
         if split is None:
             split = request["expected_split"]
 
-    # A bad split/count combination is a usage error (exit 2) when a flag supplied either part.
-    error = (
-        click.UsageError
-        if input_path is None or expected_split is not None
-        else click.ClickException
-    )
     try:
         if isinstance(split, dict) and isinstance(counts, list):
             raise ValueError(
@@ -1192,7 +1186,7 @@ def srm(
         arms = [VariantInput(name=str(name), visitors=n) for name, n in named]
         result = evaluate_srm(arms, expected_split=split)
     except ValueError as exc:
-        raise error(str(exc)) from exc
+        raise click.ClickException(str(exc)) from exc
     rendered = json.dumps({"schema_version": SCHEMA_VERSION, **asdict(result)}, indent=2)
     _write_text(output_path or "-", rendered + "\n")
 
@@ -1280,7 +1274,7 @@ def did(
     )
     _validate_sheet_option(input_path, None, sheet)
     if not 0.0 < alpha < 1.0:
-        raise click.UsageError(f"--alpha must be between 0 and 1, got {alpha}.")
+        raise click.ClickException(f"--alpha must be between 0 and 1, got {alpha}.")
     try:
         given = {} if columns is None else parse_column_mapping(columns, valid_roles=PANEL_ROLES)
     except ValueError as exc:

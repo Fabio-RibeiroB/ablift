@@ -41,7 +41,6 @@ from .stats import (
     validate_ratio_aggregates,
 )
 from .table import (
-    UsageOptionError,
     check_arm_name,
     check_distinct_arms,
     parse_number,
@@ -1316,9 +1315,9 @@ def validate_input(inp: AnalysisInput) -> None:
 
     if not _is_integer(inp.samples):
         raise ValueError(f"samples must be a positive integer, got {inp.samples!r}.")
-    # The Bayesian minimum runs first so zero and negative counts also name it (exit 2).
+    # The Bayesian minimum runs first so zero and negative counts also name it (exit 1).
     if inp.method == "bayesian" and inp.samples < MIN_POSTERIOR_SAMPLES:
-        raise UsageOptionError(
+        raise ValueError(
             f"samples={inp.samples:,} is below the minimum of {MIN_POSTERIOR_SAMPLES:,} "
             "posterior draws; fewer draws make probabilities and credible intervals too "
             "noisy to decide on."

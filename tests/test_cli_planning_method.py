@@ -40,8 +40,8 @@ def test_duration_method_from_stdin_csv_counts_as_explicit():
     assert json.loads(result.stdout)["method"] == "fixed_horizon"
 
 
-def test_duration_input_without_method_is_a_usage_error():
+def test_duration_input_without_method_exits_1():
     payload = '{"baseline_rate": 0.04, "relative_mde": 0.08, "daily_traffic": 60000}'
     result = CliRunner().invoke(cli, ["duration", "--input", "-"], input=payload)
-    assert result.exit_code == 2
+    assert result.exit_code == 1
     assert "Missing --method" in result.output

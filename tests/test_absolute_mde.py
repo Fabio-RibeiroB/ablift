@@ -207,7 +207,7 @@ def test_absolute_mde_from_an_input_file_and_flag_override(tmp_path: Path):
     path.write_text(json.dumps({"method": "fixed", "baseline_rate": 0.04, "relative_mde": 0.05,
                                 "absolute_mde": 0.002, "daily_traffic": 1000}))  # fmt: skip
     both = invoke("duration", "--input", str(path))
-    assert both.exit_code == 2
+    assert both.exit_code == 1
     assert "not both" in both.output
 
 
@@ -293,7 +293,7 @@ def test_a_metric_override_drops_the_files_absolute_mde(tmp_path: Path):
         "duration", "--input", str(path), "--metric", "arpu", "--baseline-mean", "10",
         "--baseline-sd", "5",
     )  # fmt: skip
-    assert result.exit_code == 2
+    assert result.exit_code == 1
     assert "--relative-mde (or --absolute-mde)" in result.output
 
 

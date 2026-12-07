@@ -57,15 +57,6 @@ ablift doctor --text     # human-readable results
 
 Errors print `Error: ...` on stderr without a traceback and write no results. `doctor --strict` is the one other exit `1`: a check failed, and the JSON says which.
 
-Some value checks still exit `2` where this rule says `1` ([#291](https://github.com/Fabio-RibeiroB/ablift/issues/291)), so treat either non-zero code as "read the message":
-
-- Bayesian `samples` below 1,000, from `--samples`, the JSON input or `[tool.ablift]`.
-- `analyze` values out of range or malformed: `--winsorize`, `--quantile`, `--bootstrap-samples`, `--cuped-folds` (flag or `[tool.ablift]`), `--aa-resamples`, an empty `--look-id`, `--prior-beta`, `--prior-nig`, `--rope`, and a non-numeric or non-positive `--expected-split` weight.
-- `did --alpha` out of range.
-- `srm` counts or split given as flags.
-- `duration` and `power` `--expected-split` weights or length.
-- `duration --input` contents: an unknown `method` or `metric`, a bad `expected_split`, fields that conflict or do not apply, or missing assumptions.
-
 Common errors and fixes:
 - `Exactly one variant must have is_control=true`: mark one and only one control row.
 - `conversions cannot exceed visitors`: the metric is a repeated-event count rather than a binary outcome. Redefine it as binary per unit.

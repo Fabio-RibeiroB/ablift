@@ -59,7 +59,7 @@ class DurationIgnoredFlags(unittest.TestCase):
                 f.write("method,baseline_rate,relative_mde,daily_traffic,alpha\n")
                 f.write("bayesian,0.04,0.08,60000,0.05\n")
             res = runner.invoke(cli, ["duration", "--input", "a.csv"])
-        self.assertEqual(res.exit_code, 2, res.output)
+        self.assertEqual(res.exit_code, 1, res.output)
         self.assertIn("input-file column", res.output)
 
     def test_method_flag_overriding_file_method_ignores_other_methods_columns(self):

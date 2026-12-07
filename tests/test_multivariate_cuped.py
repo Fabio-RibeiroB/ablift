@@ -1205,7 +1205,7 @@ class TestValidationRejections:
                 "1",
             ],
         )
-        assert r1.exit_code == 2
+        assert r1.exit_code == 1
 
         # --cuped-folds without --covariate-column
         r2 = runner.invoke(
