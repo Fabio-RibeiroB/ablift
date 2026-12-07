@@ -428,6 +428,10 @@ class AmbiguousSheetTests(TmpDirCase):
         )
         self.assert_names_sheets(self.run_cli(["duration", "--input", path]))
 
+    def test_did_rejects_several_sheets_with_data(self):
+        path = two_sheet_book(self.dir / "panel.xlsx", [["unit", "period", "outcome", "treated"]])
+        self.assert_names_sheets(self.run_cli(["did", path]))
+
 
 class AnalyzeErrorTests(TmpDirCase):
     def analyze_error(self, name, text, code=1, extra=()):
