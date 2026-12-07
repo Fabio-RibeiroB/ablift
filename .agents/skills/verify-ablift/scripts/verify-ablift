@@ -19,7 +19,8 @@ REPO="$(cd "$SKILL_DIR/../../.." && pwd -P)"
 die() { echo "verify-ablift: $*" >&2; exit 2; }
 
 need_run() {
-  [[ -n "${VERIFY_ABLIFT_RUN:-}" ]] || die "VERIFY_ABLIFT_RUN is unset. Run: eval \"\$($0 launch)\""
+  [[ -n "${VERIFY_ABLIFT_RUN:-}" ]] \
+    || die "VERIFY_ABLIFT_RUN is unset. In a new shell, source the env file launch printed; to start a run: out=\"\$($0 launch)\" && eval \"\$out\""
   [[ -f "$VERIFY_ABLIFT_RUN/evidence/_repo" ]] || die "no run at $VERIFY_ABLIFT_RUN. Run launch again."
   REPO="$(cat "$VERIFY_ABLIFT_RUN/evidence/_repo")"
 }
@@ -43,10 +44,12 @@ cmd_launch() {
   echo "$repo" >"$run/evidence/_repo"
   git -C "$repo" rev-parse HEAD >"$run/evidence/_revision"
   git -C "$repo" status --porcelain -- . ':!.agents' ':!.claude' >"$run/evidence/_dirty"
-  printf 'export VERIFY_ABLIFT_RUN=%q\n' "$run"
-  printf 'export EV=%q\n' "$run/evidence"
-  printf 'export EX=%q\n' "$repo/examples"
-  echo "verify-ablift: run at $run (checkout $repo)" >&2
+  {
+    printf 'export VERIFY_ABLIFT_RUN=%q\n' "$run"
+    printf 'export EV=%q\n' "$run/evidence"
+    printf 'export EX=%q\n' "$repo/examples"
+  } | tee "$run/env"
+  printf 'verify-ablift: run at %s (checkout %s); in a new shell: source %q\n' "$run" "$repo" "$run/env" >&2
 }
 
 cmd_doctor() {
@@ -108,6 +111,7 @@ cmd_sh() {
   local label="$1"
   need_label "$label"
   echo "$3" >"$VERIFY_ABLIFT_RUN/evidence/$label.cmd"
+  # shellcheck disable=SC2016 # $REPO and $1 expand in the inner bash, on purpose
   record "$label" env REPO="$REPO" bash -c 'set -o pipefail; ablift() { uv run -q --project "$REPO" ablift "$@"; }; eval "$1"' _ "$3"
 }
 

@@ -1,6 +1,6 @@
 ---
 name: verify-ablift
-description: Drive the ablift CLI from a checkout the way a user does and keep proof of each command (stdout, stderr, exit code and written files).
+description: Drive the ablift CLI from a checkout the way a user does and keep proof of each command (stdout, stderr, exit code and written files). Use when proving a CLI fix or behaviour change, including before and after on two checkouts.
 disable-model-invocation: true
 ---
 
@@ -14,7 +14,7 @@ For flags read `ablift <command> --help`. For inputs use `examples/`. For statis
 
 ```bash
 VA=.agents/skills/verify-ablift/scripts/verify-ablift
-eval "$($VA launch)"
+out="$($VA launch)" && eval "$out"
 ```
 
 `launch` runs `uv sync`, creates a new run under `${TMPDIR:-/tmp}/verify-ablift/<run id>/` and exports:
@@ -24,6 +24,8 @@ eval "$($VA launch)"
 - `EX`: the checkout's `examples/`.
 
 It records the checkout's path in `$EV/_repo`, its commit in `$EV/_revision` and product files with uncommitted changes in `$EV/_dirty`.
+
+It also writes the exports to `<run>/env` and prints `source <run>/env` on stderr. Agent tool calls usually start a fresh shell, so begin every later call with `VA=...` and that `source` line. A failed launch prints no exports, and the `&&` stops you from driving an earlier run by mistake.
 
 ## Doctor
 
@@ -47,7 +49,7 @@ $VA sh stdin -- 'ablift example-input | ablift analyze - --method fixed'
 ```
 
 - Each drive writes `LABEL.cmd`, `LABEL.stdout`, `LABEL.stderr` and `LABEL.exit` to `$EV`. A label works once per run, so evidence is never overwritten.
-- The helper exits 0 whenever the drive ran. ablift's own exit code is in `$EV/LABEL.exit`: `0` success, `1` analysis or input error, `2` usage error.
+- The helper exits 0 whenever the drive ran. ablift's own exit code is in `$EV/LABEL.exit`, with the meanings in `docs/agents.md` (Exit codes).
 - Give inputs and outputs absolute paths (`"$EX/..."`, `"$EV/..."`). Relative paths resolve inside `work/`, which cleanup deletes.
 - Single-quote the `$VA sh` command. Inside it, `ablift` is a function bound to the run's checkout and `$REPO` is that checkout's root.
 - For input that `examples/` lacks, write the file to `$EV` or pipe it in with `$VA sh`, so the input is kept as evidence too.
@@ -57,7 +59,7 @@ $VA sh stdin -- 'ablift example-input | ablift analyze - --method fixed'
 
 - Prove the action and its result: the command, its exit code and the fields that changed.
 - Check side effects: the file `--output` wrote (stdout is then empty), the `--report` Markdown, and a `--state` file's `looks` after each look, including that a rejected look added nothing.
-- For a fix or a behaviour change, show the same command before and after. Launch one run on a checkout of the base commit, such as a `git worktree`, with `eval "$($VA launch /path/to/base/checkout)"`, and one on the branch. Each `eval` replaces `$EV`, so save the first run's `$EV` before you launch the second.
+- For a fix or a behaviour change, show the same command before and after. Launch one run on a checkout of the base commit, such as a `git worktree`, with `out="$($VA launch /path/to/base/checkout)" && eval "$out"`, and one on the branch. Each run has its own `env` file: `source` the one you mean before each drive. Remove the base worktree when you are done.
 - Report the `$EV` paths, the key JSON fields and `$EV/_revision`, and say so when `$EV/_dirty` is non-empty.
 
 ## Cleanup
