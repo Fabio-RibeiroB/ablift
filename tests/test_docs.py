@@ -307,3 +307,52 @@ def test_every_schema_name_is_listed_for_agents() -> None:
     agents = (ROOT / "docs" / "agents.md").read_text(encoding="utf-8")
     missing = [n for n in SCHEMA_NAMES if f"ablift schema {n}\n" not in agents]
     assert not missing, f"docs/agents.md schema list is missing: {missing}"
+
+
+FRAGMENT_MAX_WORDS = 60
+
+
+def test_changelog_and_fragments_formatting() -> None:
+    """Catch Markdown/towncrier slips: RST double-backticks, duplicated issue links, long fragments."""
+    errors: list[str] = []
+    changelog = ROOT / "CHANGELOG.md"
+    in_fence = False
+    for lineno, line in enumerate(changelog.read_text(encoding="utf-8").splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if "``" in line:
+            errors.append(f"CHANGELOG.md:{lineno}: RST double-backticks in Markdown")
+        if re.search(r"\(#(\d+)\)\.?\s*\(\[#\1\]", line):
+            errors.append(f"CHANGELOG.md:{lineno}: duplicated issue link")
+
+    for frag in sorted((ROOT / "changes").glob("*.md")):
+        if frag.name == "README.md":
+            continue
+        text = frag.read_text(encoding="utf-8")
+        in_fence = False
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if "``" in line:
+                errors.append(f"changes/{frag.name}:{lineno}: RST double-backticks in Markdown")
+        words = len(re.sub(r"```.*?```", "", text, flags=re.S).split())
+        if words > FRAGMENT_MAX_WORDS:
+            errors.append(
+                f"changes/{frag.name}: {words} words; keep fragments to one or two sentences"
+                f" ({FRAGMENT_MAX_WORDS} words at most) and leave detail to docs/"
+            )
+        m = re.match(r"^(\d+)\.", frag.name)
+        if m:
+            issue = m.group(1)
+            if re.search(rf"\(#{issue}\)|\[#{issue}\]", text):
+                errors.append(
+                    f"changes/{frag.name}: drop (#{issue}) — towncrier appends the issue link"
+                )
+
+    assert not errors, "Changelog formatting errors:\n" + "\n".join(errors)

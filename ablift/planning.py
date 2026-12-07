@@ -353,7 +353,7 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
 
 
 # 100 years. The day search builds a list of candidate days, so an unbounded horizon such as
-# 1e30 used to leak OverflowError (reef R8); no real experiment runs longer than this.
+# 1e30 used to leak OverflowError; no real experiment runs longer than this.
 MAX_PLAN_DAYS = 36_500
 
 
