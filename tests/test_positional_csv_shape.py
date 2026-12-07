@@ -105,3 +105,9 @@ def test_repeated_blank_headers_over_empty_columns_still_read(tmp_path):
 def test_data_under_a_second_unnamed_column_is_rejected(tmp_path):
     text = "variant,visitors,conversions,,\ncontrol,30000,1200,,\nb,30000,1410,,7\n"
     assert_fails(["analyze", "--method", "fixed"], text, "line 3 has data in column 5", tmp_path)
+
+
+@pytest.mark.parametrize("second", ["relative_mde ", "Relative_MDE"], ids=["space", "case"])
+def test_duration_rejects_headers_that_name_one_field_twice(tmp_path, second):
+    text = f"method,baseline_rate,relative_mde,{second},daily_traffic\nfixed,0.04,0.05,0.5,5000\n"
+    assert_fails(["duration", "--input"], text, "'relative_mde' more than once", tmp_path)

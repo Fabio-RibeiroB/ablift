@@ -2173,11 +2173,17 @@ def _parse_duration_mapping(
     ignore_empty_keys: bool,
     key_label: str,
 ) -> dict[str, Any]:
-    row = {
-        str(k).strip().lower(): v
-        for k, v in raw.items()
-        if k is not None and (not ignore_empty_keys or str(k).strip() != "")
-    }
+    row: dict[str, Any] = {}
+    for k, v in raw.items():
+        if k is None or (ignore_empty_keys and str(k).strip() == ""):
+            continue
+        name = str(k).strip().lower()
+        if name in row:
+            raise ValueError(
+                f"Duration input names {key_label} {name!r} more than once (case and "
+                "surrounding spaces are ignored): keep one."
+            )
+        row[name] = v
     unknown = sorted(k for k in row if k not in _DURATION_FIELDS)
     if unknown:
         formatted = ", ".join(k if k else repr(k) for k in unknown)
