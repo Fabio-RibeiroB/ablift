@@ -28,11 +28,14 @@ from .table import (
     Factor,
     Table,
     UsageOptionError,
+    check_arm_name,
+    check_distinct_arms,
     drop_blank_rows,
     is_blank,
     read_plain_csv,
     reject_unnamed_rows,
     select_headers,
+    strip_name_keys,
     to_bool,
     to_finite_float,
     variant_name,
@@ -2270,6 +2273,12 @@ _SRM_FIELDS = ("visitors", "expected_split")
 def _check_visitor_counts(counts: VisitorCounts) -> VisitorCounts:
     if len(counts) < 2:
         raise ValueError("SRM needs visitor counts for at least 2 arms.")
+    if isinstance(counts, dict):
+        for name in counts:
+            if not name:
+                raise ValueError("Arm names must be non-empty strings.")
+            check_arm_name(name)
+        check_distinct_arms(list(counts))
     values = counts.values() if isinstance(counts, dict) else counts
     if sum(values) == 0:
         raise ValueError("SRM needs at least one visitor; every count is 0.")
@@ -2327,9 +2336,12 @@ def build_srm_request_from_dict(data: Any) -> dict[str, Any]:
     if isinstance(visitors, list):
         counts: VisitorCounts = [_visitor_count(v, f"arm {i}") for i, v in enumerate(visitors, 1)]
     elif isinstance(visitors, dict):
-        counts = {str(k): _visitor_count(v, repr(k)) for k, v in visitors.items()}
+        counts = {k: _visitor_count(v, repr(k)) for k, v in strip_name_keys(visitors).items()}
     else:
         raise ValueError(
             "'visitors' must be a list of counts or an object mapping arm names to counts."
         )
-    return {"visitors": _check_visitor_counts(counts), "expected_split": data.get("expected_split")}
+    split = data.get("expected_split")
+    if isinstance(split, dict):
+        split = strip_name_keys(split)
+    return {"visitors": _check_visitor_counts(counts), "expected_split": split}

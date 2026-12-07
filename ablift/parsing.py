@@ -10,7 +10,6 @@ import hashlib
 import json
 import math
 import numbers
-import unicodedata
 from dataclasses import asdict, replace
 from typing import Any, TypeGuard, cast
 
@@ -39,7 +38,13 @@ from .stats import (
     sum_of_squares_is_feasible,
     validate_ratio_aggregates,
 )
-from .table import UsageOptionError, variant_name
+from .table import (
+    UsageOptionError,
+    check_arm_name,
+    check_distinct_arms,
+    strip_name_keys,
+    variant_name,
+)
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio", "quantile"}
 _METRICS_TEXT = "'conversion_rate', 'arpu', 'ratio', or 'quantile'"
@@ -145,19 +150,11 @@ def _with_variant_name(row: Any) -> Any:
     return row
 
 
-def _name_key(name: str) -> str:
-    """Names with the same key would read as one arm: same text up to case and Unicode form."""
-    return unicodedata.normalize("NFC", name).casefold()
-
-
 def _check_variant_fields(variant: VariantInput, label: str, *, conversions: bool) -> None:
     """The field types the schema promises, checked before any arithmetic on them."""
     if not isinstance(variant.name, str) or not variant.name.strip():
         raise ValueError(f"{label}variant name must be a non-empty string, got {variant.name!r}.")
-    if any(unicodedata.category(ch) == "Cc" for ch in variant.name):
-        raise ValueError(
-            f"{label}variant name {variant.name!r} contains a control character; remove it."
-        )
+    check_arm_name(variant.name, label)
     if not _is_count(variant.visitors):
         raise ValueError(
             f"{label}visitors must be a positive integer for {variant.name}, "
@@ -750,6 +747,10 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             )
         )
 
+    expected_split = payload.get("expected_split")
+    if isinstance(expected_split, dict):
+        expected_split = strip_name_keys(expected_split)
+
     decision_policy_payload = payload.get("decision_policy")
     threshold_payload = payload.get("decision_thresholds")
     method = payload.get("method") or "bayesian"
@@ -837,7 +838,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         random_seed=DEFAULT_RANDOM_SEED if random_seed is None else random_seed,
         samples=DEFAULT_SAMPLES if samples is None else samples,
         input_interpretation=input_interpretation,
-        expected_split=payload.get("expected_split"),
+        expected_split=expected_split,
         look_id=look_id,
         priors=priors,
         rope=rope,
@@ -1250,23 +1251,7 @@ def validate_input(inp: AnalysisInput) -> None:
     for variant in inp.variants:
         _check_variant_fields(variant, "", conversions=True)
     names = [v.name for v in inp.variants]
-    duplicates = sorted({n for n in names if names.count(n) > 1})
-    if duplicates:
-        raise ValueError(
-            f"Duplicate variant name(s): {', '.join(map(repr, duplicates))}. "
-            "Each variant needs a unique name; aggregate repeated rows first."
-        )
-    by_key: dict[str, list[str]] = {}
-    for name in names:
-        by_key.setdefault(_name_key(name), []).append(name)
-    clashes = [group for group in by_key.values() if len(group) > 1]
-    if clashes:
-        raise ValueError(
-            "Variant names differ only by case or Unicode form: "
-            + "; ".join(" vs ".join(map(repr, group)) for group in clashes)
-            + ". These read as the same arm: rename them so they differ in more than case "
-            "or accents, or merge them if they are one arm."
-        )
+    check_distinct_arms(names)
 
     controls = [v for v in inp.variants if v.is_control]
     if len(controls) != 1:

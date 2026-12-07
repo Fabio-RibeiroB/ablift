@@ -317,3 +317,43 @@ def test_csv_names_differing_only_by_case_are_rejected_issue_235(tmp_path: Path)
     )
     result = _run(["analyze", str(csv_file), "--method", "fixed"])
     _assert_clean_failure(result, "differ only by case or Unicode form")
+
+
+@pytest.mark.parametrize("key", [" control", "control"])
+def test_expected_split_keys_are_stripped_like_variant_names_issue_235(key):
+    payload = _two_arms(" control", "t")
+    payload["expected_split"] = {key: 1, "t ": 1}
+    result = _analyze(payload, "--method", "fixed")
+    assert result.exit_code == 0, result.output
+
+
+def test_expected_split_keys_equal_after_stripping_are_rejected_issue_235():
+    payload = _two_arms("control", "t")
+    payload["expected_split"] = {"control": 1, " control": 9, "t": 1}
+    _assert_clean_failure(_analyze(payload, "--method", "fixed"), "Duplicate variant name")
+
+
+@pytest.mark.parametrize(
+    ("visitors", "message"),
+    [
+        ({"control": 500, " control": 600}, "Duplicate variant name"),
+        ({"control": 500, "Control": 600}, "differ only by case or Unicode form"),
+        ({"control": 500, "t\u0000x": 600}, "control character"),
+        ({"control": 500, " ": 600}, "non-empty"),
+    ],
+)
+def test_srm_applies_the_variant_name_rules_issue_235(visitors, message):
+    result = _run(["srm", "--input", "-"], stdin=json.dumps({"visitors": visitors}))
+    _assert_clean_failure(result, message)
+
+
+def test_srm_visitors_flag_rejects_names_differing_only_by_case_issue_235():
+    result = _run(["srm", "--visitors", "control=500,Control=600"])
+    assert result.exit_code == 2, result.output
+    assert "differ only by case or Unicode form" in result.output
+
+
+def test_srm_strips_json_names_to_match_expected_split_issue_235():
+    request = {"visitors": {" control": 500, "t": 600}, "expected_split": {"control ": 1, "t": 1}}
+    result = _run(["srm", "--input", "-"], stdin=json.dumps(request))
+    assert result.exit_code == 0, result.output
