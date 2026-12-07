@@ -11,7 +11,7 @@
 
 **Rigorous A/B test statistics in one CLI, built for agents and pipelines. JSON in, JSON out.**
 
-Analyze A/B/n experiments (sequential mSPRT, group-sequential, fixed-horizon, Bayesian), catch broken randomization, apply CUPED/CUPAC, plan sample size and power, and run balanced-panel difference-in-differences (multi-region geo and multi-unit switchback designs) from CSV, XLSX, JSON, or stdin — with no notebook glue and no `scipy`/`statsmodels` at runtime. Recommendations are opt-in (`--recommend`).
+Analyze A/B/n experiments (sequential mSPRT, group-sequential, fixed-horizon, Bayesian), catch broken randomization, apply CUPED/CUPAC, plan sample size and power, and run balanced-panel difference-in-differences (multi-region geo and multi-unit switchback designs) from CSV, XLSX, JSON, or stdin — no notebook glue, no `scipy`/`statsmodels` at runtime. Recommendations are opt-in (`--recommend`).
 
 ```bash
 ablift analyze examples/checkout_test.csv --method sequential
@@ -76,9 +76,9 @@ Pick by how you'll look at results: continuously, at a few planned points, once,
 | Method (`--method`) | Look cadence | Primary statistics | Metrics |
 |---|---|---|---|
 | `sequential` | Continuously on cumulative data ([`--state`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#sequential-looks---state)) | mSPRT e-values, always-valid p-values & CIs | Conversion, ARPU, Ratio |
-| `group-sequential` | Few planned looks; ~3% larger max sample than `fixed`, not ~2x ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#group-sequential-tests)) | Lan-DeMets boundaries, repeated CIs | Conversion, ARPU, Ratio |
+| `group-sequential` | Few planned looks; ~3% larger max sample than `fixed` with the default O'Brien-Fleming boundary ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#group-sequential-tests)) | Lan-DeMets boundaries, repeated CIs | Conversion, ARPU, Ratio |
 | `fixed` | Single pre-committed read at planned end | z / Fisher exact, Welch t, quantiles | Conversion, ARPU, Ratio, Quantile |
-| `bayesian` | Posterior probabilities, expected loss, `probability_best`, ROPE | Beta-Binomial / NIG posteriors & CIs | Conversion, ARPU, Ratio |
+| `bayesian` | Planned read; repeated looks are flagged (`bayesian_repeated_looks`) | Posterior probabilities, expected loss, `probability_best`, ROPE, credible intervals | Conversion, ARPU, Ratio |
 
 ### What else is built in
 
