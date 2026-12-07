@@ -146,7 +146,7 @@ def test_aggregate_sums_that_lost_the_variance_are_rejected(tmp_path: Path, meth
     path = tmp_path / "off.json"
     path.write_text(json.dumps(OFFSET_JSON))
     result = CliRunner().invoke(cli, ["analyze", str(path), "--method", method])
-    assert result.exit_code != 0
+    assert result.exit_code == 1
     assert "revenue_sum_squares" in result.output
     assert "rounding" in result.output
     assert "row-level" in result.output
@@ -199,7 +199,7 @@ def test_equal_means_do_not_hide_lost_variance(tmp_path: Path, method: str) -> N
     path = tmp_path / "equal.json"
     path.write_text(json.dumps(EQUAL_OFFSET_JSON))
     result = CliRunner().invoke(cli, ["analyze", str(path), "--method", method])
-    assert result.exit_code != 0
+    assert result.exit_code == 1
     assert "revenue_sum_squares" in result.output
 
 
@@ -221,6 +221,23 @@ def _two_arm(control: dict[str, Any], treatment: dict[str, Any], method: str) ->
             {"name": "treatment", **treatment},
         ],
     }
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_constant_nonzero_price_in_both_arms_is_rejected_with_its_cause(
+    tmp_path: Path, method: str
+) -> None:
+    # 1000 x 0.70 in both arms: the sums cannot tell it from a spread lost to rounding, so
+    # the error must name the constant-price case, not only values far from zero.
+    path = tmp_path / "const.json"
+    path.write_text(
+        json.dumps(_two_arm(_moments(1000, 0.7, 0.0), _moments(1000, 0.7, 0.0), method))
+    )
+    result = CliRunner().invoke(cli, ["analyze", str(path)])
+    assert result.exit_code == 1
+    assert "revenue_sum_squares" in result.output
+    assert "same nonzero amount" in result.output
+    assert "Traceback" not in result.output
 
 
 @pytest.mark.parametrize("method", METHODS)
