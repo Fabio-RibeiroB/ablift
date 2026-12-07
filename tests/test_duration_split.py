@@ -982,3 +982,26 @@ def test_duration_input_rejects_multiple_rows(tmp_path):
         assert res.exit_code == 1, res.output
         assert "one scenario" in res.output
         assert "2 data rows" in res.output
+
+
+@pytest.mark.parametrize("source", ["file", "stdin"])
+def test_duration_input_rejects_a_json_array_of_scenarios(tmp_path, source):
+    scenario = {"method": "fixed", "baseline_rate": 0.04, "relative_mde": 0.05}
+    text = json.dumps([scenario, {**scenario, "method": "sequential"}])
+    path = tmp_path / "two.json"
+    path.write_text(text)
+    args = ["duration", "--input", str(path) if source == "file" else "-"]
+    res = CliRunner().invoke(cli, args, input=text if source == "stdin" else None)
+    assert res.exit_code == 1, res.output
+    assert "one scenario per run" in res.output
+    assert "2 entries" in res.output
+
+
+def test_duration_input_ignores_blank_trailing_rows(tmp_path):
+    path = tmp_path / "one.csv"
+    path.write_text(
+        "method,baseline_rate,relative_mde,daily_traffic\nfixed,0.04,0.05,50000\n,,,\n   \n\n"
+    )
+    res = CliRunner().invoke(cli, ["duration", "--input", str(path)])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["method"] == "fixed_horizon"

@@ -2231,8 +2231,17 @@ def _parse_duration_mapping(
     return out
 
 
+def _several_scenarios(found: str, *, keep: str) -> ValueError:
+    return ValueError(
+        f"Duration --input takes one scenario per run, but {found}. "
+        f"{keep}, or run `ablift duration` once per scenario."
+    )
+
+
 def build_duration_request_from_dict(data: Any) -> dict[str, Any]:
     """Read duration assumptions from a JSON object with named fields."""
+    if isinstance(data, list) and len(data) > 1:
+        raise _several_scenarios(f"the JSON array has {len(data)} entries", keep="Pass one object")
     if not isinstance(data, dict):
         raise ValueError("Duration JSON input must be a JSON object.")
     return _parse_duration_mapping(data, ignore_empty_keys=False, key_label="field")
@@ -2246,10 +2255,7 @@ def build_duration_request_from_rows(rows: Sequence[dict[str, Any]]) -> dict[str
     if not rows:
         raise ValueError("Duration input table is empty.")
     if len(rows) > 1:
-        raise ValueError(
-            f"Duration --input takes one scenario per run, but the table has {len(rows)} "
-            "data rows. Keep one row, or run `ablift duration` once per scenario."
-        )
+        raise _several_scenarios(f"the table has {len(rows)} data rows", keep="Keep one row")
     return _parse_duration_mapping(rows[0], ignore_empty_keys=True, key_label="column")
 
 
