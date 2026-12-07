@@ -2908,7 +2908,8 @@ def build_sequential_state_schema() -> dict[str, Any]:
             "The file 'ablift analyze --method sequential --state PATH' reads and rewrites: the "
             "experiment's configuration from its first look, and every look since. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
-            "schema_version."
+            "schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {
@@ -3002,7 +3003,8 @@ def build_group_sequential_state_schema() -> dict[str, Any]:
             "The file 'ablift analyze --method group-sequential --state PATH' reads and "
             "rewrites: the experiment's configuration and plan from its first look, and every "
             f"look since. Versioned by state_schema_version ({STATE_SCHEMA_VERSION!r}), "
-            "separately from the output schema_version."
+            "separately from the output schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {
@@ -3094,7 +3096,8 @@ def build_bayesian_state_schema() -> dict[str, Any]:
             "entry per distinct look at the experiment. A run is flagged "
             "'bayesian_repeated_looks' once it holds a look with another input_hash. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
-            "schema_version."
+            "schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {

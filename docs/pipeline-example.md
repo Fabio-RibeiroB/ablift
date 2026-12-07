@@ -542,7 +542,7 @@ To run the same export for `conversion_rate` instead of `arpu`, drop the two rev
 
 ## 4. Tracking look history across scheduled runs
 
-Use `ablift analyze --method sequential --state <experiment_id>.state.json` and persist that state file in S3 (as in `s3://<bucket>/state/<experiment_id>.state.json` above) between daily scheduled runs: download it before calling `ablift analyze` (ignoring `404`/`NoSuchKey` on look 1) and upload the updated file back in `report` after a successful run.
+Use `ablift analyze --method sequential --state <experiment_id>.state.json` and persist that state file in S3 (as in `s3://<bucket>/state/<experiment_id>.state.json` above) between daily scheduled runs: download it before calling `ablift analyze` (ignoring `404`/`NoSuchKey` on look 1) and upload the updated file back in `report` after a successful run. ablift's overlap check and `.<name>.lock` file only cover runs sharing one filesystem, so let the scheduler allow one run per experiment at a time (the lock file itself need not be uploaded).
 
 Keep these rules in mind when scheduling daily sequential runs:
 

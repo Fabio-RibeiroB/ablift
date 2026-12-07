@@ -261,3 +261,24 @@ def test_release_pins_readme_links_to_the_tag() -> None:
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     pin_step = workflow.index("scripts/pin_readme_links.py")
     assert pin_step < workflow.index("uv build"), "pin the README before building"
+
+
+SKILL = ROOT / "skills" / "ablift" / "SKILL.md"
+
+
+def test_state_lock_file_is_on_every_agent_surface() -> None:
+    """`--state` leaves a hidden file behind, so agents must be told it is expected."""
+    from ablift.schemas import (
+        build_bayesian_state_schema,
+        build_group_sequential_state_schema,
+        build_sequential_state_schema,
+    )
+
+    for path in [ROOT / "docs" / "agents.md", ROOT / "docs" / "methods.md", SKILL]:
+        assert ".<name>.lock" in path.read_text(encoding="utf-8"), path.name
+    for build in (
+        build_sequential_state_schema,
+        build_group_sequential_state_schema,
+        build_bayesian_state_schema,
+    ):
+        assert ".<name>.lock" in build()["description"], build.__name__
