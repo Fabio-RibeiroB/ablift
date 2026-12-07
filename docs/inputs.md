@@ -267,7 +267,7 @@ Sequential ARPU example (re-run it on cumulative data whenever new data arrives)
 
 ## CSV/XLSX input
 
-By default `ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. In `.xlsx`/`.xlsm` files, `--sheet` names the worksheet to read. Without it, ablift reads the only sheet that has data; a workbook with more than one such sheet is an input error (exit code 1) that lists their names, since the tab that was active when the file was saved is not a reliable choice. For wide exports with extra columns, name the columns you need with [`--columns`](#named-columns-for-wide-exports) instead.
+By default `ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. In `.xlsx`/`.xlsm` files, `--sheet` names the worksheet to read. Without it, ablift reads the only sheet that has data; a workbook with more than one such sheet is an input error (exit code 1) that lists their names, since the tab that was active when the file was saved is not a reliable choice. A header row or a note counts as data and so does a hidden sheet; chart sheets and sheets with only formatting or blank text do not. For wide exports with extra columns, name the columns you need with [`--columns`](#named-columns-for-wide-exports) instead.
 
 Rows with no data at all, such as blank CSV lines or empty spreadsheet rows, are skipped. A row that has data but an empty variant cell is an input error (exit code 1) in CSV and XLSX alike, with or without `--columns`: the message names the first such row, numbered as in a spreadsheet with the header as row 1, so you can fill in the name or delete the row.
 
@@ -385,7 +385,7 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 | `outcome` | The metric for that unit and period, already aggregated |
 | `treated` | `1` (or `true`) only if the unit received treatment in that period, otherwise `0` |
 
-Columns with these names are used as they are; map other headers with `--columns role=header,...`. Every unit needs exactly one row for every period.
+Columns with these names are used as they are; map other headers with `--columns role=header,...`. Every unit needs exactly one row for every period. An XLSX workbook with more than one sheet holding data needs `--sheet`, as in [CSV/XLSX input](#csvxlsx-input).
 
 ```bash
 ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
