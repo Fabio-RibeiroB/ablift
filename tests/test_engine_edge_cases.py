@@ -158,7 +158,7 @@ class ValidateInputErrors(unittest.TestCase):
         )
 
     def test_samples_non_positive(self):
-        self.check(two_arm(5, 6, 100), "samples must be positive", samples=0)
+        self.check(two_arm(5, 6, 100), "below the minimum of 1,000", samples=0)
 
     def test_tau_non_positive(self):
         self.check(

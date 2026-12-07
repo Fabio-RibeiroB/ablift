@@ -38,6 +38,7 @@ from .stats import (
     sum_of_squares_is_feasible,
     validate_ratio_aggregates,
 )
+from .table import UsageOptionError
 
 SUPPORTED_METRICS = {"conversion_rate", "arpu", "ratio", "quantile"}
 _METRICS_TEXT = "'conversion_rate', 'arpu', 'ratio', or 'quantile'"
@@ -47,6 +48,10 @@ _METHODS = {"bayesian", "sequential", "fixed", "group-sequential"}
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
 # per array; the default of 50,000 samples is far below this.
 MAX_POSTERIOR_DRAWS = 20_000_000
+# A floor against degenerate estimates (1 or 2 draws can only give 0, 0.5 or 1), not a
+# guarantee of stable decisions: a probability or loss near its cutoff can still flip between
+# seeds at 1,000 draws, so results near a threshold need more draws (docs/methods.md).
+MIN_POSTERIOR_SAMPLES = 1_000
 
 
 _RATIO_FIELDS = (
@@ -1260,6 +1265,13 @@ def validate_input(inp: AnalysisInput) -> None:
 
     if not _is_integer(inp.samples):
         raise ValueError(f"samples must be a positive integer, got {inp.samples!r}.")
+    # The Bayesian minimum runs first so zero and negative counts also name it (exit 2).
+    if inp.method == "bayesian" and inp.samples < MIN_POSTERIOR_SAMPLES:
+        raise UsageOptionError(
+            f"samples={inp.samples:,} is below the minimum of {MIN_POSTERIOR_SAMPLES:,} "
+            "posterior draws; fewer draws make probabilities and credible intervals too "
+            "noisy to decide on."
+        )
     if inp.samples <= 0:
         raise ValueError("samples must be positive.")
     if not _is_integer(inp.random_seed) or inp.random_seed < 0:
