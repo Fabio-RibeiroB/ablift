@@ -1,12 +1,14 @@
 """Every command loads `[tool.ablift]` from ./pyproject.toml through one validator (#256)."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from ablift.cli import cli
+from ablift.cli_config import _CONFIG_KEY_TYPES
 
 CSV = "variant,visitors,conversions\ncontrol,1000,40\nv1,1000,52\n"
 JSON = {
@@ -167,3 +169,20 @@ def test_no_config_lets_output_replace_the_unread_pyproject(project, command):
     result, path = run(project, "[tool.ablift]\n", args)
     assert result.exit_code == 0, result.output
     assert json.loads(Path(path).read_text(encoding="utf-8"))["schema_version"]
+
+
+def test_unknown_key_suggests_the_close_match(project):
+    body = '[tool.ablift]\nmethd = "fixed"\nbogus_zzz = 1\n'
+    result, path = run(project, body, COMMANDS["analyze-csv"])
+    assert_config_error(result, path, "'methd' (did you mean 'method'?)")
+    assert "'bogus_zzz'" in result.output
+    assert "'bogus_zzz' (did you mean" not in result.output
+
+
+def test_docs_list_exactly_the_accepted_keys():
+    assert DOCUMENTED_KEYS == _CONFIG_KEY_TYPES
+    docs = (Path(__file__).parents[1] / "docs" / "inputs.md").read_text(encoding="utf-8")
+    paragraph = docs.split("The keys and the value types they take are ")[1].split(". Each value")[
+        0
+    ]
+    assert set(re.findall(r"`(\w+)`", paragraph)) == set(_CONFIG_KEY_TYPES)

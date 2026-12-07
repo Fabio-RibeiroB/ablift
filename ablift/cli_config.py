@@ -9,6 +9,7 @@ import math
 import sys
 import tomllib
 from collections.abc import Callable, Sequence
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
@@ -315,8 +316,12 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
         raise fail(f"'tool.ablift' must be a table, got {_toml_type(config)}")
     unknown = sorted(set(config) - set(_CONFIG_KEY_TYPES))
     if unknown:
+        named = []
+        for key in unknown:
+            close = get_close_matches(key, _CONFIG_KEY_TYPES, n=1)
+            named.append(f"{key!r} (did you mean {close[0]!r}?)" if close else repr(key))
         raise fail(
-            f"[tool.ablift] has unknown key(s) {', '.join(map(repr, unknown))} "
+            f"[tool.ablift] has unknown key(s) {', '.join(named)} "
             f"(expected any of: {', '.join(_CONFIG_KEY_TYPES)})"
         )
     for key, value in config.items():
