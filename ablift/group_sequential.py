@@ -473,11 +473,17 @@ _COMPARISON_NUMBERS = {
     "alpha_spent",
     "z",
     "repeated_p_value",
-    "p_value",
     "absolute_lift",
 }
 _COMPARISON_INTERVAL = {"ci_low", "ci_high", "running_ci_low", "running_ci_high"}  # or null
-_COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "critical_value", "significant"}
+# p_value and significant are both null for an ARPU arm with fewer than 2 visitors (#243).
+_COMPARISON_FIELDS = {
+    *_COMPARISON_NUMBERS,
+    *_COMPARISON_INTERVAL,
+    "critical_value",
+    "p_value",
+    "significant",
+}
 
 
 def _information(visitors: dict[str, int], control: str, treatment: str) -> float:
@@ -659,7 +665,8 @@ class GroupSequentialHistory(LookHistory):
         A treatment that crossed its boundary at an earlier look stays significant: the design
         rejects H0 at the first crossing. ``raw_p_value`` is the smallest repeated p-value over
         the looks so far and ``p_value`` its Bonferroni adjustment, so ``significant`` is
-        ``raw_p_value <= alpha_per_comparison``.
+        ``raw_p_value <= alpha_per_comparison``. A comparison with no z-statistic (an ARPU arm
+        with fewer than 2 visitors) has no p-value or verdict; the ledger records it as z = 0.
         """
         m = len(comparisons)
         for comp in comparisons:
@@ -672,6 +679,8 @@ class GroupSequentialHistory(LookHistory):
                 final=self.final,
             )
             self._own_p[comp.treatment] = own
+            if comp.test_statistic is None:
+                continue
             raw = min([own, *self._earlier(comp.treatment, "repeated_p_value")])
             comp.raw_p_value = raw
             comp.p_value = raw if correction == "none" else min(1.0, raw * m)
@@ -922,18 +931,24 @@ def _look_problem(look: Any, number: int, arms_expected: list[str]) -> str | Non
         if (
             not isinstance(comp, dict)
             or set(comp) != _COMPARISON_FIELDS
-            or not isinstance(comp["significant"], bool)
+            or not (
+                (comp["p_value"] is None and comp["significant"] is None)
+                or (
+                    _is_number(comp["p_value"])
+                    and 0 <= comp["p_value"] <= 1
+                    and isinstance(comp["significant"], bool)
+                )
+            )
             or not all(_is_number(comp[k]) for k in _COMPARISON_NUMBERS)
             or not all(comp[k] is None or _is_number(comp[k]) for k in _COMPARISON_INTERVAL)
             or not (comp["critical_value"] is None or _is_number(comp["critical_value"]))
             or not 0 <= comp["alpha_spent"] < 1
             or not 0 <= comp["repeated_p_value"] <= 1
-            or not 0 <= comp["p_value"] <= 1
         ):
             return (
                 f".comparisons.{name} must hold numeric {', '.join(sorted(_COMPARISON_NUMBERS))} "
-                "(alpha_spent and p-values in [0, 1]), critical_value as a number or null, "
-                f"{', '.join(sorted(_COMPARISON_INTERVAL))} as numbers or null, and significant "
-                "true or false."
+                "(alpha_spent and repeated_p_value in [0, 1]), critical_value as a number or "
+                f"null, {', '.join(sorted(_COMPARISON_INTERVAL))} as numbers or null, and "
+                "p_value in [0, 1] with significant true or false, or both null."
             )
     return None

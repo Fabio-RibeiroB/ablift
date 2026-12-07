@@ -11,7 +11,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -97,7 +97,10 @@ def _write_text(path: str, content: str) -> None:
 
 
 def _write_outputs(
-    writes: list[tuple[str, str]], guard: AbstractContextManager[None] | None = None
+    writes: list[tuple[str, str]],
+    guard: AbstractContextManager[None] | None = None,
+    *,
+    atomic: Container[str] = (),
 ) -> None:
     """Write each ``(path, content)`` pair, where ``'-'`` means stdout.
 
@@ -105,7 +108,8 @@ def _write_outputs(
     its target, and only when all of them are ready are they moved into place. A failed write
     (a full disk, a bad path) therefore leaves every existing file unchanged. Targets that are
     not regular files, such as ``/dev/null``, are written in place: renaming over them would
-    replace the device instead of writing to it. Stdout is written last.
+    replace the device instead of writing to it. Stdout is written last. A path in ``atomic``
+    is never written in place: if it cannot be replaced atomically, nothing is written.
 
     ``guard`` is entered once everything is staged and held while the files change; if entering
     it raises, nothing is written.
@@ -121,7 +125,9 @@ def _write_outputs(
             out = Path(path)
             target = Path(os.path.realpath(out)) if out.is_symlink() else out
             tmp = (
-                None if target.exists() and not target.is_file() else _stage(path, target, content)
+                None
+                if target.exists() and not target.is_file()
+                else _stage(path, target, content, in_place_ok=path not in atomic)
             )
             if tmp is None:
                 in_place.append((path, target, content))
@@ -164,12 +170,13 @@ def _reject_path_clashes(paths: list[tuple[str, str | None]], *, reads_config: b
                 )
 
 
-def _stage(path: str, target: Path, content: str) -> Path | None:
+def _stage(path: str, target: Path, content: str, *, in_place_ok: bool) -> Path | None:
     """Write ``content`` to a new temp file beside ``target`` and return it.
 
-    Returns None when the directory refuses a temp file but ``target`` is an existing file,
-    which is then written in place as before. The temp file takes ``target``'s permissions, or
-    the umask default of a plain ``open()`` for a new file.
+    Returns None when the directory refuses a temp file but ``target`` is an existing file the
+    user may write and ``in_place_ok``, which is then written in place as before. The temp
+    file takes ``target``'s permissions, or the umask default of a plain ``open()`` for a new
+    file.
     """
     with _write_errors(path):
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -187,9 +194,14 @@ def _stage(path: str, target: Path, content: str) -> Path | None:
                 os.chmod(tmp, mode)
         except PermissionError:
             tmp.unlink(missing_ok=True)
-            if mode is not None and os.access(target, os.W_OK):
-                return None
-            raise
+            if mode is None or not os.access(target, os.W_OK):
+                raise
+            if not in_place_ok:
+                raise click.ClickException(
+                    f"Could not write {path}: its directory does not allow a temporary file, so "
+                    "it cannot be replaced atomically. Nothing was written."
+                ) from None
+            return None
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -230,7 +242,10 @@ def _emit_analysis(
     if history is not None:
         assert state_json is not None
         writes.append((history.path, state_json))
-    _write_outputs(writes, history.unchanged() if history is not None else None)
+    if history is None:
+        _write_outputs(writes)
+    else:
+        _write_outputs(writes, history.unchanged(), atomic={history.path})
 
 
 def _reject_report_on_json_stdout(output_path: str | None, report_path: str | None) -> None:
@@ -980,6 +995,14 @@ def analyze(
 
     def load_history() -> LookHistory:
         assert state_path is not None
+        # A new file starts a new ledger, so a mistyped or unmounted directory must not.
+        # A symlink is followed, as the write follows it.
+        target = os.path.realpath(state_path) if os.path.islink(state_path) else state_path
+        folder = os.path.dirname(target) or "."
+        if not os.path.isdir(folder):
+            raise ValueError(
+                f"Could not use state file {state_path}: directory {folder} does not exist."
+            )
         if effective_method == "group-sequential":
             from .group_sequential import GroupSequentialHistory
 

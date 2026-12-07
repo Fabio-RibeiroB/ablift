@@ -92,10 +92,7 @@ class BayesianLookHistory(LookHistory):
 
     def _arm_changes(self, inp: AnalysisInput) -> str | None:
         """How this look's arms differ from the first recorded look's, or None."""
-        from .table import variant_name  # here: table imports numpy, this module stays light
-
-        # Re-read as input names are: ablift 0.8.0 recorded JSON names unstripped.
-        recorded = {variant_name(name) for name in self.looks[0]["visitors"]}
+        recorded = set(self.looks[0]["visitors"])
         control = next(v.name for v in inp.variants if v.is_control)
         if control in recorded:
             return treatments_mismatch(recorded - {control}, inp)

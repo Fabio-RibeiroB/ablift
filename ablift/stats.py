@@ -786,8 +786,11 @@ def check_arpu_precision(control: VariantInput, treatment: VariantInput, label: 
     real difference became p = 0 with a zero-width interval. Constant arms (every user paid
     0.70 vs 0.80) keep zero variance: there the standard error rounding could add is negligible
     beside the difference. Equal means give no such scale, so a variance both arms may hide
-    is rejected there too.
+    is rejected there too. A pair with a one-visitor arm is never tested (issue #243), so
+    there is no standard error for the hidden variance to fake and nothing to reject.
     """
+    if control.visitors < 2 or treatment.visitors < 2:
+        return
     hidden = sum(_hidden_arpu_variance(v) / v.visitors for v in (control, treatment))
     if hidden == 0.0:
         return

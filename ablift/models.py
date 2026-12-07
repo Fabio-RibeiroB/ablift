@@ -271,6 +271,9 @@ class ComparisonResult:
     ratio_components: RatioComponents | None = None
     # The quantile level compared (0.95 for a p95); None unless metric is 'quantile'.
     quantile: float | None = None
+    # Why the test fields are null when the comparison is not tested (issue #243); as
+    # InteractionContrast.null_reason.
+    null_reason: str | None = None
 
 
 @dataclass

@@ -265,3 +265,45 @@ def test_release_pins_readme_links_to_the_tag() -> None:
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     pin_step = workflow.index("scripts/pin_readme_links.py")
     assert pin_step < workflow.index("uv build"), "pin the README before building"
+
+
+SKILL = ROOT / "skills" / "ablift" / "SKILL.md"
+
+
+def test_state_lock_file_is_on_every_agent_surface() -> None:
+    """`--state` leaves a hidden file behind, so agents must be told it is expected."""
+    from ablift.schemas import (
+        build_bayesian_state_schema,
+        build_group_sequential_state_schema,
+        build_sequential_state_schema,
+    )
+
+    for path in [ROOT / "docs" / "agents.md", ROOT / "docs" / "methods.md", SKILL]:
+        assert ".<name>.lock" in path.read_text(encoding="utf-8"), path.name
+    for build in (
+        build_sequential_state_schema,
+        build_group_sequential_state_schema,
+        build_bayesian_state_schema,
+    ):
+        assert ".<name>.lock" in build()["description"], build.__name__
+
+
+def test_every_risk_flag_is_documented_for_agents() -> None:
+    """A flag an agent has never heard of is one it ignores."""
+    flags = {
+        flag
+        for path in (ROOT / "ablift").glob("*.py")
+        for flag in re.findall(r'flags\.append\(\s*"([a-z_]+)"', path.read_text(encoding="utf-8"))
+    }
+    assert {"srm_detected", "blank_outcomes", "pre_trend_violation"} <= flags
+    agents = (ROOT / "docs" / "agents.md").read_text(encoding="utf-8")
+    missing = sorted(f for f in flags if f"`{f}`" not in agents)
+    assert not missing, f"docs/agents.md does not name these risk flags: {missing}"
+
+
+def test_every_schema_name_is_listed_for_agents() -> None:
+    from ablift.cli import SCHEMA_NAMES
+
+    agents = (ROOT / "docs" / "agents.md").read_text(encoding="utf-8")
+    missing = [n for n in SCHEMA_NAMES if f"ablift schema {n}\n" not in agents]
+    assert not missing, f"docs/agents.md schema list is missing: {missing}"

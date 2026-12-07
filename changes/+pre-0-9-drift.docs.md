@@ -1,0 +1,1 @@
+`docs/agents.md` now states the exit-code rule once (1 for value, data and state errors, 2 for command-line invocation errors) and lists the checks that do not follow it yet. The agent docs, skill and schema descriptions also cover the `.<name>.lock` file beside `--state`, the `group-sequential-state` schema, and which runs accept `--random-seed` and `--recommend`.

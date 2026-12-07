@@ -319,8 +319,9 @@ class FixedHorizonArpuTests(unittest.TestCase):
             )
         )
         comp = single.comparisons[0]
-        self.assertEqual(comp.p_value, 1.0)
-        self.assertFalse(comp.significant)
+        self.assertIsNone(comp.p_value)
+        self.assertIsNone(comp.significant)
+        self.assertIn("insufficient_arpu_variance", single.risk_flags)
         self.assertIsNone(comp.ci_low)
         self.assertIsNone(comp.degrees_of_freedom)
 

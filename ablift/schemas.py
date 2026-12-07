@@ -109,8 +109,16 @@ def _sequential_look_schema() -> dict[str, Any]:
                     "properties": {
                         "e_value": {"type": "number", "minimum": 0},
                         "running_max_e_value": {"type": "number", "minimum": 0},
-                        "p_value": {"type": "number", "minimum": 0, "maximum": 1},
-                        "significant": {"type": "boolean"},
+                        "p_value": {
+                            "type": ["number", "null"],
+                            "minimum": 0,
+                            "maximum": 1,
+                            "description": (
+                                "Null, with significant, for an ARPU arm with fewer than 2 "
+                                "visitors: no variance estimate, so no test."
+                            ),
+                        },
+                        "significant": {"type": ["boolean", "null"]},
                         "absolute_lift": {"type": "number"},
                         "sequential_tau": {
                             "type": "number",
@@ -354,8 +362,16 @@ def _group_sequential_look_schema() -> dict[str, Any]:
                             "maximum": 1,
                             "description": "This look's own repeated p-value, unadjusted.",
                         },
-                        "p_value": {"type": "number", "minimum": 0, "maximum": 1},
-                        "significant": {"type": "boolean"},
+                        "p_value": {
+                            "type": ["number", "null"],
+                            "minimum": 0,
+                            "maximum": 1,
+                            "description": (
+                                "Null, with significant, for an ARPU arm with fewer than 2 "
+                                "visitors: no variance estimate, so no test."
+                            ),
+                        },
+                        "significant": {"type": ["boolean", "null"]},
                         "absolute_lift": {"type": "number"},
                         "ci_low": interval,
                         "ci_high": interval,
@@ -811,6 +827,17 @@ def _comparison_result_schema() -> dict[str, Any]:
                     "quantiles."
                 ),
             },
+            "null_reason": {
+                "type": ["string", "null"],
+                "description": (
+                    "Why the comparison is not tested: an ARPU arm (control or treatment) has "
+                    "fewer than 2 visitors, so there is no variance estimate. p_value, "
+                    "raw_p_value, test_statistic, significant and the interval are then null "
+                    "(read as cannot estimate, never as no effect), and risk_flags holds "
+                    "insufficient_arpu_variance. Fixed, sequential and group-sequential only; "
+                    "null when the comparison is tested, and always null for Bayesian."
+                ),
+            },
         },
         "required": [
             "treatment",
@@ -841,6 +868,7 @@ def _comparison_result_schema() -> dict[str, Any]:
             "sequential_tau",
             "ratio_components",
             "quantile",
+            "null_reason",
         ],
         "additionalProperties": False,
     }
@@ -2201,8 +2229,9 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "items": {"type": "string"},
                 "description": (
                     "Experiment and data-quality risk flags (always present, possibly empty, even when "
-                    "recommendation is null). Flags meaning the data is broken, such as "
-                    "'srm_detected', 'covariate_imbalance' and 'covariate_leakage_suspected' "
+                    "recommendation is null). Flags meaning the data is broken, namely "
+                    "'srm_detected', 'stratum_srm_detected', 'duplicate_units', "
+                    "'cross_arm_units', 'covariate_imbalance' and 'covariate_leakage_suspected' "
                     "(a CUPED covariate copies the outcome, or the covariates explain at least "
                     "99% of its variance, as a value measured after assignment would), make an "
                     "opted-in recommendation 'investigate_data_quality' and fail --aa."
@@ -2880,7 +2909,8 @@ def build_sequential_state_schema() -> dict[str, Any]:
             "The file 'ablift analyze --method sequential --state PATH' reads and rewrites: the "
             "experiment's configuration from its first look, and every look since. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
-            "schema_version."
+            "schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {
@@ -2974,7 +3004,8 @@ def build_group_sequential_state_schema() -> dict[str, Any]:
             "The file 'ablift analyze --method group-sequential --state PATH' reads and "
             "rewrites: the experiment's configuration and plan from its first look, and every "
             f"look since. Versioned by state_schema_version ({STATE_SCHEMA_VERSION!r}), "
-            "separately from the output schema_version."
+            "separately from the output schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {
@@ -3066,7 +3097,8 @@ def build_bayesian_state_schema() -> dict[str, Any]:
             "entry per distinct look at the experiment. A run is flagged "
             "'bayesian_repeated_looks' once it holds a look with another input_hash. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
-            "schema_version."
+            "schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {
