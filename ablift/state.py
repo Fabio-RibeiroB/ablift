@@ -97,9 +97,10 @@ def _locked(path: str) -> Iterator[None]:
     """Hold an exclusive advisory lock on ``.<name>.lock`` beside the file ``path`` names.
 
     A symlinked ``path`` is followed, as the write follows it, so every route to one state file
-    takes the same lock. The lock file stays: deleting it would let a run waiting on the old file race a new one.
-    A directory that refuses the lock file (read-only, with ``path`` itself writable) gets no
-    lock, and the unchanged check alone guards the write.
+    takes the same lock. The lock file stays: deleting it would let a run waiting on the old
+    file race a new one. A lock file that cannot be opened (another user's, say) means no lock,
+    and the unchanged check alone guards the write. A read-only directory never gets this far:
+    the write cannot stage its temporary file there.
     """
     real = os.path.realpath(path)
     lock_path = os.path.join(os.path.dirname(real), f".{os.path.basename(real)[:100]}.lock")
@@ -257,7 +258,7 @@ class LookHistory:
         except ValueError as exc:
             raise StateError(f"Could not read state file {path}: {exc}") from exc
         cls._validate_data(data, path)
-        history = cls(path, data)
+        history = cls(path, _with_stripped_names(data))
         history._read_text = text
         return history
 
@@ -607,6 +608,36 @@ class LookHistory:
         return json.dumps(data, indent=2) + "\n"
 
 
+def _with_stripped_names(data: dict[str, Any]) -> dict[str, Any]:
+    """A validated ledger with its variant names read as the parser now reads input names.
+
+    0.8.0 recorded names with their surrounding whitespace; input names are now stripped
+    (``table.variant_name``, which would import numpy here). A ledger in which two names would
+    merge keeps them as recorded.
+    """
+    clashed = False
+
+    def keyed(names: dict[str, Any]) -> dict[str, Any]:
+        nonlocal clashed
+        out = {name.strip(): value for name, value in names.items()}
+        clashed = clashed or len(out) != len(names)
+        return out
+
+    out = dict(data)
+    if "control_variant" in out:
+        out["control_variant"] = out["control_variant"].strip()
+    if "treatments" in out:
+        out["treatments"] = list(keyed(dict.fromkeys(out["treatments"])))
+    if "sequential_tau" in out:
+        out["sequential_tau"] = keyed(out["sequential_tau"])
+        out["sequential_tau_explicit"] = [n.strip() for n in out["sequential_tau_explicit"]]
+    out["looks"] = [
+        {k: keyed(v) if k in ("arms", "comparisons", "visitors") else v for k, v in look.items()}
+        for look in out["looks"]
+    ]
+    return data if clashed else out
+
+
 def _count(variant: Any, field: str) -> int | float:
     value = getattr(variant, field)
     if field in ("visitors", "conversions"):
@@ -751,6 +782,39 @@ def _validate(data: Any, path: str) -> None:
             f"sequential_tau must have an entry for exactly the treatments compared at any "
             f"look ({', '.join(sorted(compared))}), not {', '.join(sorted(taus)) or 'none'}."
         )
+    # A pinned tau came from a look that ran with it, and every unforced look after that one
+    # reused it: only a forced look may change tau.
+    for name, pinned in taus.items():
+        if pinned is None:
+            continue
+        ran: list[tuple[int, float, bool]] = [
+            (i, look["comparisons"][name]["sequential_tau"], look["forced"])
+            for i, look in enumerate(data["looks"])
+            if name in look["comparisons"]
+        ]
+        matching = [i for i, tau, _ in ran if tau == pinned]
+        if not matching:
+            raise fail(f"sequential_tau {pinned!r} for {name} is not the tau of any look.")
+        # The default follows the rates alone, so a look too sparse to pin it can share the
+        # value a later look pinned. Only an explicit tau pins at a sparse look.
+        first = next((i for i in matching if not _is_sparse(data["looks"][i], name)), matching[0])
+        for i, tau, forced in ran:
+            if i > first and not forced and tau != pinned:
+                raise fail(
+                    f"looks[{i}].comparisons.{name}.sequential_tau is {tau!r}, but the look is "
+                    f"not forced and {name}'s tau was pinned at {pinned!r} by looks[{first}]."
+                )
+
+
+def _is_sparse(look: dict[str, Any], treatment: str) -> bool:
+    """``frequentist._is_sparse_table`` on a recorded look's counts (kept light)."""
+    [control] = set(look["arms"]) - set(look["comparisons"])
+    c, t = look["arms"][control], look["arms"][treatment]
+    if "conversions" not in c or "conversions" not in t:
+        return False
+    n1, n2 = c["visitors"], t["visitors"]
+    pooled = (c["conversions"] + t["conversions"]) / max(n1 + n2, 1)
+    return min(n1, n2) * min(pooled, 1.0 - pooled) < 5.0
 
 
 def _look_problem(look: Any, number: int) -> str | None:
