@@ -239,3 +239,30 @@ def test_arpu_error_suggests_more_digits_when_shortfall_is_tiny():
     result = _analyze(payload, "--method", "fixed")
     _assert_clean_failure(result, "significant digits")
     assert "1000 users" in result.output
+
+
+# --- #233: a repeated JSON key used to resolve silently to its last value ---
+
+
+def test_analyze_rejects_duplicate_top_level_key():
+    raw = json.dumps(BASE)[:-1] + ', "variants": []}'
+    _assert_clean_failure(_analyze(raw), "Duplicate JSON key 'variants'")
+
+
+def test_analyze_rejects_duplicate_nested_key():
+    raw = json.dumps(BASE).replace('"conversions": 50', '"conversions": 50, "conversions": 1')
+    _assert_clean_failure(_analyze(raw), "Duplicate JSON key 'conversions'")
+
+
+def test_srm_rejects_duplicate_key():
+    raw = '{"observed": [500, 500], "observed": [1, 999]}'
+    _assert_clean_failure(_run(["srm", "--input", "-"], stdin=raw), "Duplicate JSON key 'observed'")
+
+
+def test_state_file_with_duplicate_key_fails_cleanly(tmp_path: Path):
+    state = tmp_path / "s.json"
+    state.write_text('{"a": 1, "a": 2}')
+    result = _run(
+        ["analyze", "-", "--method", "sequential", "--state", str(state)], stdin=json.dumps(BASE)
+    )
+    _assert_clean_failure(result, "Duplicate JSON key 'a'")

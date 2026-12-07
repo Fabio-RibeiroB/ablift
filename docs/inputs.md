@@ -104,6 +104,8 @@ Internal field meanings:
 
 ## JSON input
 
+Each key may appear only once in an object. A repeated key at any depth exits `1` with an error naming the key, in `analyze` input, `srm --input`, `duration --input` and `--state` files, so a concatenated or templated payload is never read with only its last copy.
+
 Top-level fields:
 - `experiment_name` (str)
 - `look_id` (optional non-empty str; CLI `--look-id`): caller-supplied identifier for this look, echoed in `analysis_settings.look_id` and excluded from `analysis_settings.input_hash`. With `method: "fixed"`, adds `fixed_horizon_peeking` to `risk_flags`. With `method: "bayesian"` it adds no flag: `bayesian_repeated_looks` comes from the looks recorded in `--state` (see [Repeated Bayesian looks](methods.md#repeated-bayesian-looks))
