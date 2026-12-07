@@ -80,12 +80,12 @@ _CORRECTIONS = ("none", "bonferroni", "holm", "bh", "ebh")  # stats.CORRECTIONS,
 _COMPARISON_NUMBERS = {
     "e_value",
     "running_max_e_value",
-    "p_value",
     "absolute_lift",
     "sequential_tau",
 }
 _COMPARISON_INTERVAL = {"ci_low", "ci_high", "running_ci_low", "running_ci_high"}  # or null
-_COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "significant"}
+# p_value and significant are both null for an ARPU arm with fewer than 2 visitors (#243).
+_COMPARISON_FIELDS = {*_COMPARISON_NUMBERS, *_COMPARISON_INTERVAL, "p_value", "significant"}
 
 # A pinned default tau more than this factor away from the current look's default, either way,
 # is flagged stale_sequential_tau.
@@ -797,19 +797,25 @@ def _look_problem(look: Any, number: int) -> str | None:
         if (
             not isinstance(comp, dict)
             or set(comp) != _COMPARISON_FIELDS
-            or not isinstance(comp["significant"], bool)
+            or not (
+                (comp["p_value"] is None and comp["significant"] is None)
+                or (
+                    _is_number(comp["p_value"])
+                    and 0 <= comp["p_value"] <= 1
+                    and isinstance(comp["significant"], bool)
+                )
+            )
             or not all(_is_number(comp[k]) for k in _COMPARISON_NUMBERS)
             or not all(comp[k] is None or _is_number(comp[k]) for k in _COMPARISON_INTERVAL)
             or comp["sequential_tau"] < 0
             or comp["e_value"] < 0
             or comp["running_max_e_value"] < 0
-            or not 0 <= comp["p_value"] <= 1
         ):
             return (
                 f".comparisons.{name} must hold numeric {', '.join(sorted(_COMPARISON_NUMBERS))} "
-                "(e-values and sequential_tau >= 0, p_value in [0, 1]), "
-                f"{', '.join(sorted(_COMPARISON_INTERVAL))} as numbers or null, and significant "
-                "true or false."
+                "(e-values and sequential_tau >= 0), "
+                f"{', '.join(sorted(_COMPARISON_INTERVAL))} as numbers or null, and p_value in "
+                "[0, 1] with significant true or false, or both null."
             )
         if comp["running_max_e_value"] < comp["e_value"]:
             return f".comparisons.{name}.running_max_e_value must be at least its e_value."

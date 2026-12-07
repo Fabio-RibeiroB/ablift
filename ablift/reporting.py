@@ -917,6 +917,8 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
                 f"  - Significant now: `{comp.significant}`",
             ]
         )
+    if comp.null_reason is not None:
+        lines.append(f"  - Not tested: {comp.null_reason}.")
 
     return lines
 

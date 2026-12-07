@@ -995,41 +995,37 @@ def _recommend(
         f" Excluded due to guardrail failure: {', '.join(excluded)}." if excluded else ""
     )
 
+    # An ARPU arm with fewer than 2 visitors (or facing such a control) has no variance
+    # estimate, so it neither decides nor blocks a decision in any method (issue #243).
+    control_arm, treatment_arms = _split_arms(inp.variants)
+    undecidable = (
+        {t.name for t in treatment_arms if control_arm.visitors < 2 or t.visitors < 2}
+        if inp.primary_metric == "arpu" and not _has_cuped(inp.variants)
+        else set()
+    )
+    undecided = [c.treatment for c in eligible if c.treatment in undecidable]
+    eligible = [c for c in eligible if c.treatment not in undecidable]
+    if undecided:
+        excluded_note += f" Not decided (fewer than 2 visitors per arm): {', '.join(undecided)}."
+    undecided_flags = ["insufficient_arpu_variance"] if undecided else []
+    if not eligible:
+        return Recommendation(
+            action="continue_collecting_data",
+            rationale=f"ARPU variance cannot be estimated for any treatment.{excluded_note}",
+            evidence=DecisionEvidence("rule", None),
+            next_best_action="Collect at least 2 visitors per arm before making a decision.",
+            risk_flags=(["some_variants_guardrail_failure"] if excluded else []) + undecided_flags,
+        )
+
     if inp.method == "bayesian":
         assert inp.decision_policy.thresholds is not None
         prob_threshold = inp.decision_policy.thresholds.bayes_prob_beats_control
-        control_arm, treatment_arms = _split_arms(inp.variants)
         loss_threshold = expected_loss_cutoff(inp, control_arm)
-        arpu_no_cuped = inp.primary_metric == "arpu" and not _has_cuped(inp.variants)
-        single_visitor_treatments = {
-            t.name for t in treatment_arms if arpu_no_cuped and t.visitors < 2
-        }
-        if arpu_no_cuped and control_arm.visitors < 2:
-            leading_prob = max(
-                (
-                    c.probability_beats_control
-                    for c in eligible
-                    if c.probability_beats_control is not None
-                ),
-                default=0.5,
-            )
-            risk_flags = ["some_variants_guardrail_failure"] if excluded else []
-            return Recommendation(
-                action="continue_collecting_data",
-                rationale=(
-                    "Control arm has fewer than 2 visitors, so ARPU variance cannot be "
-                    f"estimated for a ship decision.{excluded_note}"
-                ),
-                evidence=DecisionEvidence("probability_beats_control", float(leading_prob)),
-                next_best_action="Collect at least 2 visitors per arm before making a decision.",
-                risk_flags=[*risk_flags, "insufficient_arpu_variance"],
-            )
 
         qualifying_winners = [
             c
             for c in eligible
-            if c.treatment not in single_visitor_treatments
-            and c.probability_beats_control is not None
+            if c.probability_beats_control is not None
             and c.expected_loss is not None
             and c.probability_beats_control > 0.5
             and c.probability_beats_control >= prob_threshold
@@ -1072,8 +1068,7 @@ def _recommend(
         qualifying_losers = [
             c
             for c in eligible
-            if c.treatment not in single_visitor_treatments
-            and c.probability_beats_control is not None
+            if c.probability_beats_control is not None
             and c.expected_loss is not None
             and c.probability_beats_control < 0.5
             and c.probability_beats_control <= (1.0 - prob_threshold)
@@ -1120,9 +1115,7 @@ def _recommend(
             ),
             default=0.5,
         )
-        risk_flags = ["some_variants_guardrail_failure"] if excluded else []
-        if single_visitor_treatments:
-            risk_flags.append("insufficient_arpu_variance")
+        risk_flags = (["some_variants_guardrail_failure"] if excluded else []) + undecided_flags
         if loss_threshold is None:
             return Recommendation(
                 action="continue_collecting_data",
@@ -1239,5 +1232,6 @@ def _recommend(
             "no matter how often you look."
         ),
         risk_flags=(["some_variants_significantly_worse"] if losers else [])
-        + (["some_variants_guardrail_failure"] if excluded else []),
+        + (["some_variants_guardrail_failure"] if excluded else [])
+        + undecided_flags,
     )

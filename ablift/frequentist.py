@@ -266,9 +266,14 @@ def _frequentist_comparisons(
         # these do not, so there is no consistent interval: treat the control as unbounded.
         c_den_se = math.inf
     out: list[ComparisonResult] = []
+    untested: dict[str, str] = {}
     for treatment in treatments:
         t_mean, t_var, t_n = moments(treatment)
         diff = t_mean - c_mean
+        # Below 2 units an ARPU arm has no variance estimate, so no test (issue #243).
+        no_variance = cuped_arms is None and metric == "arpu" and (c_n < 2 or t_n < 2)
+        if no_variance:
+            untested[treatment.name] = _no_variance_reason(control, treatment)
         cov, c_spread = -c_cov, 0.0
         if cuped_arms is not None:
             cov += cuped_arms[treatment.name].control_cov
@@ -278,9 +283,9 @@ def _frequentist_comparisons(
             exact = False
             if cuped_arms is None and metric == "conversion_rate":
                 se = sequential_conversion_se(control.conversions, c_n, treatment.conversions, t_n)
-            elif cuped_arms is None and metric == "arpu" and (c_n < 2 or t_n < 2):
-                # The variance cannot be estimated; se=0 makes the mSPRT report "no evidence"
-                # rather than certainty.
+            elif no_variance:
+                # No p-value; se=0 gives e = 1, "no evidence", for the correction family and
+                # the --state ledger.
                 se = 0.0
             else:
                 # The variance of the difference (a ratio's variance is already per estimator).
@@ -311,6 +316,7 @@ def _frequentist_comparisons(
                         se,
                         exact,
                         critical_values[treatment.name],
+                        no_variance,
                     )
                 )
                 continue
@@ -361,7 +367,9 @@ def _frequentist_comparisons(
                     c_mean,
                     t_mean,
                     # Always-valid p-value; _apply_correction adjusts it and sets the verdict.
-                    raw_p_value=min(1.0, 1.0 / e_val) if e_val > 0 else 1.0,
+                    raw_p_value=None
+                    if no_variance
+                    else (min(1.0, 1.0 / e_val) if e_val > 0 else 1.0),
                     e_value=float(e_val),
                     ci_low=ci_low,
                     ci_high=ci_high,
@@ -429,7 +437,7 @@ def _frequentist_comparisons(
                 metric,
                 c_mean,
                 t_mean,
-                raw_p_value=float(raw_p),
+                raw_p_value=float(raw_p) if raw_p is not None else None,
                 test_statistic=float(stat) if stat is not None else None,
                 degrees_of_freedom=float(df) if df is not None else None,
                 ci_low=float(ci[0]) if ci is not None else None,
@@ -439,9 +447,21 @@ def _frequentist_comparisons(
                 quantile=inp.quantile if metric == "quantile" else None,
             )
         )
+    for comp in out:
+        comp.null_reason = untested.get(comp.treatment)
     if inp.method != "group-sequential":
         _apply_correction(out, correction, inp.alpha, sequential=inp.method == "sequential")
     return out
+
+
+def _no_variance_reason(control: VariantInput, treatment: VariantInput) -> str:
+    """``null_reason`` for an ARPU comparison with an arm under 2 visitors (issue #243)."""
+    names = [repr(v.name) for v in (control, treatment) if v.visitors < 2]
+    subject = f"arm {names[0]} has" if len(names) == 1 else f"arms {' and '.join(names)} have"
+    return (
+        f"{subject} fewer than 2 visitors, so ARPU variance cannot be estimated and the "
+        "comparison is not tested (insufficient_arpu_variance)"
+    )
 
 
 def _group_sequential_comparison(
@@ -453,11 +473,13 @@ def _group_sequential_comparison(
     se: float,
     exact: bool,
     critical: float,
+    no_variance: bool,
 ) -> ComparisonResult:
     """This look's z-statistic and repeated confidence interval; no verdict yet.
 
     With no variance (``se`` 0) there is no evidence (z = 0), and an interval only when the
-    difference is known exactly, as in the mSPRT.
+    difference is known exactly, as in the mSPRT. With no variance estimate at all
+    (``no_variance``) there is no z-statistic, so no p-value follows.
     """
     diff = t_mean - c_mean
     z = diff / se if se > 0.0 else 0.0
@@ -473,7 +495,7 @@ def _group_sequential_comparison(
         metric,
         c_mean,
         t_mean,
-        test_statistic=float(z),
+        test_statistic=None if no_variance else float(z),
         ci_low=float(ci[0]) if ci is not None else None,
         ci_high=float(ci[1]) if ci is not None else None,
     )
@@ -484,6 +506,8 @@ def _apply_correction(
 ) -> None:
     """Set each comparison's adjusted ``p_value`` and its ``significant`` verdict.
 
+    A comparison with no ``raw_p_value`` (no variance estimate) keeps a null ``p_value`` and
+    verdict; it stays in the family as p = 1 (e = 1), so the others' adjustment is unchanged.
     Fixed-horizon comparisons are significant when ``p_value <= alpha``. Sequential ones are
     decided on the e-values: ``e_threshold`` is the cut-off the procedure applied and
     ``significant`` is exactly ``e_value >= e_threshold`` (see ``e_value_threshold``), so an
@@ -504,15 +528,17 @@ def _apply_correction(
         else:  # bh and ebh coincide on the always-valid p-values min(1, 1/e)
             adjusted = e_bh_adjusted_p_values(e_values)
         for comp, e, p in zip(comparisons, e_values, adjusted, strict=True):
-            comp.p_value = float(p)
             comp.e_threshold = float(threshold)
-            comp.significant = bool(e >= threshold)
+            if comp.raw_p_value is not None:
+                comp.p_value = float(p)
+                comp.significant = bool(e >= threshold)
         return
     for comp, p in zip(
         comparisons, adjust_p_values(raw_p_values(comparisons), correction), strict=True
     ):
-        comp.p_value = float(p)
-        comp.significant = bool(p <= alpha)
+        if comp.raw_p_value is not None:
+            comp.p_value = float(p)
+            comp.significant = bool(p <= alpha)
 
 
 def _decide_on_e_values(
@@ -529,6 +555,8 @@ def _decide_on_e_values(
     """
     current = [c.e_value for c in comparisons]
     for comp in comparisons:
+        if comp.raw_p_value is None:
+            continue  # no variance estimate, so no p-value at any look (issue #243)
         e = e_values[comp.treatment]
         comp.e_value = e
         comp.raw_p_value = min(1.0, 1.0 / e) if e > 0 else 1.0
@@ -780,15 +808,16 @@ def welch_t_test_from_moments(
     n2: int,
     mean2: float,
     var2: float,
-) -> tuple[float, float | None, float | None, float]:
+) -> tuple[float | None, float | None, float | None, float]:
     """Welch's two-sample t-test from sample sizes, means, and sample variances.
 
-    Returns ``(raw_p_value, t_statistic, welch_satterthwaite_df, standard_error)``.
+    Returns ``(raw_p_value, t_statistic, welch_satterthwaite_df, standard_error)``. With fewer
+    than 2 units in an arm there is no variance estimate and so no test: the p-value is None.
     """
     diff = mean2 - mean1
 
     if n1 < 2 or n2 < 2:
-        return 1.0, None, None, 0.0
+        return None, None, None, 0.0
 
     v1 = var1 / n1
     v2 = var2 / n2

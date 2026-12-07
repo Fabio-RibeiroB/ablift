@@ -109,8 +109,16 @@ def _sequential_look_schema() -> dict[str, Any]:
                     "properties": {
                         "e_value": {"type": "number", "minimum": 0},
                         "running_max_e_value": {"type": "number", "minimum": 0},
-                        "p_value": {"type": "number", "minimum": 0, "maximum": 1},
-                        "significant": {"type": "boolean"},
+                        "p_value": {
+                            "type": ["number", "null"],
+                            "minimum": 0,
+                            "maximum": 1,
+                            "description": (
+                                "Null, with significant, for an ARPU arm with fewer than 2 "
+                                "visitors: no variance estimate, so no test."
+                            ),
+                        },
+                        "significant": {"type": ["boolean", "null"]},
                         "absolute_lift": {"type": "number"},
                         "sequential_tau": {
                             "type": "number",
@@ -354,8 +362,16 @@ def _group_sequential_look_schema() -> dict[str, Any]:
                             "maximum": 1,
                             "description": "This look's own repeated p-value, unadjusted.",
                         },
-                        "p_value": {"type": "number", "minimum": 0, "maximum": 1},
-                        "significant": {"type": "boolean"},
+                        "p_value": {
+                            "type": ["number", "null"],
+                            "minimum": 0,
+                            "maximum": 1,
+                            "description": (
+                                "Null, with significant, for an ARPU arm with fewer than 2 "
+                                "visitors: no variance estimate, so no test."
+                            ),
+                        },
+                        "significant": {"type": ["boolean", "null"]},
                         "absolute_lift": {"type": "number"},
                         "ci_low": interval,
                         "ci_high": interval,
@@ -811,6 +827,17 @@ def _comparison_result_schema() -> dict[str, Any]:
                     "quantiles."
                 ),
             },
+            "null_reason": {
+                "type": ["string", "null"],
+                "description": (
+                    "Why the comparison is not tested: an ARPU arm (control or treatment) has "
+                    "fewer than 2 visitors, so there is no variance estimate. p_value, "
+                    "raw_p_value, test_statistic, significant and the interval are then null "
+                    "(read as cannot estimate, never as no effect), and risk_flags holds "
+                    "insufficient_arpu_variance. Fixed, sequential and group-sequential only; "
+                    "null when the comparison is tested, and always null for Bayesian."
+                ),
+            },
         },
         "required": [
             "treatment",
@@ -841,6 +868,7 @@ def _comparison_result_schema() -> dict[str, Any]:
             "sequential_tau",
             "ratio_components",
             "quantile",
+            "null_reason",
         ],
         "additionalProperties": False,
     }

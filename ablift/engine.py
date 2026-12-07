@@ -353,8 +353,7 @@ def _validate_analysis_input(
     ):
         risk_flags.append("sparse_conversions")
     if (
-        inp.method == "bayesian"
-        and inp.primary_metric == "arpu"
+        inp.primary_metric == "arpu"
         and cuped_arms is None
         and any(v.visitors < 2 for v in (control, *treatments))
     ):
@@ -576,8 +575,7 @@ def _analyze(
         data_risk_flags.append("sparse_conversions")
 
     if (
-        inp.method == "bayesian"
-        and inp.primary_metric == "arpu"
+        inp.primary_metric == "arpu"
         and cuped_arms is None
         and any(v.visitors < 2 for v in (control, *treatments))
     ):
