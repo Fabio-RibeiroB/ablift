@@ -246,6 +246,11 @@ class EngineTests(unittest.TestCase):
         self.assertAlmostEqual(p_value, expected_p_value, places=10)
         self.assertAlmostEqual(unpooled_se, expected_unpooled_se, places=10)
 
+    def test_two_proportion_test_with_zero_variance_is_not_significant(self):
+        for x in (0, 1_000):
+            with self.subTest(rate=x / 1_000):
+                self.assertEqual(two_proportion_test(x, 1_000, x, 1_000), (1.0, 0.0, 0.0))
+
     def test_sequential_conversion_reaches_significance_for_clear_winner(self):
         payload = {
             "experiment_name": "exp",

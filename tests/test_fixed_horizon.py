@@ -156,6 +156,28 @@ class FixedHorizonConversionTests(unittest.TestCase):
         self.assertAlmostEqual(comp_v1.ci_low, float(ref_lo), places=10)
         self.assertAlmostEqual(comp_v1.ci_high, float(ref_hi), places=10)
 
+    def test_rare_events_at_huge_traffic_match_pooled_ztest(self):
+        # Pooled variances here are about 1e-21 and 1e-24, below any absolute floor (#241).
+        for n, x1, x2 in ((10**10, 10, 20), (10**12, 1_000, 2_000)):
+            with self.subTest(n=n, x1=x1, x2=x2):
+                payload = {
+                    "experiment_name": "rare",
+                    "method": "fixed",
+                    "primary_metric": "conversion_rate",
+                    "variants": [
+                        {"name": "control", "visitors": n, "conversions": x1, "is_control": True},
+                        {"name": "treatment", "visitors": n, "conversions": x2},
+                    ],
+                }
+                comp = analyze(parse_payload(payload)).comparisons[0]
+                ref_z, ref_p = proportions_ztest([x2, x1], [n, n])
+
+                assert comp.test_statistic is not None and comp.p_value is not None
+                self.assertAlmostEqual(comp.test_statistic, float(ref_z), places=9)
+                self.assertEqual(comp.significant, bool(ref_p <= 0.05))
+                if ref_p > 1e-15:
+                    self.assertAlmostEqual(comp.p_value, float(ref_p), places=10)
+
     def test_zero_conversion_edge_case(self):
         result = analyze(
             parse_payload(
