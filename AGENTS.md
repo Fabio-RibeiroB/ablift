@@ -9,7 +9,10 @@
 - **The caller chooses the method:** the method decides what every number means, so ablift must not choose it silently. `analyze` still falls back to `bayesian` for historical reasons; that fallback prints a deprecation warning on stderr and is removed in 1.0. Do not add new defaults that change what a number means. When unsure, point users to `sequential`, which stays valid at any look cadence.
 - **Every number says what it is:** intervals carry their level, and decision evidence says whether it is a posterior probability, a p-value, an e-value or a rule. One `--alpha` sets the level for every method.
 - **Two kinds of flags:** flags meaning assignment or data is broken (`srm_detected`, `stratum_srm_detected`, `covariate_imbalance`, `covariate_leakage_suspected`, `duplicate_units`, `cross_arm_units`) gate the recommendation and fail `--aa` in every method. Diagnostic flags (heavy tails, blank unit ids, peeking, few clusters) inform but never gate.
-- **Hardening merges first:** fixes that harden, label, and document existing methods merge ahead of new methods or metric types. New-feature PRs are welcome and stay open until their turn (reef R1 in `.voyager/NORTH_STAR.md`).
+- **Honest or nothing:** when ablift cannot compute a number honestly, it exits with a clear error or reports `null` with a `null_reason` or a risk flag. A plausible-looking wrong number, a requested adjustment that silently does nothing, and a raw Python traceback are all bugs.
+- **Features earn their place:** a feature ships because people running A/B tests need it, not because the method is interesting. Out of scope: web UI, hosted dashboards, warehouse connectors, experiment assignment and feature flagging.
+- **Fewer combinations:** when a new option does not fit a method or option combination, reject that combination with a clear error instead of wiring the option everywhere. Fixes to existing methods merge ahead of new methods, metric types and flags; new-feature PRs stay open until their turn.
+- **Lean runtime:** runtime dependencies are `click`, `numpy` and lazily imported `openpyxl`. `scipy` and `statsmodels` are test references only, and `pandas` stays out.
 
 ## Project map
 
@@ -68,7 +71,7 @@ Always use `uv` for Python commands.
 
 <important if="you are opening or reviewing a PR from an outside contributor">
 - Contributions and ideas are welcome at any stage. One issue per PR. A PR that settles an open design question (an issue labelled `needs-decision`) stays open until the maintainer decides on the issue.
-- Reviews check correctness and fit with the Scope section above and `.voyager/NORTH_STAR.md`, and say when a PR should wait rather than close. Only the maintainer merges.
+- Reviews check correctness and fit with the Scope section above, and say when a PR should wait rather than close. Only the maintainer merges.
 - Fork PRs run CI on GitHub; read `gh pr checks <n>` instead of running the full suite locally.
 </important>
 
@@ -77,10 +80,15 @@ Always use `uv` for Python commands.
 - CI requires a fragment whenever `ablift/` changes (`make changelog-check`). For internal-only changes, add the `no-changelog` PR label or set `SKIP_CHANGELOG=1` locally.
 </important>
 
+<important if="you are writing issues, changelog fragments, release notes, or roadmap and process docs">
+- Write for a user deciding whether to upgrade: what changed and what they must do about it. Release notes and fragments carry facts only; plans, release-stage labels, issue counts and slogans stay out.
+- File issues and edit roadmap or process docs only when the maintainer asks. Report audit findings and follow-up ideas as one list in your reply or PR description, for the maintainer to pick from.
+</important>
+
 <important if="you are cutting a release or tagging a new version">
-1. Bump `version` in `pyproject.toml`, confirm its `Development Status` classifier matches the release stage, run `uv lock`, then `uv run towncrier build --version X.Y.Z --yes` to move `changes/` fragments into `CHANGELOG.md`.
-2. Audit the release summary in `CHANGELOG.md` against the repo before committing: count closed issues from merged PRs since the previous tag (not just fragment files), check CI/platform/version claims against `.github/workflows/ci.yml`, and only label a release Beta or Stable when `pyproject.toml`'s classifier matches (`tests/test_docs.py` enforces this).
-3. Merge to `main`, then push a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+1. Bump `version` in `pyproject.toml`, run `uv lock`, then `uv run towncrier build --version X.Y.Z --yes` to move `changes/` fragments into `CHANGELOG.md`.
+2. Above the generated sections, write a short summary that lists only the behaviour changes users must act on when upgrading.
+3. Merge to `main`. The maintainer decides when to tag, then pushes a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 4. `.github/workflows/release.yml` checks the tag matches the version, tests, builds, smoke-tests the wheel, publishes to PyPI (trusted publishing, environment `pypi`), and creates the GitHub release from the changelog section.
 5. Pre-releases: use a PEP 440 version such as `0.5.0a1` or `1.0.0rc1` and tag `v0.5.0a1`. The workflow marks the GitHub release as a pre-release; `pip install ablift` ignores it unless `--pre` is passed. Keep pre-releases sparing during `0.x`.
 </important>

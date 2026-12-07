@@ -172,7 +172,7 @@ def test_duration_with_near_perfect_cuped_never_plans_below_power_minimum(method
 @pytest.mark.parametrize("max_days", ["36501", "1000000000000000000000000000000"])
 @pytest.mark.parametrize("metric", ["conversion", "arpu"])
 def test_bayesian_duration_rejects_a_huge_max_days_cleanly(max_days, metric):
-    # 1e30 used to leak OverflowError while listing candidate days (reef R8).
+    # 1e30 used to leak OverflowError while listing candidate days.
     args = (
         BAYES
         if metric == "conversion"
@@ -214,7 +214,7 @@ def test_bayesian_conversion_plan_never_picks_a_day_with_one_per_arm():
 @pytest.mark.parametrize("field", ["max_days", "prob_threshold", "assurance_target"])
 @pytest.mark.parametrize("metric", ["conversion", "arpu"])
 def test_duration_rejects_a_json_integer_past_the_largest_double(field, metric):
-    # A JSON 10**400 used to leak "OverflowError: int too large to convert to float" (reef R8).
+    # A JSON 10**400 used to leak "OverflowError: int too large to convert to float".
     payload = {"method": "bayesian", "relative_mde": 0.05, "daily_traffic": 50000}
     if metric == "conversion":
         payload["baseline_rate"] = 0.04
@@ -249,7 +249,7 @@ _NIG = {"mu0": 0, "kappa0": 1, "alpha0": 2, "beta0": 1}
     ],
 )
 def test_analyze_rejects_a_json_prior_or_rope_past_the_largest_double(metric, extra):
-    # math.isfinite on a huge JSON int used to raise OverflowError past the input check (reef R8).
+    # math.isfinite on a huge JSON int used to raise OverflowError past the input check.
     if metric == "conversion":
         variants = [
             {"name": "control", "visitors": 1000, "conversions": 50},
