@@ -2229,8 +2229,9 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "items": {"type": "string"},
                 "description": (
                     "Experiment and data-quality risk flags (always present, possibly empty, even when "
-                    "recommendation is null). Flags meaning the data is broken, such as "
-                    "'srm_detected', 'covariate_imbalance' and 'covariate_leakage_suspected' "
+                    "recommendation is null). Flags meaning the data is broken, namely "
+                    "'srm_detected', 'stratum_srm_detected', 'duplicate_units', "
+                    "'cross_arm_units', 'covariate_imbalance' and 'covariate_leakage_suspected' "
                     "(a CUPED covariate copies the outcome, or the covariates explain at least "
                     "99% of its variance, as a value measured after assignment would), make an "
                     "opted-in recommendation 'investigate_data_quality' and fail --aa."
@@ -2908,7 +2909,8 @@ def build_sequential_state_schema() -> dict[str, Any]:
             "The file 'ablift analyze --method sequential --state PATH' reads and rewrites: the "
             "experiment's configuration from its first look, and every look since. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
-            "schema_version."
+            "schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {
@@ -3002,7 +3004,8 @@ def build_group_sequential_state_schema() -> dict[str, Any]:
             "The file 'ablift analyze --method group-sequential --state PATH' reads and "
             "rewrites: the experiment's configuration and plan from its first look, and every "
             f"look since. Versioned by state_schema_version ({STATE_SCHEMA_VERSION!r}), "
-            "separately from the output schema_version."
+            "separately from the output schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {
@@ -3094,7 +3097,8 @@ def build_bayesian_state_schema() -> dict[str, Any]:
             "entry per distinct look at the experiment. A run is flagged "
             "'bayesian_repeated_looks' once it holds a look with another input_hash. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
-            "schema_version."
+            "schema_version. "
+            "Writing it leaves a hidden .<name>.lock file beside it."
         ),
         "type": "object",
         "properties": {
