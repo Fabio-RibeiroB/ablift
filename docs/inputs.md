@@ -269,7 +269,7 @@ Sequential ARPU example (re-run it on cumulative data whenever new data arrives)
 
 By default `ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. Use `--sheet` to select a worksheet in `.xlsx`/`.xlsm` files. For wide exports with extra columns, name the columns you need with [`--columns`](#named-columns-for-wide-exports) instead.
 
-Each header must be distinct, and in CSV every row must have one cell per header, so an unquoted comma (such as a thousands separator in `50,000`) cannot drop or shift a cell. A repeated header, or a row with too many or too few cells, exits with code 1; the row error names its line. Quote any cell that contains a comma. These rules also apply to `ablift duration --input` and `ablift did`.
+Each header must be distinct (blank header cells may repeat if the extra columns are empty), and in CSV every row must have one cell per header, so an unquoted comma (such as a thousands separator in `50,000`) cannot drop or shift a cell. A repeated header, or a row with too many or too few cells, exits with code 1; the row error names its line. Quote any cell that contains a comma. These rules also apply to `ablift duration --input` and `ablift did`.
 
 Rows with no data at all, such as blank CSV lines or empty spreadsheet rows, are skipped. A row that has data but an empty variant cell is an input error (exit code 1) in CSV and XLSX alike, with or without `--columns`: the message names the first such row, numbered as in a spreadsheet with the header as row 1, so you can fill in the name or delete the row.
 

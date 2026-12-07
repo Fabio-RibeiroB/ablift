@@ -157,7 +157,7 @@ def read_table(
             return []
         if roles is None:
             headers = [str(h).strip() if h is not None else "" for h in rows[0]]
-            reject_repeated_headers([key for key in headers if key])
+            reject_repeated_headers(headers)
             index = {key: i for i, key in enumerate(headers) if key}
         else:
             headers = ["" if h is None else str(h) for h in rows[0]]
@@ -225,6 +225,7 @@ def _read_csv_lines(
 
     Every row needs one cell per header, so a stray comma cannot drop or shift a cell, and
     without ``roles`` a repeated header is an error, so two columns cannot share one key.
+    A repeated blank header is left out, and is an error if its column holds data.
     Blank lines are skipped but still count when an error numbers a row.
     """
     try:
@@ -232,9 +233,14 @@ def _read_csv_lines(
         header = next(reader, None)
         if header is None:
             return []
+        spare: set[int] = set()  # later columns under a repeated blank header
         if roles is None:
             reject_repeated_headers(header)
-            picks = list(enumerate(header))
+            first: dict[str, int] = {}
+            for j, name in enumerate(header):
+                if first.setdefault(name, j) != j:
+                    spare.add(j)
+            picks = [(j, name) for name, j in first.items()]
         else:
             picks = list(zip(select_headers(header, roles), roles.values(), strict=True))
         width = len(header)
@@ -250,6 +256,12 @@ def _read_csv_lines(
                     f"line {reader.line_num} has {len(record)} cells but the header has {width}. "
                     "Quote any cell that contains a comma."
                 )
+            for j in spare:
+                if not is_blank(record[j]):
+                    raise ValueError(
+                        f"line {reader.line_num} has data in column {j + 1}, whose header is "
+                        "blank like an earlier one: name the column or delete it."
+                    )
             records.append(record)
     except csv.Error as exc:
         raise ValueError(f"Malformed CSV input: {exc}") from exc

@@ -91,3 +91,17 @@ def test_blank_lines_and_blank_rows_are_still_skipped(tmp_path):
     assert want[0] == 0
     assert got[0] == 0
     assert json.loads(got[1])["comparisons"] == json.loads(want[1])["comparisons"]
+
+
+def test_repeated_blank_headers_over_empty_columns_still_read(tmp_path):
+    """A spreadsheet export can leave several unnamed, empty trailing columns."""
+    text = "method,baseline_rate,relative_mde,daily_traffic,,\nfixed,0.04,0.05,5000,,\n"
+    (tmp_path / "padded.csv").write_text(text)
+    code, out = run("duration", "--input", str(tmp_path / "padded.csv"))
+    assert code == 0, out
+    assert json.loads(out)["assumptions"]["daily_total_traffic"] == 5000
+
+
+def test_data_under_a_second_unnamed_column_is_rejected(tmp_path):
+    text = "variant,visitors,conversions,,\ncontrol,30000,1200,,\nb,30000,1410,,7\n"
+    assert_fails(["analyze", "--method", "fixed"], text, "line 3 has data in column 5", tmp_path)

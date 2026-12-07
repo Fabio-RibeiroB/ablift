@@ -436,10 +436,13 @@ def record_row_numbers(n_rows: int, skipped: Sequence[int]) -> np.ndarray:
 
 
 def reject_repeated_headers(header: Sequence[str]) -> None:
-    """Reject a header row that names a column twice, which a positional read cannot key."""
+    """Reject a header row that names a column twice, which a positional read cannot key.
+
+    Blank header cells name no column, so spreadsheet exports may leave several of them.
+    """
     seen: set[str] = set()
     for name in header:
-        if name in seen:
+        if name.strip() and name in seen:
             raise ValueError(f"The header repeats {name!r}: rename one of the two columns.")
         seen.add(name)
 
