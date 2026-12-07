@@ -303,6 +303,14 @@ class Numbers:
 Column = Factor | Numbers
 
 
+class NumberedRows(list[dict[str, Any]]):
+    """Row dicts that remember each row's number in the file, as ``Table.row_numbers``."""
+
+    def __init__(self, rows: Iterable[dict[str, Any]], row_numbers: np.ndarray) -> None:
+        super().__init__(rows)
+        self.row_numbers = row_numbers
+
+
 class Table(Sequence[dict[str, Any]]):
     """An input table stored column by column."""
 
@@ -333,7 +341,8 @@ class Table(Sequence[dict[str, Any]]):
             # The variant column is read as row.get(name_col, ""), every other one as row.get(col).
             missing = "" if i == 0 else None
             columns[key] = Factor.from_values([row.get(key, missing) for row in rows], typed=True)
-        return cls(columns, len(rows))
+        row_numbers = rows.row_numbers if isinstance(rows, NumberedRows) else None
+        return cls(columns, len(rows), row_numbers=row_numbers)
 
     def __len__(self) -> int:
         return self.n_rows

@@ -25,6 +25,7 @@ from .stats import (
 from .table import (
     Column,
     Factor,
+    NumberedRows,
     Table,
     UsageOptionError,
     check_arm_name,
@@ -251,7 +252,11 @@ def _read_csv_lines(
             i for i, row in enumerate(rows) if is_blank(row.get(first)) and not _is_blank_row(row)
         ]
         reject_unnamed_rows(first, unnamed, skipped)
-    return [row for row in rows if not _is_blank_row(row)]
+    kept = np.array([not _is_blank_row(row) for row in rows])
+    return NumberedRows(
+        [row for row, keep in zip(rows, kept, strict=True) if keep],
+        record_row_numbers(len(records), skipped)[kept],
+    )
 
 
 def _empty_positions(records: list[list[str]]) -> list[int]:
