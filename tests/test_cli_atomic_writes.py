@@ -6,6 +6,8 @@ import builtins
 import errno
 import json
 import os
+import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -111,6 +113,25 @@ def test_successful_writes_leave_no_temp_files(tmp_path: Path) -> None:
     assert report.read_text().startswith("#")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["nested", "out.json"]
     assert [p.name for p in report.parent.iterdir()] == ["report.md"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows has no POSIX mode bits; chmod only sets read-only"
+)
+def test_existing_file_keeps_its_permissions(tmp_path: Path) -> None:
+    target = existing(tmp_path / "out.json")
+    target.chmod(0o640)
+    assert invoke([*POWER, "--output", str(target)]).exit_code == 0
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert target.read_bytes() != OLD
+
+
+def test_new_file_gets_the_same_mode_as_a_plain_open(tmp_path: Path) -> None:
+    reference = tmp_path / "reference"
+    reference.write_text("")
+    target = tmp_path / "out.json"
+    assert invoke([*POWER, "--output", str(target)]).exit_code == 0
+    assert stat.S_IMODE(target.stat().st_mode) == stat.S_IMODE(reference.stat().st_mode)
 
 
 def test_symlinked_output_writes_through_the_link(tmp_path: Path) -> None:

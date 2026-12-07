@@ -6,11 +6,14 @@ import random
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
+from ablift import table as table_module
 from ablift.connectors import (
     build_payload_from_rows,
+    detect_input_shape,
     read_csv_text,
 )
 from ablift.table import Numbers, Table, read_plain_csv
@@ -134,6 +137,32 @@ def test_overflowing_ratio_sums_fail_validation_without_numpy_warnings(tmp_path)
     assert res.returncode == 1
     assert "RuntimeWarning" not in res.stderr
     assert "numerator_sum_squares must be a finite number" in res.stderr
+
+
+class LargeInputErrorPath(unittest.TestCase):
+    def test_listing_repeated_names_compares_each_name_a_bounded_number_of_times(self):
+        # Listing the repeated names used names.count() per name: O(n^2), about 25 minutes at
+        # 200k rows. Names that count their comparisons catch that without a timer: a linear
+        # pass hashes each name, while a per-name scan compares every pair.
+        comparisons = 0
+
+        class CountingName(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return str.__eq__(self, other)
+
+        real_variant_name = table_module.variant_name
+        n = 2_000
+        rows = [{"name": f"v{i % (n // 2)}", "a": "1", "b": "2", "c": "3"} for i in range(n)]
+        counting = patch.object(
+            table_module, "variant_name", lambda v: CountingName(real_variant_name(v))
+        )
+        with counting, self.assertRaisesRegex(ValueError, "appear in more than one row"):
+            detect_input_shape(rows)
+        self.assertLess(comparisons, n)
 
 
 if __name__ == "__main__":

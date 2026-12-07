@@ -5,11 +5,13 @@ import unittest
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 from click.testing import CliRunner
 from statsmodels.stats.power import NormalIndPower
 
+from ablift import planning
 from ablift.cli import cli
 from ablift.connectors import build_duration_request_from_rows, read_table
 from ablift.engine import msprt_statistic
@@ -153,6 +155,56 @@ class ArpuPlanningTests(unittest.TestCase):
         )
         self.assertIsNotNone(a.estimated_days)
         self.assertGreaterEqual(a.diagnostics["assurance_at_selected_day"], 0.8)
+
+    def test_bayesian_arpu_unreachable_target_returns_no_plan(self):
+        plan = bayesian_duration_arpu(
+            baseline_mean=10.0,
+            baseline_sd=50.0,
+            relative_mde=0.01,
+            daily_total_traffic=200,
+            max_days=2,
+            sims=30,
+            posterior_draws=200,
+        )
+        self.assertIsNone(plan.estimated_days)
+        self.assertIsNone(plan.n_per_variant)
+        self.assertIsNone(plan.diagnostics["assurance_at_selected_day"])
+
+    def test_bayesian_arpu_draws_do_not_grow_with_traffic(self):
+        # Sampling uses sufficient statistics, so no draw scales with n: 10M users a day would
+        # need tens of millions of draws per simulation if each user's revenue were drawn.
+        sizes: list[int] = []
+        real_rng = np.random.default_rng
+
+        class CountingRng:
+            def __init__(self, seed):
+                self._rng = real_rng(seed)
+
+            def __getattr__(self, name):
+                draw = getattr(self._rng, name)
+
+                def counted(*args, **kwargs):
+                    out = draw(*args, **kwargs)
+                    sizes.append(int(np.size(out)))
+                    return out
+
+                return counted
+
+        with patch.object(planning.np.random, "default_rng", CountingRng):
+            plan = bayesian_duration_arpu(
+                baseline_mean=10.0,
+                baseline_sd=20.0,
+                relative_mde=0.05,
+                daily_total_traffic=10_000_000,
+                max_expected_loss=0.05,
+                max_days=3,
+                sims=60,
+                posterior_draws=500,
+                seed=7,
+            )
+        self.assertIsNotNone(plan.estimated_days)
+        self.assertTrue(sizes)
+        self.assertLessEqual(max(sizes), 60 * 500)
 
     def test_bayesian_arpu_plan_is_unit_invariant_across_scales(self):
         # Issue #118: mean=12.5/sd=25 vs mean=0.000125/sd=0.00025 (and across 1e-6..1e6)

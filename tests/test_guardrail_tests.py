@@ -548,6 +548,9 @@ def _exact_ni_rate(
     [
         # The cheapest of the re-check's exact Agresti-Caffo Wald cases (0.087 before the fix).
         (50, 50, 1 / 1.05, 1.0, 0.05, "decrease"),
+        # Sparse at the boundary (0.6 expected treatment events) though not at equal rates,
+        # 0.101 under the equal-rate sparsity rule. The only case that reaches the sparse gate.
+        (500, 30, 0.2, 0.02, 0.9, "increase"),
     ],
 )
 def test_sparse_conversion_non_inferiority_keeps_its_level_exactly(

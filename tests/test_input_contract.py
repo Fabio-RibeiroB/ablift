@@ -326,9 +326,9 @@ def _mutants(seed: dict[str, Any], *, add_top_level: bool) -> Iterator[tuple[str
             yield f"+{key}={value!r}", {**copy.deepcopy(seed), key: value}
 
 
-# Top-level settings validate the same way whatever the seed, so only one seed per method
-# family also tries every optional top-level key it leaves out.
-_ADD_TOP_LEVEL = {"bayesian", "fixed"}
+# Some top-level settings only take effect under one method, so one seed per method also
+# tries every optional top-level key it leaves out.
+_ADD_TOP_LEVEL = {"bayesian", "fixed", "sequential-guardrails"}
 
 
 def _split_mutants(seed_name: str) -> tuple[list[tuple[str, Any]], list[tuple[str, Any]]]:
