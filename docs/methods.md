@@ -324,6 +324,8 @@ ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sale
 
 - **Report (`--report PATH`):** also writes a Markdown summary: an executive summary that leads with any `pre_trend_violation`, `zero_variance`, `few_clusters`, `negative_weights` or `influential_unit` warning, then the panel, effect, pre-trend check, leave-one-unit-out refits and risk flags. `--report -` prints it to stdout and requires `--output FILE` for the JSON (otherwise exit `2`); `--validate-only` rejects `--report`. As with `analyze`, both files are replaced atomically, or neither is.
 
+- **BLAS threading:** `ablift did` runs NumPy's linear algebra on one thread, since its matrices are small enough that extra threads only burn CPU. Set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` or `VECLIB_MAXIMUM_THREADS` yourself to override this.
+
 The full contract is `ablift schema did-output`, or `ablift schema did-validate-output` under `--validate-only`.
 
 ## A/A validation (`--aa`)
