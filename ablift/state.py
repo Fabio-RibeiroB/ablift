@@ -257,7 +257,7 @@ class LookHistory:
         except ValueError as exc:
             raise StateError(f"Could not read state file {path}: {exc}") from exc
         cls._validate_data(data, path)
-        history = cls(path, data)
+        history = cls(path, _with_stripped_names(data))
         history._read_text = text
         return history
 
@@ -605,6 +605,36 @@ class LookHistory:
         # Never write a file the loader (and the schema) would reject at the next look.
         _validate(data, self.path)
         return json.dumps(data, indent=2) + "\n"
+
+
+def _with_stripped_names(data: dict[str, Any]) -> dict[str, Any]:
+    """A validated ledger with its variant names read as the parser now reads input names.
+
+    0.8.0 recorded names with their surrounding whitespace; input names are now stripped
+    (``table.variant_name``, which would import numpy here). A ledger in which two names would
+    merge keeps them as recorded.
+    """
+    clashed = False
+
+    def keyed(names: dict[str, Any]) -> dict[str, Any]:
+        nonlocal clashed
+        out = {name.strip(): value for name, value in names.items()}
+        clashed = clashed or len(out) != len(names)
+        return out
+
+    out = dict(data)
+    if "control_variant" in out:
+        out["control_variant"] = out["control_variant"].strip()
+    if "treatments" in out:
+        out["treatments"] = list(keyed(dict.fromkeys(out["treatments"])))
+    if "sequential_tau" in out:
+        out["sequential_tau"] = keyed(out["sequential_tau"])
+        out["sequential_tau_explicit"] = [n.strip() for n in out["sequential_tau_explicit"]]
+    out["looks"] = [
+        {k: keyed(v) if k in ("arms", "comparisons", "visitors") else v for k, v in look.items()}
+        for look in out["looks"]
+    ]
+    return data if clashed else out
 
 
 def _count(variant: Any, field: str) -> int | float:
