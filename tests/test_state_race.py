@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -62,3 +65,63 @@ def test_sequential_runs_on_one_state_file_still_record_every_look(
     for day in (1, 2, 3):
         assert look(day, method, state).exit_code == 0
     assert len(json.loads(state.read_text(encoding="utf-8"))["looks"]) == 3
+
+
+# A child process that runs one look but parks after the analysis, once the state file is read,
+# until the test releases it: two of them are then two real processes racing for the write.
+PARKED_LOOK = """
+import sys, time
+from pathlib import Path
+import ablift.engine as engine
+from ablift.cli import cli
+
+ready, go = Path(sys.argv[1]), Path(sys.argv[2])
+real_analyze = engine.analyze
+
+def parked(*args, **kwargs):
+    result = real_analyze(*args, **kwargs)
+    ready.touch()
+    deadline = time.monotonic() + 60
+    while not go.exists() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return result
+
+engine.analyze = parked
+cli.main(sys.argv[3:], prog_name="ablift")
+"""
+
+
+@pytest.mark.parametrize("method", list(METHODS))
+@pytest.mark.parametrize("first_look", [False, True])
+def test_two_processes_released_together_record_exactly_one_look(
+    tmp_path: Path, method: str, first_look: bool
+) -> None:
+    state = tmp_path / "state.json"
+    if not first_look:
+        assert look(1, method, state).exit_code == 0
+    go = tmp_path / "go"
+    runs = []
+    for name in ("a", "b"):
+        ready, output = tmp_path / f"{name}.ready", tmp_path / f"{name}.out.json"
+        args = ["analyze", str(LOOKS / "day2.csv"), *METHODS[method], "--experiment-name", "c"]
+        args += ["--state", str(state), "--output", str(output)]
+        proc = subprocess.Popen(
+            [sys.executable, "-c", PARKED_LOOK, str(ready), str(go), *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        runs.append((proc, ready, output))
+    deadline = time.monotonic() + 60
+    while not all(ready.exists() for _, ready, _ in runs) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert all(ready.exists() for _, ready, _ in runs), "a look never reached its write"
+    go.touch()
+    results = [(proc.communicate(timeout=60), proc.returncode, output) for proc, _, output in runs]
+
+    assert sorted(code for _, code, _ in results) == [0, 1], results
+    (_, loser_err), _, loser_output = next(r for r in results if r[1] == 1)
+    assert f"State file {state} changed during this run" in loser_err
+    assert not loser_output.exists()
+    ledger = json.loads(state.read_text(encoding="utf-8"))
+    assert len(ledger["looks"]) == (1 if first_look else 2)
