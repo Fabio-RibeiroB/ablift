@@ -107,3 +107,188 @@ def test_power_mde_solve_explains_a_baseline_with_no_room_to_rise(rate):
 def test_power_negative_lift_still_works_near_a_rate_of_one():
     result = _run([*POWER, "--baseline-rate", "0.9999995", "--relative-mde", "-0.5"])
     assert result.exit_code == 0, result.output
+
+
+BAYES = [*DURATION, "--method", "bayesian", "--baseline-rate", "0.04"]
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "message"),
+    [
+        ("--prob-threshold", "-0.5", "prob_threshold must be in (0, 1)"),
+        ("--prob-threshold", "1.5", "prob_threshold must be in (0, 1)"),
+        ("--prob-threshold", "1", "prob_threshold must be in (0, 1)"),
+        ("--assurance-target", "-1", "assurance_target must be in (0, 1)"),
+        ("--assurance-target", "1.5", "assurance_target must be in (0, 1)"),
+        ("--max-days", "0", "max_days must be at least 1"),
+        ("--max-days", "-5", "max_days must be at least 1"),
+    ],
+)
+@pytest.mark.parametrize("metric", ["conversion", "arpu"])
+def test_bayesian_duration_rejects_out_of_range_knobs(flag, value, message, metric):
+    args = (
+        BAYES
+        if metric == "conversion"
+        else [
+            *DURATION,
+            *("--method", "bayesian", "--metric", "arpu"),
+            *("--baseline-mean", "10", "--baseline-sd", "5"),
+        ]
+    )
+    result = _run([*args, flag, value])
+    _assert_clean_failure(result, message)
+    assert result.exit_code == 1  # the code analyze gives for --prob-threshold 1.5
+
+
+def test_bayesian_duration_rejects_out_of_range_knobs_from_input_file(tmp_path):
+    path = tmp_path / "plan.json"
+    path.write_text(
+        json.dumps(
+            {
+                "method": "bayesian",
+                "baseline_rate": 0.04,
+                "relative_mde": 0.05,
+                "daily_traffic": 1000,
+                "prob_threshold": 1.5,
+            }
+        )
+    )
+    result = _run(["duration", "--input", str(path)])
+    _assert_clean_failure(result, "prob_threshold must be in (0, 1)")
+
+
+@pytest.mark.parametrize("method", ["fixed", "sequential"])
+def test_duration_with_near_perfect_cuped_never_plans_below_power_minimum(method):
+    result = _run(
+        [
+            *("duration", "--method", method, "--baseline-rate", "0.04"),
+            *("--relative-mde", "0.05", "--daily-traffic", "50000"),
+            *("--cuped-r-squared", "0.999999"),
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    n = json.loads(result.stdout)["n_per_variant"]
+    assert n >= 2
+    power = _run(
+        [
+            "power",
+            "--method",
+            method,
+            "--baseline-rate",
+            "0.04",
+            "--n-per-variant",
+            str(n),
+            "--relative-mde",
+            "0.05",
+        ]
+    )
+    assert power.exit_code == 0, power.output
+
+
+@pytest.mark.parametrize("max_days", ["36501", "1000000000000000000000000000000"])
+@pytest.mark.parametrize("metric", ["conversion", "arpu"])
+def test_bayesian_duration_rejects_a_huge_max_days_cleanly(max_days, metric):
+    # 1e30 used to leak OverflowError while listing candidate days (reef R8).
+    args = (
+        BAYES
+        if metric == "conversion"
+        else [
+            *DURATION,
+            *("--method", "bayesian", "--metric", "arpu"),
+            *("--baseline-mean", "10", "--baseline-sd", "5"),
+        ]
+    )
+    result = _run([*args, "--max-days", max_days])
+    _assert_clean_failure(result, "max_days must be at most 36,500")
+    assert result.exit_code == 1
+
+
+def test_bayesian_duration_accepts_the_max_days_ceiling():
+    result = _run([*BAYES, "--relative-mde", "0.5", "--max-days", "36500"])
+    assert result.exit_code == 0, result.output
+
+
+def test_bayesian_conversion_plan_never_picks_a_day_with_one_per_arm():
+    # Review repro: 1 visitor a day for 1 day used to plan n=1 with assurance 0.83, since only
+    # control=0 / treatment=1 can ship. A plan of 1 per arm is below what power accepts.
+    base = [
+        *("duration", "--method", "bayesian", "--baseline-rate", ".1"),
+        *("--relative-mde", "8", "--daily-traffic", "1", "--prob-threshold", ".8"),
+        *("--assurance-target", ".82", "--max-expected-loss", "1"),
+    ]
+    result = _run([*base, "--max-days", "1"])
+    assert result.exit_code == 0, result.output
+    plan = json.loads(result.stdout)
+    assert plan["n_per_variant"] is None and plan["estimated_days"] is None
+
+    # With room to reach 2 per arm (day 3 rounds 1.5 to 2), the plan starts there.
+    result = _run([*base, "--max-days", "60"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["n_per_variant"] >= 2
+
+
+@pytest.mark.parametrize("field", ["max_days", "prob_threshold", "assurance_target"])
+@pytest.mark.parametrize("metric", ["conversion", "arpu"])
+def test_duration_rejects_a_json_integer_past_the_largest_double(field, metric):
+    # A JSON 10**400 used to leak "OverflowError: int too large to convert to float" (reef R8).
+    payload = {"method": "bayesian", "relative_mde": 0.05, "daily_traffic": 50000}
+    if metric == "conversion":
+        payload["baseline_rate"] = 0.04
+    else:
+        payload.update(metric="arpu", baseline_mean=10, baseline_sd=5)
+    payload[field] = 10**400
+    result = _run(["duration", "--input", "-"], stdin=json.dumps(payload))
+    _assert_clean_failure(result, f"'{field}' is too large to be a number")
+    assert result.exit_code == 1
+
+
+@pytest.mark.parametrize("coerce", ["_to_int", "_to_float_or_none", "to_finite_float"])
+def test_numeric_coercion_turns_overflow_into_an_input_error(coerce):
+    from ablift import connectors, table
+
+    func = getattr(connectors, coerce, None) or getattr(table, coerce)
+    with pytest.raises(ValueError, match="'n' is too large to be a number"):
+        func(10**400, "n")
+
+
+_BETA = {"alpha_prior": 1, "beta_prior": 1}
+_NIG = {"mu0": 0, "kappa0": 1, "alpha0": 2, "beta0": 1}
+
+
+@pytest.mark.parametrize(
+    "metric, extra",
+    [
+        *[("conversion", {"priors": {"beta": {**_BETA, key: 10**400}}}) for key in _BETA],
+        *[("arpu", {"priors": {"nig": {**_NIG, key: -(2**1024)}}}) for key in _NIG],
+        ("conversion", {"rope": [-(10**400), 0.01]}),
+        ("conversion", {"rope": [-0.01, 10**400]}),
+    ],
+)
+def test_analyze_rejects_a_json_prior_or_rope_past_the_largest_double(metric, extra):
+    # math.isfinite on a huge JSON int used to raise OverflowError past the input check (reef R8).
+    if metric == "conversion":
+        variants = [
+            {"name": "control", "visitors": 1000, "conversions": 50},
+            {"name": "treatment", "visitors": 1000, "conversions": 60},
+        ]
+    else:
+        variants = [
+            {
+                "name": "control",
+                "visitors": 1000,
+                "revenue_sum": 10000,
+                "revenue_sum_squares": 200000,
+            },
+            {
+                "name": "treatment",
+                "visitors": 1000,
+                "revenue_sum": 10500,
+                "revenue_sum_squares": 210000,
+            },
+        ]
+    payload = {"method": "bayesian", "variants": variants, **extra}
+    if metric == "arpu":
+        payload["primary_metric"] = "arpu"
+    result = _run(["analyze", "-", "--no-config"], stdin=json.dumps(payload))
+    _assert_clean_failure(result, "finite number")
+    assert result.exit_code == 1

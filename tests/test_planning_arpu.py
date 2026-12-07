@@ -210,15 +210,15 @@ class ArpuPlanningTests(unittest.TestCase):
         self.assertIsNone(none_plan.n_per_variant)
         self.assertIsNone(none_plan.diagnostics["assurance_at_selected_day"])
 
-        zero_days = bayesian_duration_arpu(
-            baseline_mean=10.0,
-            baseline_sd=15.0,
-            relative_mde=0.1,
-            daily_total_traffic=10_000,
-            max_days=0,
-            sims=10,
-        )
-        self.assertIsNone(zero_days.estimated_days)
+        with self.assertRaisesRegex(ValueError, "max_days must be at least 1"):
+            bayesian_duration_arpu(
+                baseline_mean=10.0,
+                baseline_sd=15.0,
+                relative_mde=0.1,
+                daily_total_traffic=10_000,
+                max_days=0,
+                sims=10,
+            )
 
     def test_bayesian_arpu_plan_is_unit_invariant_across_scales(self):
         # Issue #118: mean=12.5/sd=25 vs mean=0.000125/sd=0.00025 (and across 1e-6..1e6)

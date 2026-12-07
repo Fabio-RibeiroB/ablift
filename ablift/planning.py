@@ -352,6 +352,22 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
         raise ValueError("power must be in (0, 1).")
 
 
+# 100 years. The day search builds a list of candidate days, so an unbounded horizon such as
+# 1e30 used to leak OverflowError (reef R8); no real experiment runs longer than this.
+MAX_PLAN_DAYS = 36_500
+
+
+def _validate_bayesian_targets(prob_threshold: float, assurance_target: float, max_days: int):
+    """Reject Bayesian plan knobs no plan can honour, with ``analyze``'s message and exit code."""
+    for name, value in (("prob_threshold", prob_threshold), ("assurance_target", assurance_target)):
+        if isinstance(value, bool) or not math.isfinite(value) or not 0 < value < 1:
+            raise ValueError(f"{name} must be in (0, 1).")
+    if isinstance(max_days, bool) or max_days < 1:
+        raise ValueError("max_days must be at least 1.")
+    if max_days > MAX_PLAN_DAYS:
+        raise ValueError(f"max_days must be at most {MAX_PLAN_DAYS:,} (100 years), got {max_days}.")
+
+
 def _validate_cuped_r_squared(cuped_r_squared: float) -> float:
     if isinstance(cuped_r_squared, bool) or not isinstance(cuped_r_squared, (int, float)):
         raise ValueError(f"cuped_r_squared must be a number in [0, 1), got {cuped_r_squared!r}.")
@@ -491,7 +507,8 @@ def fixed_horizon_duration_conversion(
         ) ** 2
         if scaled:
             numerator *= vf
-        n_per_variant = int(math.ceil(numerator / (delta**2)))
+        # ablift power needs at least 2 per arm; a near-perfect CUPED R² can plan fewer.
+        n_per_variant = max(2, int(math.ceil(numerator / (delta**2))))
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
         estimated_days = n_per_variant / (daily_total_traffic / n_variants)
@@ -772,6 +789,7 @@ def bayesian_duration_conversion(
     absolute_mde: float | None = None,
     cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
+    _validate_bayesian_targets(prob_threshold, assurance_target, max_days)
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     vf, scaled = _variance_factor(r2, cluster_design)
@@ -806,7 +824,10 @@ def bayesian_duration_conversion(
             c_draws = rng.beta(1 + c, 1 + (n_c - c), size=(sims, posterior_draws))
             t_draws = rng.beta(1 + t, 1 + (n_t - t), size=(sims, posterior_draws))
             t_beats_c = (t > c)[:, 0] if n_c == n_t else ((t / n_t) > (c / n_c))[:, 0]
-            return _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
+            rate = _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
+            # Like the other planners, a day with under 2 per arm cannot be the plan. The draws
+            # above still run so the random stream, and every plan of 2 or more, is unchanged.
+            return 0.0 if n_c < 2 or n_t < 2 else rate
     else:
         var_c = p_control * (1.0 - p_control) * vf
         var_t = p_treatment * (1.0 - p_treatment) * vf
@@ -1102,6 +1123,7 @@ def bayesian_duration_arpu(
     cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Simulation-based Bayesian assurance for ARPU using the Normal-Inverse-Gamma posterior."""
+    _validate_bayesian_targets(prob_threshold, assurance_target, max_days)
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     mu_control, mu_treatment, _, sd = _arpu_effect(

@@ -2589,8 +2589,9 @@ def build_duration_input_schema() -> dict[str, Any]:
             "max_days": {
                 "type": "integer",
                 "minimum": 1,
+                "maximum": 36500,
                 "default": 60,
-                "description": "Maximum search horizon in days (bayesian method only).",
+                "description": "Maximum search horizon in days, at most 36500 (bayesian method only).",
             },
         },
         "additionalProperties": False,
