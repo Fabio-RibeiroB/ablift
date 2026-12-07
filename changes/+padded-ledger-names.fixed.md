@@ -1,1 +1,0 @@
-A `--state` file written by 0.8.0 with padded variant names (such as `" control"`) takes its next look again: the recorded names are stripped as input names are, instead of failing as a changed control and treatments.
