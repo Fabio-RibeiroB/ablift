@@ -37,10 +37,10 @@ def _write_text(path: str, content: str) -> None:
     write_text(path, content)
 
 
-def _reject_path_clashes(paths: list[tuple[str, str | None]]) -> None:
+def _reject_path_clashes(paths: list[tuple[str, str | None]], *, reads_config: bool) -> None:
     from .cli import _reject_path_clashes as reject
 
-    reject(paths, reads_config=True)
+    reject(paths, reads_config=reads_config)
 
 
 def _parse_positional_expected_split(raw: str) -> list[float]:
@@ -411,7 +411,9 @@ def duration(
 
     if input_format is not None and input_path is None:
         raise click.UsageError("--input-format requires --input.")
-    _reject_path_clashes([("--input", input_path), ("--output", output_path)])
+    _reject_path_clashes(
+        [("--input", input_path), ("--output", output_path)], reads_config=not no_config
+    )
     _validate_sheet_option(input_path, input_format, sheet)
     config, _ = _load_project_config(use_config=not no_config)
     parsed_expected_split = (
@@ -851,7 +853,7 @@ def power(
         raise _missing_method_error(("sequential", "fixed"))
     if (n_per_variant is None) == (n_total is None):
         raise click.UsageError("Give exactly one of --n-per-variant or --n-total.")
-    _reject_path_clashes([("--output", output_path)])
+    _reject_path_clashes([("--output", output_path)], reads_config=not no_config)
     parsed_expected_split = (
         _parse_positional_expected_split(expected_split) if expected_split is not None else None
     )

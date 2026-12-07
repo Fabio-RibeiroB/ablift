@@ -144,3 +144,26 @@ def test_fuzz_value_types_for_every_documented_key(project, command, key):
             assert "has unknown key" not in result.output, result.output
         else:
             assert_config_error(result, path, key)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_non_utf8_config_is_a_clean_error(project, command):
+    path = project / "pyproject.toml"
+    path.write_bytes(b"# caf\xe9\n[tool.ablift]\n")
+    result = CliRunner().invoke(cli, COMMANDS[command])
+    assert_config_error(result, str(path), "could not read it")
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_integer_too_large_for_a_float_is_a_clean_error(project, command):
+    body = f"[tool.ablift]\ncuped_r_squared = 1{'0' * 400}\n"
+    result, path = run(project, body, COMMANDS[command])
+    assert_config_error(result, path, "cuped_r_squared")
+
+
+@pytest.mark.parametrize("command", ["duration", "power"])
+def test_no_config_lets_output_replace_the_unread_pyproject(project, command):
+    args = [*COMMANDS[command], "--no-config", "--output", "pyproject.toml"]
+    result, path = run(project, "[tool.ablift]\n", args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(Path(path).read_text(encoding="utf-8"))["schema_version"]

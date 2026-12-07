@@ -6,6 +6,7 @@ Kept free of numpy, openpyxl, and engine imports so ``ablift --help`` starts fas
 from __future__ import annotations
 
 import math
+import sys
 import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -302,6 +303,8 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
         data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
         raise fail(f"could not parse it: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise fail(f"could not read it: {exc}") from exc
     tool = data.get("tool", {})
     if not isinstance(tool, dict):
         raise fail(f"'tool' must be a table, got {_toml_type(tool)}")
@@ -323,6 +326,8 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
                 f"[tool.ablift] {key} must be {' or '.join(allowed)}, "
                 f"got {_toml_type(value)} {value!r}"
             )
+        if isinstance(value, int) and abs(value) > sys.float_info.max:
+            raise fail(f"[tool.ablift] {key} is too large a number")
     for section in ("decision_policy", "decision_thresholds"):
         block = config.get(section)
         if block is not None and all(
