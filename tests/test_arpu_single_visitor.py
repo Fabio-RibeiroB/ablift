@@ -250,3 +250,69 @@ def test_group_sequential_untested_comparison_says_why_in_null_reason(tmp_path) 
     comp = json.loads(result.stdout)["comparisons"][0]
     assert comp["p_value"] is None
     assert "control" in comp["null_reason"]
+
+
+def _stratified_payload(method: str) -> dict:
+    """Two strata; the treatment arm of the first has one visitor."""
+    return {
+        "experiment_name": "stratified_one_visitor",
+        "method": method,
+        "primary_metric": "arpu",
+        "strata": [
+            {
+                "name": "mobile",
+                "variants": [
+                    {
+                        "name": "control",
+                        "is_control": True,
+                        "visitors": 5,
+                        "revenue_sum": 50.0,
+                        "revenue_sum_squares": 500.0,
+                    },
+                    {
+                        "name": "treatment",
+                        "is_control": False,
+                        "visitors": 1,
+                        "revenue_sum": 3.0,
+                        "revenue_sum_squares": 9.0,
+                    },
+                ],
+            },
+            {
+                "name": "desktop",
+                "variants": [
+                    {
+                        "name": "control",
+                        "is_control": True,
+                        "visitors": 10,
+                        "revenue_sum": 100.0,
+                        "revenue_sum_squares": 1000.0,
+                    },
+                    {
+                        "name": "treatment",
+                        "is_control": False,
+                        "visitors": 10,
+                        "revenue_sum": 120.0,
+                        "revenue_sum_squares": 1440.0,
+                    },
+                ],
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize("method", ("fixed", "sequential"))
+def test_stratified_overall_leaves_an_untestable_arpu_comparison_null(method):
+    """The stratified overall follows the same contract as the unstratified one (#306)."""
+    res = analyze(parse_payload(_stratified_payload(method)))
+    assert "insufficient_arpu_variance" in res.risk_flags
+    row = res.stratified.overall[0]
+    assert row.raw_p_value is None
+    assert row.p_value is None
+    assert row.significant is None
+    assert row.test_statistic is None
+    assert row.e_value is None
+    assert row.ci_low is None
+    assert row.ci_high is None
+    assert "mobile" in row.null_reason
+    assert "insufficient_arpu_variance" in row.null_reason

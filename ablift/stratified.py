@@ -160,6 +160,19 @@ def _untested_contrast(
     )
 
 
+def _insufficient_arpu_reason(short: list[tuple[str, str]]) -> str:
+    """``null_reason`` for a stratified ARPU comparison a stratum arm cannot support.
+
+    Matches ``frequentist._no_variance_reason``: the comparison is not tested, so its
+    numbers are null rather than a p-value of 1.0 that reads as a tested non-result.
+    """
+    where = ", ".join(f"stratum {s!r} arm {a!r}" for s, a in short)
+    return (
+        f"fewer than 2 visitors in {where}, so ARPU variance cannot be estimated and the "
+        "comparison is not tested (insufficient_arpu_variance)"
+    )
+
+
 def _cochran_q_test(
     lifts: list[float],
     variances: list[float],
@@ -366,6 +379,7 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                 )
             diff = t_rate - overall_control_rate
             rel_lift = None if strat_ctrl_zero else _relative(diff, overall_control_rate)
+            null_reason: str | None = None
             se_strat = math.sqrt(v_strat) if v_strat > 0.0 else 0.0
             df: float | None = None
             stat: float | None
@@ -393,7 +407,17 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     c_moments[s][2] < 2 or t_moments[s][t_idx][2] < 2 for s in range(n_strata)
                 )
                 if has_insufficient_n:
-                    raw_p, stat, df, ci = 1.0, None, None, None
+                    raw_p, stat, df, ci = None, None, None, None
+                    short = [
+                        (inp.strata[s].name, stratum_controls[s].name)
+                        for s in range(n_strata)
+                        if c_moments[s][2] < 2
+                    ] + [
+                        (inp.strata[s].name, stratum_treatments_list[s][t_idx].name)
+                        for s in range(n_strata)
+                        if t_moments[s][t_idx][2] < 2
+                    ]
+                    null_reason = _insufficient_arpu_reason(short)
                 elif v_strat <= 0.0:
                     df = float(
                         sum(
@@ -439,11 +463,12 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     relative_lift=rel_lift,
                     # Pooled per-unit means would not match the stratum-weighted rates.
                     ratio_components=None,
-                    raw_p_value=float(raw_p),
+                    raw_p_value=float(raw_p) if raw_p is not None else None,
                     test_statistic=float(stat) if stat is not None else None,
                     degrees_of_freedom=float(df) if df is not None else None,
                     ci_low=float(ci[0]) if ci is not None else None,
                     ci_high=float(ci[1]) if ci is not None else None,
+                    null_reason=null_reason,
                 )
             )
         _apply_correction(overall_comparisons, correction, inp.alpha, sequential=False)
@@ -480,7 +505,30 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     )
                     exact = se_strat == 0.0
             elif any(c_moments[s][2] < 2 or t_moments[s][t_idx][2] < 2 for s in range(n_strata)):
-                se_strat = 0.0
+                # No variance estimate: the comparison is not tested, so every number is
+                # null and null_reason says why, as the unstratified path already does.
+                short = [
+                    (inp.strata[s].name, stratum_controls[s].name)
+                    for s in range(n_strata)
+                    if c_moments[s][2] < 2
+                ] + [
+                    (inp.strata[s].name, stratum_treatments_list[s][t_idx].name)
+                    for s in range(n_strata)
+                    if t_moments[s][t_idx][2] < 2
+                ]
+                overall_comparisons.append(
+                    _comparison(
+                        control,
+                        treatment,
+                        metric,
+                        overall_control_rate,
+                        t_rate,
+                        relative_lift=rel_lift,
+                        ratio_components=None,
+                        null_reason=_insufficient_arpu_reason(short),
+                    )
+                )
+                continue
             else:
                 v_strat = sum(
                     (w * w) * (c_moments[s][1] + t_moments[s][t_idx][1])
