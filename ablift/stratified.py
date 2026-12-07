@@ -37,6 +37,7 @@ from .models import (
     InteractionContrast,
     InteractionResult,
     StratifiedResult,
+    StratumInput,
     StratumResult,
     VariantInput,
 )
@@ -141,10 +142,23 @@ def _stratified_control_is_zero(
     return abs(control_rate) <= weighted_bound
 
 
-def _stratum_ratio_rounding_error(c: VariantInput, t: VariantInput) -> float:
-    c_mean = float(c.numerator_sum or 0.0) / float(c.denominator_sum or 1.0)
-    t_mean = float(t.numerator_sum or 0.0) / float(t.denominator_sum or 1.0)
-    return _mean_rounding_error(c.visitors, c_mean, t.visitors, t_mean)
+def _untested_contrast(
+    strata: list[StratumInput], lifts: list[float], untestable: set[int], a: int, b: int
+) -> InteractionContrast:
+    """A contrast left untested because a stratum's effect variance is zero or not estimable."""
+    names = [repr(strata[s].name) for s in (a, b) if s in untestable]
+    subject = f"stratum {names[0]} has" if len(names) == 1 else f"strata {' and '.join(names)} have"
+    return InteractionContrast(
+        stratum_a=strata[a].name,
+        stratum_b=strata[b].name,
+        lift_a=float(lifts[a]),
+        lift_b=float(lifts[b]),
+        contrast=float(lifts[b] - lifts[a]),
+        null_reason=(
+            f"{subject} zero or non-estimable effect variance, so the contrast is not tested "
+            "(as for omnibus_q)"
+        ),
+    )
 
 
 def _cochran_q_test(
@@ -514,21 +528,45 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
         _apply_correction(overall_comparisons, correction, inp.alpha, sequential=True)
 
     # 3. Interaction tests & pairwise contrasts
-    n_pairs = n_strata * (n_strata - 1) // 2
-    alpha_pair = interval_alpha(alpha_comp, n_pairs, correction)
     interactions: list[InteractionResult] = []
     interaction_detected = False
 
     for t_idx, treatment in enumerate(treatments):
         lifts = [t_moments[s][t_idx][0] - c_moments[s][0] for s in range(n_strata)]
-        contrasts: list[InteractionContrast] = []
+        variances = [c_moments[s][1] + t_moments[s][t_idx][1] for s in range(n_strata)]
+        # A zero plug-in effect variance, or an ARPU arm under two units, leaves a stratum's
+        # lift with no usable SE: a contrast against it would carry only the other stratum's
+        # SE. Such contrasts go untested, as omnibus_q does. Some lifts never collapse:
+        # sequential conversion SEs are smoothed, Bayesian conversion uses Beta posteriors,
+        # and a custom NIG prior has beta0 > 0, so the posterior of an ARPU mean stays spread
+        # even when the data are constant. The default NIG prior scales beta0 by the sample
+        # variance, so it has no spread of its own and the plug-in rule applies.
+        never_collapses = (metric == "conversion_rate" and inp.method != "fixed") or (
+            metric == "arpu"
+            and inp.method == "bayesian"
+            and inp.priors is not None
+            and inp.priors.nig is not None
+        )
+        untestable = (
+            set()
+            if never_collapses
+            else {
+                s
+                for s in range(n_strata)
+                if variances[s] <= 0.0
+                or (metric == "arpu" and min(c_moments[s][2], t_moments[s][t_idx][2]) < 2)
+            }
+        )
+        pairs = [(a, b) for a in range(n_strata) for b in range(a + 1, n_strata)]
+        tested_pairs = [(a, b) for a, b in pairs if a not in untestable and b not in untestable]
+        alpha_pair = interval_alpha(alpha_comp, len(tested_pairs), correction)
+        tested: list[InteractionContrast] = []
         omnibus_q: float | None = None
         omnibus_df: int | None = None
         omnibus_p: float | None = None
         omnibus_sig: bool | None = None
 
         if inp.method == "fixed":
-            variances = [c_moments[s][1] + t_moments[s][t_idx][1] for s in range(n_strata)]
             if metric != "arpu" or all(
                 c_moments[s][2] >= 2 and t_moments[s][t_idx][2] >= 2 for s in range(n_strata)
             ):
@@ -537,199 +575,99 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                 )
             z_pair = NormalDist().inv_cdf(1.0 - alpha_pair / 2.0)
             raw_ps: list[float] = []
-            for a in range(n_strata):
-                for b in range(a + 1, n_strata):
-                    lift_a, lift_b = lifts[a], lifts[b]
-                    contrast_val = lift_b - lift_a
-                    v_int = variances[a] + variances[b]
-                    se_int = math.sqrt(v_int) if v_int > 0.0 else 0.0
-                    c_df: float | None = None
-                    c_stat: float | None
-                    c_ci: tuple[float, float] | None
-                    c_se: float | None = float(se_int)
-                    if metric in {"conversion_rate", "ratio"}:
-                        if v_int <= 0.0:
-                            rounding_bound = (
-                                0.0
-                                if metric == "conversion_rate"
-                                else (
-                                    _stratum_ratio_rounding_error(
-                                        stratum_controls[a], stratum_treatments_list[a][t_idx]
-                                    )
-                                    + _stratum_ratio_rounding_error(
-                                        stratum_controls[b], stratum_treatments_list[b][t_idx]
-                                    )
-                                )
-                            )
-                            if abs(contrast_val) <= rounding_bound:
-                                raw_p, c_stat, c_ci = (
-                                    1.0,
-                                    0.0,
-                                    (min(contrast_val, 0.0), max(contrast_val, 0.0)),
-                                )
-                            else:
-                                raw_p, c_stat, c_ci = 0.0, None, (contrast_val, contrast_val)
-                        else:
-                            z_val = contrast_val / se_int
-                            raw_p = normal_two_sided_p(z_val)
-                            c_stat = z_val
-                            c_ci = (
-                                contrast_val - z_pair * se_int,
-                                contrast_val + z_pair * se_int,
-                            )
-                    else:
-                        n_ac, n_at = c_moments[a][2], t_moments[a][t_idx][2]
-                        n_bc, n_bt = c_moments[b][2], t_moments[b][t_idx][2]
-                        if min(n_ac, n_at, n_bc, n_bt) < 2:
-                            raw_p, c_stat, c_df, c_ci, c_se = 1.0, None, None, None, None
-                        elif v_int <= 0.0:
-                            c_df = float((n_ac - 1) + (n_at - 1) + (n_bc - 1) + (n_bt - 1))
-                            rounding_bound = _mean_rounding_error(
-                                n_ac, c_moments[a][0], n_at, t_moments[a][t_idx][0]
-                            ) + _mean_rounding_error(
-                                n_bc, c_moments[b][0], n_bt, t_moments[b][t_idx][0]
-                            )
-                            if abs(contrast_val) <= rounding_bound:
-                                raw_p, c_stat, c_ci = (
-                                    1.0,
-                                    0.0,
-                                    (min(contrast_val, 0.0), max(contrast_val, 0.0)),
-                                )
-                            else:
-                                raw_p, c_stat, c_ci = 0.0, None, (contrast_val, contrast_val)
-                        else:
-                            t_val = contrast_val / se_int
-                            terms = (
-                                (c_moments[a][1], n_ac - 1),
-                                (t_moments[a][t_idx][1], n_at - 1),
-                                (c_moments[b][1], n_bc - 1),
-                                (t_moments[b][t_idx][1], n_bt - 1),
-                            )
-                            c_df = 1.0 / sum(((v_i / v_int) ** 2) / dof_i for v_i, dof_i in terms)
-                            raw_p = student_t_two_sided_p(t_val, c_df)
-                            t_pair = student_t_ppf(1.0 - alpha_pair / 2.0, c_df)
-                            c_stat = t_val
-                            c_ci = (
-                                contrast_val - t_pair * se_int,
-                                contrast_val + t_pair * se_int,
-                            )
-                    raw_ps.append(float(raw_p))
-                    contrasts.append(
-                        InteractionContrast(
-                            stratum_a=inp.strata[a].name,
-                            stratum_b=inp.strata[b].name,
-                            lift_a=float(lift_a),
-                            lift_b=float(lift_b),
-                            contrast=float(contrast_val),
-                            se=c_se,
-                            raw_p_value=float(raw_p),
-                            test_statistic=float(c_stat) if c_stat is not None else None,
-                            degrees_of_freedom=float(c_df) if c_df is not None else None,
-                            ci_low=float(c_ci[0]) if c_ci is not None else None,
-                            ci_high=float(c_ci[1]) if c_ci is not None else None,
-                        )
+            for a, b in tested_pairs:
+                lift_a, lift_b = lifts[a], lifts[b]
+                contrast_val = lift_b - lift_a
+                v_int = variances[a] + variances[b]
+                se_int = math.sqrt(v_int)
+                c_stat = contrast_val / se_int
+                c_df: float | None = None
+                if metric in {"conversion_rate", "ratio"}:
+                    raw_p = normal_two_sided_p(c_stat)
+                    crit = z_pair
+                else:
+                    terms = (
+                        (c_moments[a][1], c_moments[a][2] - 1),
+                        (t_moments[a][t_idx][1], t_moments[a][t_idx][2] - 1),
+                        (c_moments[b][1], c_moments[b][2] - 1),
+                        (t_moments[b][t_idx][1], t_moments[b][t_idx][2] - 1),
                     )
+                    c_df = 1.0 / sum(((v_i / v_int) ** 2) / dof_i for v_i, dof_i in terms)
+                    raw_p = student_t_two_sided_p(c_stat, c_df)
+                    crit = student_t_ppf(1.0 - alpha_pair / 2.0, c_df)
+                raw_ps.append(float(raw_p))
+                tested.append(
+                    InteractionContrast(
+                        stratum_a=inp.strata[a].name,
+                        stratum_b=inp.strata[b].name,
+                        lift_a=float(lift_a),
+                        lift_b=float(lift_b),
+                        contrast=float(contrast_val),
+                        se=float(se_int),
+                        raw_p_value=float(raw_p),
+                        test_statistic=float(c_stat),
+                        degrees_of_freedom=float(c_df) if c_df is not None else None,
+                        ci_low=float(contrast_val - crit * se_int),
+                        ci_high=float(contrast_val + crit * se_int),
+                    )
+                )
             adj_ps = adjust_p_values(raw_ps, correction)
-            for item, p_adj in zip(contrasts, adj_ps, strict=True):
+            for item, p_adj in zip(tested, adj_ps, strict=True):
                 item.p_value = float(p_adj)
                 item.significant = bool(p_adj <= alpha_comp)
-            if omnibus_sig is True or any(c.significant is True for c in contrasts):
+            if omnibus_sig is True or any(c.significant is True for c in tested):
                 interaction_detected = True
 
         elif inp.method == "sequential":
             e_values: list[float] = []
             raw_ps = []
-            for a in range(n_strata):
-                for b in range(a + 1, n_strata):
-                    lift_a, lift_b = lifts[a], lifts[b]
-                    contrast_val = lift_b - lift_a
-                    exact = False
-                    c_se = None
-                    if metric == "conversion_rate":
-                        se_a = sequential_conversion_se(
-                            stratum_controls[a].conversions,
-                            stratum_controls[a].visitors,
-                            stratum_treatments_list[a][t_idx].conversions,
-                            stratum_treatments_list[a][t_idx].visitors,
-                        )
-                        se_b = sequential_conversion_se(
-                            stratum_controls[b].conversions,
-                            stratum_controls[b].visitors,
-                            stratum_treatments_list[b][t_idx].conversions,
-                            stratum_treatments_list[b][t_idx].visitors,
-                        )
-                        se_int = math.hypot(se_a, se_b)
-                        c_se = float(se_int)
-                    elif (
-                        metric == "arpu"
-                        and min(
-                            c_moments[a][2],
-                            t_moments[a][t_idx][2],
-                            c_moments[b][2],
-                            t_moments[b][t_idx][2],
-                        )
-                        < 2
-                    ):
-                        se_int = 0.0
-                        c_se = None
-                    else:
-                        v_int = (
-                            c_moments[a][1]
-                            + t_moments[a][t_idx][1]
-                            + c_moments[b][1]
-                            + t_moments[b][t_idx][1]
-                        )
-                        if v_int > 0.0:
-                            se_int = math.sqrt(v_int)
-                        else:
-                            se_int = _mean_rounding_error(
-                                c_moments[a][2],
-                                c_moments[a][0],
-                                t_moments[a][t_idx][2],
-                                t_moments[a][t_idx][0],
-                            ) + _mean_rounding_error(
-                                c_moments[b][2],
-                                c_moments[b][0],
-                                t_moments[b][t_idx][2],
-                                t_moments[b][t_idx][0],
-                            )
-                            exact = se_int == 0.0
-                        c_se = float(se_int)
-                    c_mean_ab = 0.5 * (c_moments[a][0] + c_moments[b][0])
-                    t_mean_ab = 0.5 * (t_moments[a][t_idx][0] + t_moments[b][t_idx][0])
-                    tau_int = (
-                        inp.sequential_tau
-                        if inp.sequential_tau is not None
-                        else default_sequential_tau(metric, c_mean_ab, t_mean_ab, se_int)
+            for a, b in tested_pairs:
+                lift_a, lift_b = lifts[a], lifts[b]
+                contrast_val = lift_b - lift_a
+                if metric == "conversion_rate":
+                    se_a = sequential_conversion_se(
+                        stratum_controls[a].conversions,
+                        stratum_controls[a].visitors,
+                        stratum_treatments_list[a][t_idx].conversions,
+                        stratum_treatments_list[a][t_idx].visitors,
                     )
-                    e_val = msprt_statistic(contrast_val, se_int, tau_int)
-                    margin = always_valid_ci_margin(se_int, tau_int, alpha_pair)
-                    diff_lo = diff_hi = contrast_val
-                    if exact:
-                        margin, diff_lo, diff_hi = (
-                            0.0,
-                            min(contrast_val, 0.0),
-                            max(contrast_val, 0.0),
-                        )
-                    finite = math.isfinite(margin)
-                    raw_p = min(1.0, 1.0 / e_val) if e_val > 0 else 1.0
-                    e_values.append(float(e_val))
-                    raw_ps.append(float(raw_p))
-                    contrasts.append(
-                        InteractionContrast(
-                            stratum_a=inp.strata[a].name,
-                            stratum_b=inp.strata[b].name,
-                            lift_a=float(lift_a),
-                            lift_b=float(lift_b),
-                            contrast=float(contrast_val),
-                            se=c_se,
-                            raw_p_value=float(raw_p),
-                            e_value=float(e_val),
-                            ci_low=float(diff_lo - margin) if finite else None,
-                            ci_high=float(diff_hi + margin) if finite else None,
-                            sequential_tau=float(tau_int),
-                        )
+                    se_b = sequential_conversion_se(
+                        stratum_controls[b].conversions,
+                        stratum_controls[b].visitors,
+                        stratum_treatments_list[b][t_idx].conversions,
+                        stratum_treatments_list[b][t_idx].visitors,
                     )
+                    se_int = math.hypot(se_a, se_b)
+                else:
+                    se_int = math.sqrt(variances[a] + variances[b])
+                c_mean_ab = 0.5 * (c_moments[a][0] + c_moments[b][0])
+                t_mean_ab = 0.5 * (t_moments[a][t_idx][0] + t_moments[b][t_idx][0])
+                tau_int = (
+                    inp.sequential_tau
+                    if inp.sequential_tau is not None
+                    else default_sequential_tau(metric, c_mean_ab, t_mean_ab, se_int)
+                )
+                e_val = msprt_statistic(contrast_val, se_int, tau_int)
+                margin = always_valid_ci_margin(se_int, tau_int, alpha_pair)
+                finite = math.isfinite(margin)
+                raw_p = min(1.0, 1.0 / e_val) if e_val > 0 else 1.0
+                e_values.append(float(e_val))
+                raw_ps.append(float(raw_p))
+                tested.append(
+                    InteractionContrast(
+                        stratum_a=inp.strata[a].name,
+                        stratum_b=inp.strata[b].name,
+                        lift_a=float(lift_a),
+                        lift_b=float(lift_b),
+                        contrast=float(contrast_val),
+                        se=float(se_int),
+                        raw_p_value=float(raw_p),
+                        e_value=float(e_val),
+                        ci_low=float(contrast_val - margin) if finite else None,
+                        ci_high=float(contrast_val + margin) if finite else None,
+                        sequential_tau=float(tau_int),
+                    )
+                )
             threshold = e_value_threshold(e_values, alpha_comp, correction)
             if correction in {"none", "bonferroni"}:
                 adj_ps = [
@@ -739,45 +677,48 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                 adj_ps = adjust_p_values(raw_ps, "holm")
             else:
                 adj_ps = e_bh_adjusted_p_values(e_values)
-            for item, e_val, p_adj in zip(contrasts, e_values, adj_ps, strict=True):
+            for item, e_val, p_adj in zip(tested, e_values, adj_ps, strict=True):
                 item.p_value = float(p_adj)
                 item.e_threshold = float(threshold)
                 item.significant = bool(e_val >= threshold)
-            if any(c.significant is True for c in contrasts):
+            if any(c.significant is True for c in tested):
                 interaction_detected = True
 
         else:
             # Bayesian pairwise interaction contrasts
-            for a in range(n_strata):
-                for b in range(a + 1, n_strata):
-                    lift_a, lift_b = lifts[a], lifts[b]
-                    contrast_val = lift_b - lift_a
-                    delta_draws = stratum_lift_draws[b][t_idx] - stratum_lift_draws[a][t_idx]
-                    se_val = float(np.std(delta_draws, ddof=1)) if delta_draws.size > 1 else 0.0
-                    prob_pos = float(np.mean(delta_draws > 0.0))
-                    ci_low, ci_high = np.quantile(
-                        delta_draws, [inp.alpha / 2.0, 1.0 - inp.alpha / 2.0]
+            for a, b in tested_pairs:
+                lift_a, lift_b = lifts[a], lifts[b]
+                contrast_val = lift_b - lift_a
+                delta_draws = stratum_lift_draws[b][t_idx] - stratum_lift_draws[a][t_idx]
+                se_val = float(np.std(delta_draws, ddof=1)) if delta_draws.size > 1 else 0.0
+                prob_pos = float(np.mean(delta_draws > 0.0))
+                ci_low, ci_high = np.quantile(delta_draws, [inp.alpha / 2.0, 1.0 - inp.alpha / 2.0])
+                tested.append(
+                    InteractionContrast(
+                        stratum_a=inp.strata[a].name,
+                        stratum_b=inp.strata[b].name,
+                        lift_a=float(lift_a),
+                        lift_b=float(lift_b),
+                        contrast=float(contrast_val),
+                        se=se_val,
+                        probability_positive=prob_pos,
+                        ci_low=float(ci_low),
+                        ci_high=float(ci_high),
                     )
-                    contrasts.append(
-                        InteractionContrast(
-                            stratum_a=inp.strata[a].name,
-                            stratum_b=inp.strata[b].name,
-                            lift_a=float(lift_a),
-                            lift_b=float(lift_b),
-                            contrast=float(contrast_val),
-                            se=se_val,
-                            probability_positive=prob_pos,
-                            ci_low=float(ci_low),
-                            ci_high=float(ci_high),
-                        )
-                    )
+                )
             if any(
                 c.ci_low is not None
                 and c.ci_high is not None
                 and (c.ci_low > 0.0 or c.ci_high < 0.0)
-                for c in contrasts
+                for c in tested
             ):
                 interaction_detected = True
+
+        tested_by_pair = dict(zip(tested_pairs, tested, strict=True))
+        contrasts = [
+            tested_by_pair.get((a, b)) or _untested_contrast(inp.strata, lifts, untestable, a, b)
+            for a, b in pairs
+        ]
 
         interactions.append(
             InteractionResult(
