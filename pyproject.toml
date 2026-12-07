@@ -28,8 +28,8 @@ authors = [
   { name = "Fabio-RibeiroB", email = "bradyfr@proton.me" },
 ]
 dependencies = [
-  "click>=8.0",
-  "numpy>=1.22",
+  "click>=8.2",
+  "numpy>=1.25.2",
   "openpyxl>=3.1.0",
 ]
 
@@ -40,8 +40,8 @@ test = [
   "pytest-cov>=5.0",
   "pytest-xdist>=3.8.0",
   "rich>=13",
-  "scipy>=1.11",
-  "statsmodels>=0.14",
+  "scipy>=1.16",
+  "statsmodels>=0.14.5",
 ]
 lint = [
   "pre-commit>=4.0",

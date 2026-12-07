@@ -257,8 +257,8 @@ def _reject_report_on_json_stdout(output_path: str | None, report_path: str | No
 
 
 _MIN_DEPENDENCIES: tuple[tuple[str, str], ...] = (
-    ("click", ">=8.0"),
-    ("numpy", ">=1.22"),
+    ("click", ">=8.2"),
+    ("numpy", ">=1.25.2"),
     ("openpyxl", ">=3.1.0"),
 )
 
