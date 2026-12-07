@@ -42,6 +42,7 @@ from .table import (
     UsageOptionError,
     check_arm_name,
     check_distinct_arms,
+    parse_number,
     strip_name_keys,
     variant_name,
 )
@@ -70,13 +71,8 @@ _RATIO_FIELDS = (
 
 
 def _is_finite_number(value: object) -> TypeGuard[int | float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    try:
-        # An int past the largest double raises OverflowError here; treat it as not finite.
-        return math.isfinite(value)
-    except OverflowError:
-        return False
+    # JSON fields must already be numbers: parse_number would also read numeric text.
+    return isinstance(value, (int, float)) and parse_number(value) is not None
 
 
 def _check_revenue_sums(variant: VariantInput, label: str) -> None:

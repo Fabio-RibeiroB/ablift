@@ -290,7 +290,7 @@ def resample_aa(
             key: arm_columns[key] if key in arm_columns else col.subset(order)
             for key, col in table.columns.items()
         }
-        result = analyze_rows(Table(columns, table.n_rows, table.roles))
+        result = analyze_rows(Table(columns, table.n_rows, table.roles, table.row_numbers))
         by_treatment = {c.treatment: c for c in result.comparisons}
         p_values[i] = [null_p_value(by_treatment[t]) for t in treatments]
         assert result.aa_check is not None

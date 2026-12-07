@@ -271,6 +271,8 @@ By default `ablift analyze` reads CSV and XLSX files using **positional columns*
 
 Rows with no data at all, such as blank CSV lines or empty spreadsheet rows, are skipped. A row that has data but an empty variant cell is an input error (exit code 1) in CSV and XLSX alike, with or without `--columns`: the message names the first such row, numbered as in a spreadsheet with the header as row 1, so you can fill in the name or delete the row.
 
+A numeric cell holds a plain decimal, with an optional sign and exponent: `1200`, `-0.5`, `.25` and `1.2e3` are numbers. `inf`, `nan`, an exponent too large for a float (`1e400`), thousands separators (`1,000`) and underscores (`1_000`) are not: such a cell is an input error (exit code 1) that names the column, the row (numbered as above) and the cell.
+
 ### Aggregated input (one row per variant)
 
 | Columns (in order) | Analysis |

@@ -7,7 +7,7 @@ Python made reading such a file take seconds. A ``Table`` keeps each column whol
   into them. Per-cell checks such as ``to_bool`` run once per distinct value, so their results,
   error messages included, are those of checking every cell in row order.
 * ``Numbers``: a CSV column of plain decimals (``-12.50``) and blanks, parsed from the file's bytes
-  with numpy to exactly the floats ``float()`` gives.
+  with numpy to exactly the floats ``parse_number`` gives.
 
 Indexing or iterating a ``Table`` still gives one dict per row, as ``csv.DictReader`` did, for the
 few-row aggregated and duration inputs.
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, overload
@@ -27,6 +28,45 @@ import numpy as np
 # What a cell means. Every column-level check below must agree with these per-cell functions.
 
 
+# A number cell as a spreadsheet writes it. Python's float() also takes "inf", "nan", "1_000"
+# and non-ASCII digits, which no spreadsheet reads as numbers.
+_DECIMAL = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def parse_number(value: Any) -> float | None:
+    """The finite number a cell holds, or None when it holds none.
+
+    A cell holds a number when it is an int or float (as XLSX and JSON give), or text that is a
+    decimal with an optional sign and exponent, surrounding whitespace aside. A value that is
+    infinite or NaN, or that overflows a float (``1e400``), is not a number.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if not _DECIMAL.fullmatch(text):
+            return None
+        number = float(text)
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:  # an int beyond float range
+            return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def not_a_number(field_name: str, value: Any, row: int | None) -> str:
+    """The error for a cell of ``field_name`` that holds no number; ``row`` as in a spreadsheet."""
+    where = "" if row is None else f" in row {row}"
+    if isinstance(value, int) and not isinstance(value, bool):
+        # parse_number refuses an int only past float range, and its digits would flood stderr.
+        return f"Column '{field_name}' is too large to be a number{where}."
+    return (
+        f"Column '{field_name}' must be numeric{where}, got {value!r}. Numbers are plain "
+        "decimals such as 1200, -0.5 or 1.2e3; inf, nan and 1_000 are not."
+    )
+
+
 def to_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value
@@ -35,11 +75,8 @@ def to_bool(value: Any) -> bool:
     text = str(value).strip().lower()
     if text in {"1", "true", "yes", "y", "control"}:
         return True
-    try:
-        # Numeric tokens such as "1.0" (common in exported CSVs) or 1.0 from XLSX.
-        return float(text) == 1.0
-    except ValueError:
-        return False
+    # Numeric tokens such as "1.0" (common in exported CSVs) or 1.0 from XLSX.
+    return parse_number(value) == 1.0
 
 
 _BOOL_STRINGS = {"0", "1", "true", "false", "yes", "no", "y", "n"}
@@ -54,11 +91,7 @@ def is_binary_col(values: Iterable[Any]) -> bool:
             continue
         if str(v).strip().lower() in _BOOL_STRINGS:
             continue
-        try:
-            f = float(v)
-            if f not in (0.0, 1.0):
-                return False
-        except (ValueError, TypeError):
+        if parse_number(v) not in (0.0, 1.0):
             return False
     return True
 
@@ -79,19 +112,13 @@ def is_boolean_word_col(values: Iterable[Any]) -> bool:
     return seen
 
 
-def to_finite_float(value: Any, field_name: str) -> float:
+def to_finite_float(value: Any, field_name: str, row: int | None = None) -> float:
+    """``parse_number(value)``; an error naming the column and ``row`` when it is None."""
     if value is None or value == "":
         raise ValueError(f"Missing required numeric field '{field_name}'.")
-    if isinstance(value, bool):
-        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.")
-    try:
-        number = float(value)
-    except OverflowError:  # a JSON integer past the largest double (reef R8)
-        raise ValueError(f"Column '{field_name}' is too large to be a number.") from None
-    except (TypeError, ValueError):
-        raise ValueError(f"Column '{field_name}' must be numeric, got {value!r}.") from None
-    if not math.isfinite(number):
-        raise ValueError(f"Column '{field_name}' must be finite, got {value!r}.")
+    number = parse_number(value)
+    if number is None:
+        raise ValueError(not_a_number(field_name, value, row))
     return number
 
 
@@ -143,13 +170,8 @@ def is_present(value: Any) -> bool:
 
 def _finite_float_or_nan(value: Any) -> float:
     """``to_finite_float(value)``, or NaN where that would raise."""
-    if value is None or value == "" or isinstance(value, bool):
-        return math.nan
-    try:
-        number = float(value)
-    except Exception:  # the per-cell check re-raises it, with its own message
-        return math.nan
-    return number if math.isfinite(number) else math.nan
+    number = parse_number(value)
+    return math.nan if number is None else number
 
 
 # ---------------------------------------------------------------------------------------------
@@ -281,16 +303,30 @@ class Numbers:
 Column = Factor | Numbers
 
 
+class NumberedRows(list[dict[str, Any]]):
+    """Row dicts that remember each row's number in the file, as ``Table.row_numbers``."""
+
+    def __init__(self, rows: Iterable[dict[str, Any]], row_numbers: np.ndarray) -> None:
+        super().__init__(rows)
+        self.row_numbers = row_numbers
+
+
 class Table(Sequence[dict[str, Any]]):
     """An input table stored column by column."""
 
     def __init__(
-        self, columns: Mapping[str, Column], n_rows: int, roles: dict[str, str] | None = None
+        self,
+        columns: Mapping[str, Column],
+        n_rows: int,
+        roles: dict[str, str] | None = None,
+        row_numbers: np.ndarray | None = None,
     ) -> None:
         self.columns = dict(columns)
         self.n_rows = n_rows
         # Column roles fixed by ``--columns`` (role -> column key); None for a positional table.
         self.roles = roles
+        # Each row's number in the file as a spreadsheet counts it, the header being row 1.
+        self.row_numbers = np.arange(2, n_rows + 2) if row_numbers is None else row_numbers
         self._variant_codes: tuple[list[str], np.ndarray] | None = None
 
     @classmethod
@@ -305,7 +341,8 @@ class Table(Sequence[dict[str, Any]]):
             # The variant column is read as row.get(name_col, ""), every other one as row.get(col).
             missing = "" if i == 0 else None
             columns[key] = Factor.from_values([row.get(key, missing) for row in rows], typed=True)
-        return cls(columns, len(rows))
+        row_numbers = rows.row_numbers if isinstance(rows, NumberedRows) else None
+        return cls(columns, len(rows), row_numbers=row_numbers)
 
     def __len__(self) -> int:
         return self.n_rows
@@ -364,7 +401,7 @@ class Table(Sequence[dict[str, Any]]):
 
     def subset(self, rows: np.ndarray) -> Table:
         columns = {key: col.subset(rows) for key, col in self.columns.items()}
-        return Table(columns, int(rows.size), self.roles)
+        return Table(columns, int(rows.size), self.roles, self.row_numbers[rows])
 
 
 class UsageOptionError(ValueError):
@@ -395,6 +432,16 @@ def select_headers(header: Sequence[str], roles: Mapping[str, str]) -> list[int]
                 "rename one of them."
             )
     return [positions[name][0] for name in roles.values()]
+
+
+def record_row_numbers(n_rows: int, skipped: Sequence[int]) -> np.ndarray:
+    """The spreadsheet row of each of ``n_rows`` records, past the ``skipped`` positions.
+
+    ``skipped`` is as for ``drop_blank_rows``.
+    """
+    kept = np.ones(n_rows + len(skipped), dtype=bool)
+    kept[list(skipped)] = False
+    return np.flatnonzero(kept) + 2
 
 
 def drop_blank_rows(

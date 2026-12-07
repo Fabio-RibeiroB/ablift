@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import csv
 import io
-import math
 import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -26,13 +25,17 @@ from .stats import (
 from .table import (
     Column,
     Factor,
+    NumberedRows,
     Table,
     UsageOptionError,
     check_arm_name,
     check_distinct_arms,
     drop_blank_rows,
     is_blank,
+    not_a_number,
+    parse_number,
     read_plain_csv,
+    record_row_numbers,
     reject_unnamed_rows,
     select_headers,
     strip_name_keys,
@@ -83,7 +86,7 @@ def _raise_first_invalid(
                         f"Missing required numeric field '{field}'. To keep rows with no "
                         "pre-period value (such as new users), pass --cuped-missing indicator."
                     )
-                number = to_finite_float(cell, field)
+                number = to_finite_float(cell, field, int(table.row_numbers[row]))
                 if field == nonnegative and number < 0.0:
                     raise ValueError(
                         f"Variant {name!r}: denominator column '{field}' cannot be negative "
@@ -238,7 +241,8 @@ def _read_csv_lines(
             key: Factor.from_values(cells, typed=False)
             for key, cells in zip(header, zip(*records, strict=True), strict=True)
         }
-        return drop_blank_rows(Table(columns, len(records)), variants=variants, skipped=skipped)
+        table = Table(columns, len(records), row_numbers=record_row_numbers(len(records), skipped))
+        return drop_blank_rows(table, variants=variants, skipped=skipped)
     # Empty or repeated headers, or ragged rows: build the dicts csv.DictReader would.
     rows = [_dict_reader_row(header, record) for record in records]
     if variants:
@@ -248,7 +252,11 @@ def _read_csv_lines(
             i for i, row in enumerate(rows) if is_blank(row.get(first)) and not _is_blank_row(row)
         ]
         reject_unnamed_rows(first, unnamed, skipped)
-    return [row for row in rows if not _is_blank_row(row)]
+    kept = np.array([not _is_blank_row(row) for row in rows])
+    return NumberedRows(
+        [row for row, keep in zip(rows, kept, strict=True) if keep],
+        record_row_numbers(len(records), skipped)[kept],
+    )
 
 
 def _empty_positions(records: list[list[str]]) -> list[int]:
@@ -282,7 +290,8 @@ def _read_mapped_records(
         key: Factor.from_values([record[j] for record in records], typed=False)
         for j, key in zip(picks, roles.values(), strict=True)
     }
-    return drop_blank_rows(Table(columns, len(records), roles), variants=True, skipped=skipped)
+    table = Table(columns, len(records), roles, record_row_numbers(len(records), skipped))
+    return drop_blank_rows(table, variants=True, skipped=skipped)
 
 
 def _dict_reader_row(header: list[str], record: list[str]) -> dict[Any, Any]:
@@ -306,37 +315,26 @@ def _is_blank_row(row: dict[str, Any]) -> bool:
     return all(is_blank(v) for v in row.values())
 
 
-def _to_int(value: Any, field_name: str) -> int:
+def _to_int(value: Any, field_name: str, row: int | None = None) -> int:
     if value is None or value == "":
         raise ValueError(f"Missing required integer field '{field_name}'.")
-    if isinstance(value, bool):
-        raise ValueError(
-            f"Column '{field_name}' must be numeric, got {value!r}." + _POSITIONAL_HINT
-        )
-    try:
-        number = float(value)
-    except OverflowError:  # a JSON integer past the largest double (reef R8)
-        raise ValueError(f"Column '{field_name}' is too large to be a number.") from None
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"Column '{field_name}' must be numeric, got {value!r}." + _POSITIONAL_HINT
-        ) from None
-    if not number.is_integer():
-        raise ValueError(f"Column '{field_name}' must be a whole number, got {value!r}.")
+    number = _to_float_or_none(value, field_name, row)
+    assert number is not None
+    if number != int(number):
+        where = "" if row is None else f" in row {row}"
+        raise ValueError(f"Column '{field_name}' must be a whole number{where}, got {value!r}.")
     return int(number)
 
 
-def _to_float_or_none(value: Any, field_name: str = "value") -> float | None:
+def _to_float_or_none(value: Any, field_name: str, row: int | None = None) -> float | None:
     if value is None or value == "":
         return None
-    try:
-        return float(value)
-    except OverflowError:
-        raise ValueError(f"Column '{field_name}' is too large to be a number.") from None
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"Column '{field_name}' must be numeric, got {value!r}." + _POSITIONAL_HINT
-        ) from None
+    number = parse_number(value)
+    if number is None:
+        # A huge JSON integer is a number in the right column, so the layout hint would mislead.
+        hint = "" if type(value) is int else _POSITIONAL_HINT
+        raise ValueError(not_a_number(field_name, value, row) + hint)
+    return number
 
 
 def _find_control_column(
@@ -1522,9 +1520,9 @@ def _build_payload_from_aggregated(
     ratio_cols: tuple[str, str, str, str, str] | None = None
     if len(metric_cols) == 1:
         conversions_col = metric_cols[0]
-        for row in rows:
-            value = _to_float_or_none(row.get(conversions_col), conversions_col)
-            visitors = _to_float_or_none(row.get(visitors_col), visitors_col)
+        for number, row in zip(table.row_numbers.tolist(), rows, strict=True):
+            value = _to_float_or_none(row.get(conversions_col), conversions_col, number)
+            visitors = _to_float_or_none(row.get(visitors_col), visitors_col, number)
             if value is None or visitors is None:
                 continue
             if value != int(value) or value > visitors:
@@ -1581,44 +1579,43 @@ def _build_payload_from_aggregated(
             + AGGREGATED_LAYOUT_HELP
         )
 
-    def _parse_variant_row(row: dict[str, Any], name: str, is_ctrl: bool) -> dict[str, Any]:
+    ratio_fields = (
+        "numerator_sum",
+        "numerator_sum_squares",
+        "denominator_sum",
+        "denominator_sum_squares",
+        "numerator_denominator_sum",
+    )
+
+    def _parse_variant_row(
+        row: dict[str, Any], number: int, name: str, is_ctrl: bool
+    ) -> dict[str, Any]:
         variant_obj: dict[str, Any] = {
             "name": name,
             "is_control": is_ctrl,
-            "visitors": _to_int(row.get(visitors_col), visitors_col),
+            "visitors": _to_int(row.get(visitors_col), visitors_col, number),
         }
         if conversions_col is not None:
-            variant_obj["conversions"] = _to_int(row.get(conversions_col), conversions_col)
+            variant_obj["conversions"] = _to_int(row.get(conversions_col), conversions_col, number)
         if revenue_cols is not None:
-            variant_obj["revenue_sum"] = _to_float_or_none(
-                row.get(revenue_cols[0]), revenue_cols[0]
-            )
-            variant_obj["revenue_sum_squares"] = _to_float_or_none(
-                row.get(revenue_cols[1]), revenue_cols[1]
-            )
+            for field, col in zip(
+                ("revenue_sum", "revenue_sum_squares"), revenue_cols, strict=True
+            ):
+                variant_obj[field] = _to_float_or_none(row.get(col), col, number)
         if ratio_cols is not None:
-            variant_obj["numerator_sum"] = to_finite_float(row.get(ratio_cols[0]), ratio_cols[0])
-            variant_obj["numerator_sum_squares"] = to_finite_float(
-                row.get(ratio_cols[1]), ratio_cols[1]
-            )
-            variant_obj["denominator_sum"] = to_finite_float(row.get(ratio_cols[2]), ratio_cols[2])
-            variant_obj["denominator_sum_squares"] = to_finite_float(
-                row.get(ratio_cols[3]), ratio_cols[3]
-            )
-            variant_obj["numerator_denominator_sum"] = to_finite_float(
-                row.get(ratio_cols[4]), ratio_cols[4]
-            )
+            for field, col in zip(ratio_fields, ratio_cols, strict=True):
+                variant_obj[field] = to_finite_float(row.get(col), col, number)
         return variant_obj
 
     strata_payload: list[dict[str, Any]] | None = None
     variants: list[dict[str, Any]] = []
     if stratum_col is None:
-        for row in rows:
+        for number, row in zip(table.row_numbers.tolist(), rows, strict=True):
             name = variant_name(row.get(variant_col))
             if not name:
                 continue
             is_ctrl = to_bool(row.get(control_col)) if control_col else False
-            variants.append(_parse_variant_row(row, name, is_ctrl))
+            variants.append(_parse_variant_row(row, number, name, is_ctrl))
         if not control_col and variants:
             control = default_control([v["name"] for v in variants])
             for v in variants:
@@ -1630,7 +1627,7 @@ def _build_payload_from_aggregated(
         strata_rows: dict[str, list[dict[str, Any]]] = {}
         seen_pairs: set[tuple[str, str]] = set()
         variant_order: list[str] = []
-        for row in rows:
+        for number, row in zip(table.row_numbers.tolist(), rows, strict=True):
             if _is_blank_row(row):
                 continue
             name = variant_name(row.get(variant_col))
@@ -1650,7 +1647,7 @@ def _build_payload_from_aggregated(
             if name not in variant_order:
                 variant_order.append(name)
             is_ctrl = to_bool(row.get(control_col)) if control_col else False
-            strata_rows[s_name].append(_parse_variant_row(row, name, is_ctrl))
+            strata_rows[s_name].append(_parse_variant_row(row, number, name, is_ctrl))
         if not control_col and variant_order:
             control = default_control(variant_order)
             for stratum_variants in strata_rows.values():
@@ -2070,7 +2067,9 @@ def _build_payload_from_mapped(
         checks = _unit_checks(table, unit_col)
         roles = {role: hdr for role, hdr in mapping.roles.items() if role != "unit"}
         columns = {key: col for key, col in table.columns.items() if key != unit_col}
-        payload = _build_payload_from_row_level(Table(columns, table.n_rows, roles), defaults)
+        payload = _build_payload_from_row_level(
+            Table(columns, table.n_rows, roles, table.row_numbers), defaults
+        )
         payload["input_interpretation"]["unit_checks"] = checks
         return payload
     stratum_col = mapping.roles.get("stratum")
@@ -2168,13 +2167,8 @@ def _parse_duration_expected_split(value: Any) -> list[float] | None:
             )
         weights: list[float] = []
         for part in parts:
-            try:
-                weight = float(part)
-            except ValueError:
-                raise UsageOptionError(
-                    f"Invalid weight {part!r} in expected_split: must be numeric."
-                ) from None
-            if not math.isfinite(weight) or weight <= 0:
+            weight = parse_number(part)
+            if weight is None or weight <= 0:
                 raise UsageOptionError(
                     f"Invalid weight {part!r} in expected_split: must be a finite positive number."
                 )
@@ -2190,11 +2184,8 @@ def _parse_duration_expected_split(value: Any) -> list[float] | None:
                 raise UsageOptionError(
                     f"Field 'expected_split[{idx}]' must be a positive number, got {item!r}."
                 )
-            try:
-                weight = float(item)
-            except OverflowError:  # past the largest double: reported as not finite below
-                weight = math.inf
-            if not math.isfinite(weight) or weight <= 0:
+            weight = parse_number(item)
+            if weight is None or weight <= 0:
                 raise UsageOptionError(
                     f"Field 'expected_split[{idx}]' must be a finite positive number, got {item!r}."
                 )
@@ -2244,15 +2235,10 @@ def _parse_duration_mapping(
         elif kind is int:
             out[key] = _to_int(value, key)
         else:
-            if isinstance(value, bool):
-                raise ValueError(f"Field '{key}' must be numeric, got {value!r}.")
-            try:
-                number = float(value)
-            except OverflowError:
-                raise ValueError(f"Field '{key}' is too large to be a number.") from None
-            except (TypeError, ValueError):
-                raise ValueError(f"Field '{key}' must be numeric, got {value!r}.") from None
-            if not math.isfinite(number):
+            number = parse_number(value)
+            if number is None:
+                if isinstance(value, int) and not isinstance(value, bool):
+                    raise ValueError(f"Field '{key}' is too large to be a number.")
                 raise ValueError(f"Field '{key}' must be a finite number, got {value!r}.")
             out[key] = number
     return out
