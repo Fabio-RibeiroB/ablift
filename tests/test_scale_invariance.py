@@ -137,15 +137,23 @@ def test_sequential_constant_arms_at_different_prices_are_decisive_in_any_unit(
     assert c.p_value is not None and c.p_value < 1e-200
 
 
-@pytest.mark.parametrize("price", (0.0, 1e-6, 2.0, 1e6))
-def test_sequential_constant_arms_at_the_same_price_are_no_evidence(price: float) -> None:
-    # Both arms constant at the same value (including all-zero revenue, where se = 0): no
-    # evidence, and an interval that contains the zero difference.
-    c = analyze(parse_payload(_constant_arms(price, price))).comparisons[0]
+def test_sequential_all_zero_arms_are_no_evidence() -> None:
+    # Both arms all-zero revenue, where se = 0: no evidence, and an interval that contains the
+    # zero difference.
+    c = analyze(parse_payload(_constant_arms(0.0, 0.0))).comparisons[0]
     assert not c.significant
     assert c.p_value == 1.0
     assert c.ci_low is not None and c.ci_high is not None
     assert c.ci_low <= 0.0 <= c.ci_high
+
+
+@pytest.mark.parametrize("method", ("fixed", "sequential", "bayesian"))
+@pytest.mark.parametrize("price", (1e-6, 2.0, 1e6))
+def test_constant_sums_at_the_same_nonzero_price_are_rejected(price: float, method: str) -> None:
+    # Equal means give no scale against which the variance rounding may hide is negligible, so
+    # the sums cannot tell a constant price from a spread lost to rounding (#240).
+    with pytest.raises(ValueError, match="revenue_sum_squares"):
+        analyze(parse_payload({**_constant_arms(price, price), "method": method}))
 
 
 # At large n the rounding bound on the difference in means, (n1 + n2) * eps * max|mean|, can
@@ -371,31 +379,6 @@ def test_bayesian_constant_arms_are_unit_invariant(scale: float) -> None:
     assert diff_scaled.analysis_settings.priors["beta0"] == 0.0
     assert diff_scaled.comparisons[0].probability_beats_control == 1.0
     _assert_bayesian_scaled(diff_base, diff_scaled, scale)
-
-    # Identical constant non-zero arms: no evidence at every scale.
-    same_base = analyze(
-        parse_payload(
-            {
-                **_constant_arms(2.0, 2.0),
-                "method": "bayesian",
-                "samples": 10_000,
-                "decision_policy": {"enabled": True, "max_relative_expected_loss": 0.01},
-            }
-        )
-    )
-    same_scaled = analyze(
-        parse_payload(
-            {
-                **_constant_arms(2.0 * scale, 2.0 * scale),
-                "method": "bayesian",
-                "samples": 10_000,
-                "decision_policy": {"enabled": True, "max_relative_expected_loss": 0.01},
-            }
-        )
-    )
-    assert same_scaled.recommendation is not None
-    assert same_scaled.recommendation.action == "continue_collecting_data"
-    _assert_bayesian_scaled(same_base, same_scaled, scale)
 
 
 def test_bayesian_all_zero_arpu_arms_are_clean_and_continue() -> None:

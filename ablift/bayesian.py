@@ -15,9 +15,8 @@ from .comparison import (
     _relative,
     _unadjusted_control_mean,
 )
-from .frequentist import mean_and_var_from_aggregates
 from .models import AnalysisInput, BayesianArmSummary, ComparisonResult, NigPrior, VariantInput
-from .stats import CupedArm
+from .stats import CupedArm, arpu_mean_and_var
 
 # Weakly informative, scale-invariant Normal-Inverse-Gamma prior on posterior means (ARPU
 # and CUPED): mu0 = 0, kappa0 = 1e-6, alpha0 = 1e-6, and beta0 = alpha0 * s2_pool, where
@@ -187,9 +186,7 @@ def _summarize_bayesian_draws(
 def _arpu_mean_and_ss(variant: VariantInput) -> tuple[float, float]:
     """Mean and centered sum of squares for an ARPU arm, using the zero-variance rule."""
     n = variant.visitors
-    mean, var = mean_and_var_from_aggregates(
-        n, float(variant.revenue_sum or 0.0), float(variant.revenue_sum_squares or 0.0)
-    )
+    mean, var = arpu_mean_and_var(variant)
     return mean, var * (n - 1) if n > 1 else 0.0
 
 

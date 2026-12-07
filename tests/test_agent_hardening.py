@@ -653,9 +653,10 @@ class TestAaValidationMode:
 
     @pytest.mark.parametrize("method", ["fixed", "sequential", "bayesian"])
     def test_aa_passes_on_identical_zero_variance_arpu_arms(self, method: str):
-        # Identical zero-variance arms (e.g. every visitor spent 7.0) have P(beats) == 0.0
-        # and absolute_lift == ci_low == ci_high == 0.0 — exact null equality, NOT a failure.
-        payload = _base_arpu_payload(method=method, ctrl_mean=7.0, trt_mean=7.0, sd=0.0, n=500)
+        # Identical zero-variance arms (no visitor spent anything) have P(beats) == 0.0 and
+        # absolute_lift == ci_low == ci_high == 0.0 — exact null equality, NOT a failure. Sums
+        # at a nonzero constant price are rejected instead (#240).
+        payload = _base_arpu_payload(method=method, ctrl_mean=0.0, trt_mean=0.0, sd=0.0, n=500)
         result = analyze(parse_payload(payload), aa_mode=True)
         assert result.aa_check is not None
         assert result.aa_check["flagged_variants"] == []

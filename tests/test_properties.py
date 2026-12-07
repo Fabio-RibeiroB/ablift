@@ -94,7 +94,13 @@ def experiment(draw: st.DrawFn, methods: tuple[str, ...] = ("fixed", "sequential
 
 
 def run(payload: dict) -> AnalysisResult:
-    return analyze(parse_payload(payload))
+    try:
+        return analyze(parse_payload(payload))
+    except ValueError as exc:
+        # A spread too small for the sums to resolve beside a small difference is rejected
+        # rather than read as zero variance (#240); there is no answer to check.
+        assume("cannot resolve the variance" not in str(exc))
+        raise
 
 
 def three_arm(method: str, treatment_conversions: int) -> dict:

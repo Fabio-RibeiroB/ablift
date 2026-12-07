@@ -23,7 +23,6 @@ from .frequentist import (
     _log_comb,
     _risk_ratio_null,
     always_valid_ci_margin,
-    mean_and_var_from_aggregates,
     student_t_ppf,
 )
 from .models import (
@@ -49,6 +48,7 @@ from .parsing import (
 )
 from .stats import (
     CupedArm,
+    arpu_mean_and_var,
     default_guardrail_sequential_tau,
     default_sequential_tau,
     quantile_and_variance,
@@ -316,9 +316,7 @@ def _arm_mean_and_variance(
     if metric == "arpu":
         if v.visitors < 2:
             return None
-        mean, var = mean_and_var_from_aggregates(
-            v.visitors, float(v.revenue_sum or 0.0), float(v.revenue_sum_squares or 0.0)
-        )
+        mean, var = arpu_mean_and_var(v)
         return mean, var / v.visitors
     return _agresti_caffo(v)
 

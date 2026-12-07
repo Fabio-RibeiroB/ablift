@@ -26,6 +26,9 @@ class VariantInput:
     outcome_covariate_sums: list[float] | None = None
     # Row-level observations for a quantile metric, one per randomization unit.
     values: list[float] | None = None
+    # Centred sum of squared revenue, set only from raw rows (``RowArpuMomentsPayload``), never
+    # from JSON: ``revenue_sum_squares`` cannot resolve it when values sit far from zero.
+    revenue_centred_ss: float | None = None
 
 
 @dataclass
@@ -144,6 +147,18 @@ class RowCupedMomentsPayload:
 
     covariate_origin: list[float]
     arms: dict[str, dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class RowArpuMomentsPayload:
+    """Internal carrier for each arm's centred sum of squared revenue, computed from raw rows.
+
+    Instantiated only by row-level connectors, never by JSON deserialization. ``arms`` maps a
+    variant name to its centred sum of squares; ``strata`` maps a stratum name to the same.
+    """
+
+    arms: dict[str, float]
+    strata: dict[str, dict[str, float]]
 
 
 @dataclass

@@ -9,6 +9,8 @@ from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
+from .models import VariantInput
+
 # Largest supported magnitude of a sum or sum of squares: its square (and the product of two
 # of them, as in the Cauchy-Schwarz and variance checks) must stay below the largest double.
 MAX_AGGREGATE_MAGNITUDE = 1e150
@@ -722,6 +724,92 @@ def validate_cuped_aggregates(
     return s_yy, s_xx, s_xy
 
 
+_ZERO_VARIANCE_ULPS = 64
+
+
+def mean_and_var_from_aggregates(
+    n: int, value_sum: float, value_sum_squares: float
+) -> tuple[float, float]:
+    """Mean and sample variance from ``n``, the sum and the sum of squares.
+
+    For an arm where every user spent the same amount, the centred sum of squares is pure
+    rounding error: a few ulps of ``value_sum_squares`` when the aggregates come from pairwise
+    summation (``np.sum``, warehouses). Below ``_ZERO_VARIANCE_ULPS * eps * value_sum_squares``
+    it is reported as zero variance, so 1000 x 0.70 is exact rather than a round-off variance of
+    about 1e-13 and a Welch t of about 1e9. The bound must stay this tight: one scaled by ``n``
+    would erase real variance at A/B scale (1e6 users paying 9.99, ~100 paying 10.00).
+    Rounding that slips past it still gives a huge t, and so p of about 0 or 1, not a crash.
+    """
+    mean = value_sum / max(n, 1)
+    if n <= 1:
+        return mean, 0.0
+    centered = value_sum_squares - (value_sum * value_sum) / n
+    if centered <= _ZERO_VARIANCE_ULPS * _EPS * abs(value_sum_squares):
+        return mean, 0.0
+    return mean, centered / (n - 1)
+
+
+def arpu_mean_and_var(v: VariantInput) -> tuple[float, float]:
+    """An ARPU arm's mean and sample variance, exact from raw rows when they were centred."""
+    total = float(v.revenue_sum or 0.0)
+    if v.revenue_centred_ss is None:
+        return mean_and_var_from_aggregates(v.visitors, total, float(v.revenue_sum_squares or 0.0))
+    n = v.visitors
+    return total / n, (v.revenue_centred_ss / (n - 1) if n > 1 else 0.0)
+
+
+def _hidden_arpu_variance(v: VariantInput) -> float:
+    """Sample variance an ARPU arm's aggregates may hide behind the zero-variance rule.
+
+    A centred sum of squares under the rounding floor of :func:`mean_and_var_from_aggregates`
+    may be exactly 0 or any value up to that floor: revenue far from zero relative to its spread.
+    """
+    n = v.visitors
+    if v.revenue_centred_ss is not None or n <= 1:
+        return 0.0
+    total, total_sq = float(v.revenue_sum or 0.0), float(v.revenue_sum_squares or 0.0)
+    if mean_and_var_from_aggregates(n, total, total_sq)[1] > 0.0:
+        return 0.0
+    return _ZERO_VARIANCE_ULPS * _EPS * abs(total_sq) / (n - 1)
+
+
+# The variance that rounding may hide must raise a comparison's standard error by less than this
+# fraction of the larger of that standard error and the difference.
+_HIDDEN_SE_FRACTION = 1e-3
+
+
+def check_arpu_precision(control: VariantInput, treatment: VariantInput, label: str) -> None:
+    """Reject ARPU sums whose centred variance is lost to float64 cancellation.
+
+    Revenue values far from zero with a small spread (``1e7 + {0, 1}``) leave a centred sum of
+    squares far below the rounding error of ``revenue_sum_squares``. Read as zero variance, a
+    real difference became p = 0 with a zero-width interval. Constant arms (every user paid
+    0.70 vs 0.80) keep zero variance: there the standard error rounding could add is negligible
+    beside the difference. Equal means give no such scale, so a variance both arms may hide
+    is rejected there too.
+    """
+    hidden = sum(_hidden_arpu_variance(v) / v.visitors for v in (control, treatment))
+    if hidden == 0.0:
+        return
+    (c_mean, c_var), (t_mean, t_var) = arpu_mean_and_var(control), arpu_mean_and_var(treatment)
+    diff = t_mean - c_mean
+    measured = c_var / control.visitors + t_var / treatment.visitors
+    se = math.sqrt(measured)
+    se_increase = hidden / (math.sqrt(measured + hidden) + se)
+    if se_increase <= _HIDDEN_SE_FRACTION * max(se, abs(diff)):
+        return
+    raise ValueError(
+        f"{label}revenue_sum_squares cannot resolve the variance of {control.name} vs "
+        f"{treatment.name}: the spread of revenue is too small beside its size (control mean "
+        f"about {c_mean:.6g}), so float64 rounding of the sums of squares hides it. That happens "
+        "when values sit far from zero with a small spread, or when every user paid the same "
+        "nonzero amount, which the sums cannot tell apart from a lost spread. Pass row-level "
+        "data, which ablift "
+        "centres exactly, or subtract the same constant from every revenue value before "
+        "aggregating (the absolute lift and p-value do not change; the relative lift does)."
+    )
+
+
 def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
     """Scale-relative rounding bound on ``mean2 - mean1`` for two arms of sizes ``n1``, ``n2``."""
     return (n1 + n2 + _CONSISTENCY_ULPS) * _EPS * max(abs(mean1), abs(mean2))
@@ -992,6 +1080,12 @@ def _centre_values(values: np.ndarray) -> tuple[float, np.ndarray]:
     mean = float(np.mean(values))
     _, residuals = _centre_columns(values[:, None], np.array([mean]))
     return mean, residuals[:, 0]
+
+
+def row_centred_ss(values: np.ndarray) -> float:
+    """Centred sum of squares of raw values, exact on a large constant offset (0 if constant)."""
+    _, residuals = _centre_values(values)
+    return float(residuals @ residuals)
 
 
 def _centre_rows(
