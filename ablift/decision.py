@@ -187,6 +187,7 @@ def _run_metric_comparisons(
             alpha=inp.alpha,
             control_denom_draws=control_denom_draws,
             rope=inp.rope,
+            relative_rope=inp.relative_rope,
         )
     return (
         _frequentist_comparisons(
@@ -229,6 +230,7 @@ def _submetric_analysis_input(
         samples=inp.samples,
         priors=None,
         rope=None,
+        relative_rope=None,
     )
 
 
@@ -1017,12 +1019,54 @@ def _recommend(
             risk_flags=(["some_variants_guardrail_failure"] if excluded else []) + undecided_flags,
         )
 
+    rope_ctx: tuple[str, float, float] | None = None
+    if inp.rope is not None:
+        rope_ctx = ("absolute", float(inp.rope[0]), float(inp.rope[1]))
+    elif inp.relative_rope is not None:
+        rope_ctx = ("relative", float(inp.relative_rope[0]), float(inp.relative_rope[1]))
+
+    def _rope_label() -> str:
+        assert rope_ctx is not None
+        scale, low, high = rope_ctx
+        if scale == "relative":
+            return f"relative ROPE [{low:+.2%}, {high:+.2%}]"
+        return f"ROPE [{low:g}, {high:g}]"
+
+    def _rope_futility_rationale(
+        non_losing: list[ComparisonResult],
+        *,
+        had_losers: bool,
+        stat_winners: list[ComparisonResult],
+    ) -> str:
+        label = _rope_label()
+        if not had_losers and all(c.rope_status == "equivalent" for c in non_losing):
+            if stat_winners:
+                names = ", ".join(c.treatment for c in stat_winners)
+                return (
+                    f"{names} beat control, but the entire interval "
+                    f"lies inside {label} (practically equivalent to control).{excluded_note}"
+                )
+            return (
+                f"Every treatment's interval lies inside {label} "
+                f"(practically equivalent to control).{excluded_note}"
+            )
+        if stat_winners:
+            names = ", ".join(c.treatment for c in stat_winners)
+            return (
+                f"{names} beat control, but no treatment's interval "
+                f"extends above the upper bound of {label} (futile).{excluded_note}"
+            )
+        return (
+            f"No remaining treatment's interval extends above the upper bound of {label} "
+            f"(futile).{excluded_note}"
+        )
+
     if inp.method == "bayesian":
         assert inp.decision_policy.thresholds is not None
         prob_threshold = inp.decision_policy.thresholds.bayes_prob_beats_control
         loss_threshold = expected_loss_cutoff(inp, control_arm)
 
-        qualifying_winners = [
+        stat_winners = [
             c
             for c in eligible
             if c.probability_beats_control is not None
@@ -1032,6 +1076,16 @@ def _recommend(
             and loss_threshold is not None
             and c.expected_loss <= loss_threshold
         ]
+        if rope_ctx is None:
+            qualifying_winners = stat_winners
+        else:
+            qualifying_winners = [
+                c
+                for c in stat_winners
+                if c.rope_status not in {"equivalent", "futile", "below_rope", "undefined"}
+                and c.probability_above_rope is not None
+                and c.probability_above_rope >= 0.5
+            ]
         if qualifying_winners:
             winner = min(
                 qualifying_winners,
@@ -1051,12 +1105,18 @@ def _recommend(
                 and winner.multi_arm_expected_loss is not None
                 else ""
             )
+            rope_detail = (
+                f", P(above ROPE)={winner.probability_above_rope:.3f}"
+                if rope_ctx is not None and winner.probability_above_rope is not None
+                else ""
+            )
             return Recommendation(
                 action=f"ship_{winner.treatment}",
                 rationale=(
                     f"{winner.treatment} passes Bayesian thresholds "
                     f"(P(win)={winner.probability_beats_control:.3f}, "
-                    f"expected_loss={winner.expected_loss:.6f}{multi_arm_detail}).{excluded_note}"
+                    f"expected_loss={winner.expected_loss:.6f}{multi_arm_detail}{rope_detail})."
+                    f"{excluded_note}"
                 ),
                 evidence=DecisionEvidence(
                     "probability_beats_control", float(winner.probability_beats_control or 0.0)
@@ -1116,6 +1176,60 @@ def _recommend(
             default=0.5,
         )
         risk_flags = (["some_variants_guardrail_failure"] if excluded else []) + undecided_flags
+        if rope_ctx is not None:
+            loser_names = {c.treatment for c in qualifying_losers}
+            non_losing = [c for c in eligible if c.treatment not in loser_names]
+            if non_losing and all(
+                c.rope_status in {"equivalent", "futile", "below_rope"} for c in non_losing
+            ):
+                return Recommendation(
+                    action="do_not_ship",
+                    rationale=_rope_futility_rationale(
+                        non_losing,
+                        had_losers=bool(qualifying_losers),
+                        stat_winners=stat_winners,
+                    ),
+                    evidence=DecisionEvidence("probability_beats_control", float(leading_prob)),
+                    next_best_action=(
+                        "Keep the control; the credible interval rules out any practically "
+                        "meaningful lift above the ROPE."
+                    ),
+                    risk_flags=risk_flags,
+                )
+            if (
+                rope_ctx[0] == "relative"
+                and non_losing
+                and all(c.rope_status == "undefined" for c in non_losing)
+            ):
+                return Recommendation(
+                    action="continue_collecting_data",
+                    rationale=(
+                        f"{_rope_label()} is undefined because the control value is 0 (or its "
+                        f"relative interval is unbounded), so no treatment can be evaluated "
+                        f"against it.{excluded_note}"
+                    ),
+                    evidence=DecisionEvidence("probability_beats_control", float(leading_prob)),
+                    next_best_action=(
+                        "Collect more data until the control value is stably non-zero, or set "
+                        "an absolute --rope in metric units."
+                    ),
+                    risk_flags=[*risk_flags, "relative_rope_undefined"],
+                )
+            if stat_winners:
+                return Recommendation(
+                    action="continue_collecting_data",
+                    rationale=(
+                        f"Bayesian thresholds against 0 were met, but no treatment cleared the "
+                        f"upper bound of {_rope_label()} (P(above ROPE) < 0.5) while the "
+                        f"credible interval still extends above it.{excluded_note}"
+                    ),
+                    evidence=DecisionEvidence("probability_beats_control", float(leading_prob)),
+                    next_best_action=(
+                        "Decide once at a sample size planned in advance (ablift duration "
+                        "--method bayesian); for repeated looks use --method sequential --state."
+                    ),
+                    risk_flags=risk_flags,
+                )
         if loss_threshold is None:
             return Recommendation(
                 action="continue_collecting_data",
@@ -1159,17 +1273,39 @@ def _recommend(
             )
         return f"e-value={c.e_value:.3f} >= threshold={c.e_threshold:.1f}"
 
-    winners = [c for c in eligible if c.significant and c.absolute_lift > 0]
+    stat_winners = [c for c in eligible if c.significant and c.absolute_lift > 0]
     losers = [c for c in eligible if c.significant and c.absolute_lift < 0]
+
+    if rope_ctx is None:
+        winners = stat_winners
+    else:
+        scale, _, rope_high = rope_ctx
+
+        def _rope_est(c: ComparisonResult) -> float | None:
+            return c.relative_lift if scale == "relative" else c.absolute_lift
+
+        winners = [
+            c
+            for c in stat_winners
+            if c.rope_status not in {"equivalent", "futile", "below_rope", "undefined"}
+            and (est := _rope_est(c)) is not None
+            and est >= rope_high
+        ]
 
     if winners:
         winner = max(winners, key=lambda x: x.absolute_lift)
+        rope_cleared = (
+            f" Lift also cleared the upper bound of {_rope_label()}."
+            if rope_ctx is not None
+            else ""
+        )
         evidence = (
             f"Fixed-horizon significance reached for {winner.treatment} "
-            f"(adjusted p={winner.p_value:.6g} <= alpha={inp.alpha:g}). "
+            f"(adjusted p={winner.p_value:.6g} <= alpha={inp.alpha:g}).{rope_cleared} "
             "Valid only when evaluated once at the planned experiment end."
             if fixed
             else f"mSPRT significance reached for {winner.treatment} ({e_evidence(winner)})."
+            f"{rope_cleared}"
         )
         return Recommendation(
             action=f"ship_{winner.treatment}",
@@ -1209,10 +1345,75 @@ def _recommend(
         )
 
     # The leading comparison among treatments that are not significantly worse: there are no
-    # winners here, so its p-value stays above alpha. A significant loser's p-value would sit
-    # below alpha on an action that did not act on it.
+    # winners here, so its p-value stays above alpha unless a ROPE gate held a statistically
+    # significant arm. A significant loser's p-value would sit below alpha on an action that
+    # did not act on it.
     not_losing = [c for c in eligible if not (c.significant and c.absolute_lift < 0)]
     best_p = min((c.p_value for c in not_losing if c.p_value is not None), default=1.0)
+    base_flags = (
+        (["some_variants_significantly_worse"] if losers else [])
+        + (["some_variants_guardrail_failure"] if excluded else [])
+        + undecided_flags
+    )
+
+    if rope_ctx is not None:
+        if not_losing and all(
+            c.rope_status in {"equivalent", "futile", "below_rope"} for c in not_losing
+        ):
+            return Recommendation(
+                action="do_not_ship",
+                rationale=_rope_futility_rationale(
+                    not_losing, had_losers=bool(losers), stat_winners=stat_winners
+                ),
+                evidence=DecisionEvidence(p_kind, float(best_p)),
+                next_best_action=(
+                    "Keep the control; the confidence interval rules out any practically "
+                    "meaningful lift above the ROPE."
+                ),
+                risk_flags=base_flags,
+            )
+        if (
+            rope_ctx[0] == "relative"
+            and not_losing
+            and all(c.rope_status == "undefined" for c in not_losing)
+        ):
+            return Recommendation(
+                action="do_not_ship" if fixed else "continue_collecting_data",
+                rationale=(
+                    f"{_rope_label()} is undefined because the control value is 0 (or its "
+                    f"relative confidence interval is unbounded), so no treatment can be "
+                    f"evaluated against it.{excluded_note}"
+                ),
+                evidence=DecisionEvidence(p_kind, float(best_p)),
+                next_best_action=(
+                    "Keep the control, or re-evaluate with an absolute --rope in metric units."
+                    if fixed
+                    else "Collect more data until the control value is stably non-zero, or set "
+                    "an absolute --rope in metric units."
+                ),
+                risk_flags=[*base_flags, "relative_rope_undefined"],
+            )
+        if stat_winners:
+            names = ", ".join(c.treatment for c in stat_winners)
+            return Recommendation(
+                action="do_not_ship" if fixed else "continue_collecting_data",
+                rationale=(
+                    f"{names} reached statistical significance against 0 (min adjusted "
+                    f"p={best_p:.6g} <= alpha={inp.alpha:g}), but the estimated lift did not "
+                    f"clear the upper bound of {_rope_label()} while the confidence interval "
+                    f"still extends above it.{excluded_note}"
+                ),
+                evidence=DecisionEvidence(p_kind, float(best_p)),
+                next_best_action=(
+                    "Keep the control rather than shipping a lift below the minimum meaningful "
+                    "threshold; plan a new run if a larger effect is expected."
+                    if fixed
+                    else "Collect more data to see whether lift clears the ROPE upper bound or "
+                    "falls inside it."
+                ),
+                risk_flags=base_flags,
+            )
+
     return Recommendation(
         action="do_not_ship" if fixed else "continue_collecting_data",
         rationale=(
@@ -1231,7 +1432,5 @@ def _recommend(
             else "Collect more data and re-run; the always-valid test controls the error rate "
             "no matter how often you look."
         ),
-        risk_flags=(["some_variants_significantly_worse"] if losers else [])
-        + (["some_variants_guardrail_failure"] if excluded else [])
-        + undecided_flags,
+        risk_flags=base_flags,
     )

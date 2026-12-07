@@ -304,6 +304,7 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "random_seed",
         "priors",
         "rope",
+        "relative_rope",
         "input_interpretation",
         "look_id",
         "covariate_names",
@@ -417,15 +418,15 @@ def _parse_priors(raw: Any) -> BayesianPriors | None:
     return BayesianPriors(beta=beta, nig=nig)
 
 
-def _parse_rope(raw: object) -> tuple[float, float] | None:
+def _parse_rope(raw: object, *, field_name: str = "rope") -> tuple[float, float] | None:
     if raw is None:
         return None
     if not isinstance(raw, (list, tuple)) or len(raw) != 2:
-        raise ValueError("'rope' must be a 2-element list [low, high] with low < high.")
-    low = _require_finite_float(raw[0], "rope[0]")
-    high = _require_finite_float(raw[1], "rope[1]")
+        raise ValueError(f"'{field_name}' must be a 2-element list [low, high] with low < high.")
+    low = _require_finite_float(raw[0], f"{field_name}[0]")
+    high = _require_finite_float(raw[1], f"{field_name}[1]")
     if low >= high:
-        raise ValueError(f"'rope' requires low < high, got [{low}, {high}].")
+        raise ValueError(f"'{field_name}' requires low < high, got [{low}, {high}].")
     return (low, high)
 
 
@@ -855,7 +856,8 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         raise ValueError(f"experiment_name must be a string, got {type(experiment_name).__name__}.")
     look_id = _validate_look_id(payload.get("look_id"))
     priors = _parse_priors(payload.get("priors"))
-    rope = _parse_rope(payload.get("rope"))
+    rope = _parse_rope(payload.get("rope"), field_name="rope")
+    relative_rope = _parse_rope(payload.get("relative_rope"), field_name="relative_rope")
     return AnalysisInput(
         experiment_name=experiment_name or "experiment",
         method=method,
@@ -876,6 +878,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         look_id=look_id,
         priors=priors,
         rope=rope,
+        relative_rope=relative_rope,
         strata=strata,
         covariate_names=payload.get("covariate_names"),
         cross_fit_cuped=cross_fit_cuped,
@@ -1142,18 +1145,24 @@ def _validate_priors(inp: AnalysisInput) -> None:
 
 
 def _validate_rope(inp: AnalysisInput) -> None:
-    if inp.rope is None:
-        return
-    if inp.method != "bayesian":
+    if inp.rope is not None and inp.relative_rope is not None:
+        raise ValueError("Specify either 'rope' or 'relative_rope', not both.")
+    for field_name, bounds in (("rope", inp.rope), ("relative_rope", inp.relative_rope)):
+        if bounds is None:
+            continue
+        if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
+            raise ValueError(
+                f"'{field_name}' must be a 2-element (low, high) pair with low < high."
+            )
+        low = _require_finite_float(bounds[0], f"{field_name}[0]")
+        high = _require_finite_float(bounds[1], f"{field_name}[1]")
+        if low >= high:
+            raise ValueError(f"'{field_name}' requires low < high, got [{low}, {high}].")
+    if inp.relative_rope is not None and inp.strata and inp.method != "bayesian":
         raise ValueError(
-            f"rope only applies when method is 'bayesian'; remove it for method '{inp.method}'."
+            "relative_rope requires relative confidence intervals, which stratified "
+            f"'{inp.method}' analysis does not compute yet; use absolute 'rope' or method 'bayesian'."
         )
-    if not isinstance(inp.rope, (tuple, list)) or len(inp.rope) != 2:
-        raise ValueError("'rope' must be a 2-element (low, high) pair with low < high.")
-    low = _require_finite_float(inp.rope[0], "rope[0]")
-    high = _require_finite_float(inp.rope[1], "rope[1]")
-    if low >= high:
-        raise ValueError(f"'rope' requires low < high, got [{low}, {high}].")
 
 
 def _ordered_stratum_variants(

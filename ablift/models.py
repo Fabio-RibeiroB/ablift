@@ -185,6 +185,7 @@ class AnalysisInput:
     look_id: str | None = None
     priors: BayesianPriors | None = None
     rope: tuple[float, float] | None = None
+    relative_rope: tuple[float, float] | None = None
     strata: list[StratumInput] = field(default_factory=list)
     covariate_names: list[str] | None = None
     cross_fit_cuped: CrossFitCupedPayload | None = None
@@ -214,8 +215,10 @@ class AnalysisSettings:
     look_id: str | None = None
     # UTC ISO-8601 timestamp (YYYY-MM-DDTHH:MM:SSZ) set by the CLI; None in pure-Python analyze().
     run_at: str | None = None
-    # Configured Region of Practical Equivalence [low, high] on absolute lift (Bayesian only).
+    # Configured Region of Practical Equivalence [low, high] on absolute lift.
     rope: list[float] | None = None
+    # Configured Region of Practical Equivalence [low, high] on relative lift.
+    relative_rope: list[float] | None = None
 
 
 @dataclass
@@ -259,6 +262,9 @@ class ComparisonResult:
     probability_in_rope: float | None = None
     probability_above_rope: float | None = None
     probability_below_rope: float | None = None
+    # Interval relation to the configured ROPE (absolute or relative), or None when unset:
+    # "above_rope", "below_rope", "equivalent", "futile", "inconclusive", or "undefined".
+    rope_status: str | None = None
     probability_best: float | None = None
     multi_arm_expected_loss: float | None = None
     ci_low: float | None = None

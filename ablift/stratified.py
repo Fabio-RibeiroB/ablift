@@ -15,6 +15,7 @@ from .comparison import (
     _control_mean_is_zero,
     _ratio_mean_and_var,
     _relative,
+    attach_rope_status,
 )
 from .frequentist import (
     _apply_correction,
@@ -250,6 +251,7 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
             expected_split=inp.expected_split,
             priors=inp.priors,
             rope=inp.rope,
+            relative_rope=inp.relative_rope,
         )
 
         if inp.method == "bayesian":
@@ -265,6 +267,7 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                 s_draws,
                 alpha=inp.alpha,
                 rope=inp.rope,
+                relative_rope=inp.relative_rope,
             )
             if metric != "ratio":
                 if overall_draws_bayes is None:
@@ -276,7 +279,11 @@ def evaluate_stratified(inp: AnalysisInput) -> StratifiedResult:
                     overall_rates_bayes[arm_i] += w_s * rate_val
             stratum_lift_draws.append([t_arr - s_draws[0] for t_arr in s_draws[1:]])
         else:
-            s_comparisons = _frequentist_comparisons(s_inp, s_control, s_treatments)
+            s_comparisons = attach_rope_status(
+                _frequentist_comparisons(s_inp, s_control, s_treatments),
+                rope=inp.rope,
+                relative_rope=inp.relative_rope,
+            )
             s_bayes_arms = None
 
         c_moments.append(_stratum_arm_mean_var_n(s_control, metric))

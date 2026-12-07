@@ -400,44 +400,49 @@ class RopeBehaviorTests(unittest.TestCase):
                 expected,
             )
 
-    def test_rope_is_informational_and_does_not_alter_recommendation(self):
-        policy = DecisionPolicy(
-            enabled=True,
-            thresholds=DecisionThresholds(bayes_prob_beats_control=0.95, max_expected_loss=0.01),
-        )
+    def test_rope_gates_the_recommendation(self):
+        # Issue #157: a lift that is certain but inside the ROPE must not ship. The lift is
+        # +0.01 (5% -> 6%), so a wide ROPE holds the whole interval and a tiny one is cleared.
         variants = [
-            VariantInput(name="control", visitors=10000, conversions=500, is_control=True),
-            VariantInput(name="t", visitors=10000, conversions=600, is_control=False),
+            VariantInput(name="control", visitors=40000, conversions=2000, is_control=True),
+            VariantInput(name="t", visitors=40000, conversions=2400, is_control=False),
         ]
-        r_no_rope = analyze(
-            AnalysisInput(
-                experiment_name="rec_check",
-                method="bayesian",
-                primary_metric="conversion_rate",
-                variants=variants,
-                decision_policy=policy,
-                samples=10000,
-                random_seed=7,
+        cases = [
+            (None, None, "ship_t", None),
+            ((-0.5, 0.5), None, "do_not_ship", "equivalent"),
+            ((-0.001, 0.001), None, "ship_t", "above_rope"),
+            (None, (-0.5, 0.5), "do_not_ship", "equivalent"),
+            (None, (-0.02, 0.02), "ship_t", "above_rope"),
+        ]
+        for method in ("bayesian", "fixed", "sequential"):
+            policy = (
+                DecisionPolicy(
+                    enabled=True,
+                    thresholds=DecisionThresholds(
+                        bayes_prob_beats_control=0.95, max_expected_loss=0.01
+                    ),
+                )
+                if method == "bayesian"
+                else DecisionPolicy(enabled=True, thresholds=None)
             )
-        )
-        r_wide_rope = analyze(
-            AnalysisInput(
-                experiment_name="rec_check",
-                method="bayesian",
-                primary_metric="conversion_rate",
-                variants=variants,
-                decision_policy=policy,
-                rope=(-0.5, 0.5),
-                samples=10000,
-                random_seed=7,
-            )
-        )
-        assert r_no_rope.recommendation is not None and r_wide_rope.recommendation is not None
-        p_in = r_wide_rope.comparisons[0].probability_in_rope
-        assert p_in is not None
-        self.assertEqual(r_no_rope.recommendation.action, "ship_t")
-        self.assertEqual(r_wide_rope.recommendation.action, r_no_rope.recommendation.action)
-        self.assertGreater(p_in, 0.99)
+            for rope, relative_rope, action, status in cases:
+                with self.subTest(method=method, rope=rope, relative_rope=relative_rope):
+                    result = analyze(
+                        AnalysisInput(
+                            experiment_name="rec_check",
+                            method=method,
+                            primary_metric="conversion_rate",
+                            variants=variants,
+                            decision_policy=policy,
+                            rope=rope,
+                            relative_rope=relative_rope,
+                            samples=10000,
+                            random_seed=7,
+                        )
+                    )
+                    assert result.recommendation is not None
+                    self.assertEqual(result.recommendation.action, action)
+                    self.assertEqual(result.comparisons[0].rope_status, status)
 
     def test_submetric_isolation_priors_and_rope_do_not_leak(self):
         secondary = [
@@ -510,7 +515,7 @@ class RopeBehaviorTests(unittest.TestCase):
 
 class ValidationAndHashTests(unittest.TestCase):
     def test_validate_input_rejects_method_and_family_mismatches(self):
-        # Non-Bayesian rejects priors & rope
+        # Non-Bayesian rejects priors; rope and relative_rope exclude each other
         for method in ("fixed", "sequential"):
             with self.assertRaisesRegex(ValueError, "only apply when method is 'bayesian'"):
                 validate_input(
@@ -522,7 +527,7 @@ class ValidationAndHashTests(unittest.TestCase):
                         priors=BayesianPriors(beta=BetaPrior(2.0, 18.0)),
                     )
                 )
-            with self.assertRaisesRegex(ValueError, "only applies when method is 'bayesian'"):
+            with self.assertRaisesRegex(ValueError, "either 'rope' or 'relative_rope'"):
                 validate_input(
                     AnalysisInput(
                         experiment_name="m",
@@ -530,6 +535,7 @@ class ValidationAndHashTests(unittest.TestCase):
                         primary_metric="conversion_rate",
                         variants=_conv_variants(),
                         rope=(-0.01, 0.01),
+                        relative_rope=(-0.01, 0.01),
                     )
                 )
 
@@ -1132,10 +1138,12 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 )
                 self.assertIsNone(d_ratio["analysis_settings"]["rope"])
 
-                # 6. Fixed / sequential drop config priors & rope
+                # 6. Fixed / sequential drop config priors but keep the ROPE, which gates them too
                 r_fixed = self.runner.invoke(cli, ["analyze", str(conv_csv), "--method", "fixed"])
                 self.assertEqual(r_fixed.exit_code, 0, r_fixed.output)
-                self.assertIsNone(json.loads(r_fixed.stdout)["analysis_settings"]["rope"])
+                self.assertEqual(
+                    json.loads(r_fixed.stdout)["analysis_settings"]["rope"], [-0.01, 0.01]
+                )
 
                 # 7. Precedence: JSON overrides config; CLI overrides both
                 json_override = {

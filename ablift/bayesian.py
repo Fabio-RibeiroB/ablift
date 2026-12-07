@@ -64,6 +64,7 @@ def _summarize_bayesian_draws(
     alpha: float,
     control_denom_draws: np.ndarray | None = None,
     rope: tuple[float, float] | None = None,
+    relative_rope: tuple[float, float] | None = None,
     use_rates_for_relative: bool = False,
     control_is_zero: bool | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary]]:
@@ -150,9 +151,19 @@ def _summarize_bayesian_draws(
         rel_ci_low = rel_ci_high = None
         if relative_defined:
             np.divide(diff, np.abs(denom_draws, out=rel_buf), out=rel_buf)
+            if relative_rope is not None:
+                rope_low, rope_high = relative_rope
+                n_below = int(np.count_nonzero(np.less(rel_buf, rope_low, out=mask)))
+                n_above = int(np.count_nonzero(np.greater(rel_buf, rope_high, out=mask)))
+                n_in = n - n_below - n_above
+                p_below_rope = n_below / n
+                p_above_rope = n_above / n
+                p_in_rope = n_in / n
             rel_ci_low, rel_ci_high = _finite_or_none(
                 np.quantile(rel_buf, [tail, 1.0 - tail], overwrite_input=True)
             )
+            if relative_rope is not None and (rel_ci_low is None or rel_ci_high is None):
+                p_below_rope = p_in_rope = p_above_rope = None
         ci_low, ci_high = np.quantile(diff, [tail, 1.0 - tail], overwrite_input=True)
         extra_rel: dict[str, Any] = {}
         if use_rates_for_relative:

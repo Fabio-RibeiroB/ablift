@@ -188,3 +188,57 @@ def _comparison(
         absolute_lift=diff,
         **stats,
     )
+
+
+def classify_rope_status(
+    comp: ComparisonResult,
+    *,
+    rope: tuple[float, float] | None,
+    relative_rope: tuple[float, float] | None,
+) -> str | None:
+    """Classify a comparison's interval against a configured absolute or relative ROPE.
+
+    Returns ``None`` when no ROPE is configured, ``"undefined"`` when the matching interval
+    is missing (e.g. control mean is 0 or its interval crosses 0 for ``relative_rope``, or an
+    ARPU arm has fewer than 2 visitors), otherwise one of:
+
+    - ``"above_rope"``: ``ci_low > high`` (entire interval exceeds the ROPE upper bound)
+    - ``"below_rope"``: ``ci_high < low`` (entire interval lies below the ROPE lower bound)
+    - ``"equivalent"``: ``low <= ci_low`` and ``ci_high <= high`` (interval inside the ROPE)
+    - ``"futile"``: ``ci_low < low <= ci_high <= high`` (rules out a lift above ``high``)
+    - ``"inconclusive"``: ``ci_low <= high < ci_high`` (interval still extends above ``high``)
+    """
+    if rope is None and relative_rope is None:
+        return None
+    if rope is not None:
+        low, high = rope
+        ci_low, ci_high = comp.ci_low, comp.ci_high
+    else:
+        assert relative_rope is not None
+        low, high = relative_rope
+        ci_low, ci_high = comp.relative_ci_low, comp.relative_ci_high
+    if ci_low is None or ci_high is None or not (math.isfinite(ci_low) and math.isfinite(ci_high)):
+        return "undefined"
+    if ci_low > high:
+        return "above_rope"
+    if ci_high < low:
+        return "below_rope"
+    if ci_low >= low and ci_high <= high:
+        return "equivalent"
+    if ci_high <= high:
+        return "futile"
+    return "inconclusive"
+
+
+def attach_rope_status(
+    comparisons: list[ComparisonResult],
+    *,
+    rope: tuple[float, float] | None,
+    relative_rope: tuple[float, float] | None,
+) -> list[ComparisonResult]:
+    """Populate ``rope_status`` on each comparison in place and return the list."""
+    if rope is None and relative_rope is None:
+        return comparisons
+    for comp in comparisons:
+        comp.rope_status = classify_rope_status(comp, rope=rope, relative_rope=relative_rope)
+    return comparisons
