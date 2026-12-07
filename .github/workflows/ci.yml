@@ -68,6 +68,29 @@ jobs:
       - run: uv run ablift doctor --strict
       - run: make demo
 
+  # macOS and Windows on one Python version (#230). A separate job so the Linux
+  # Python-version matrix above stays independent of the OS coverage.
+  test-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv sync --locked
+      - run: uv run pytest -n auto
+      - run: uv run ablift doctor --strict
+      # Calls the script directly: Windows runners have Git Bash but not make.
+      - run: bash scripts/run_demo.sh
+
   package:
     runs-on: ubuntu-latest
     steps:

@@ -113,7 +113,15 @@ def _jq_step(
 
 
 def render_svg() -> str:
-    console = Console(record=True, width=96, height=21, file=io.StringIO(), force_terminal=True)
+    # legacy_windows=False: rich would otherwise drop a column on Windows consoles (#230).
+    console = Console(
+        record=True,
+        width=96,
+        height=21,
+        file=io.StringIO(),
+        force_terminal=True,
+        legacy_windows=False,
+    )
     console.print(_prompt(f"cat {INPUT}"))
     console.print((ROOT / INPUT).read_text(encoding="utf-8").rstrip(), highlight=False)
     console.print()

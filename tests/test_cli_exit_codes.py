@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -141,6 +142,11 @@ def test_unwritable_output_is_a_clean_error(args: list[str], tmp_path: Path) -> 
     assert f"Error: Could not write {target}: {blocker} is not a directory" in result.output
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32",
+    reason="#285: Windows reports a directory target as 'Permission denied'",
+    strict=True,
+)
 @pytest.mark.parametrize("args", WRITE_ARGS, ids=WRITE_IDS)
 def test_output_path_that_is_a_directory_is_a_clean_error(args: list[str], tmp_path: Path) -> None:
     result = invoke([*args, str(tmp_path)])
