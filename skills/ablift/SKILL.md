@@ -71,7 +71,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian|group-sequentia
 - **Expected-loss units:** `--max-expected-loss` (default `0.001`) is in metric units, so it is far too strict for dollar ARPU and toothless for rare conversions. Prefer `--max-relative-expected-loss 0.01` (1% of the control value) and read the applied cutoff from `analysis_settings.decision_policy.thresholds.max_expected_loss`.
 - **Which arm is control:** without an `is_control` column, the variant named `control` is the control, otherwise the first row. If `control_inferred` is in `risk_flags`, the control was guessed from row order: confirm `control_variant` before reading any lift.
 - **Zero control rate:** `relative_lift` and relative CIs are `null` when `control_rate == 0`; evaluate `absolute_lift` and `ci_low`/`ci_high`.
-- **Sparse conversions:** with `sparse_conversions` in `risk_flags` (`fixed`), `significant` follows Fisher's exact test, which is stricter than the reported intervals. An interval that excludes 0 there is not a significant result; read `significant` or `p_value`.
+- **Sparse conversions:** with `sparse_conversions` in `risk_flags` (`fixed`), `significant` follows Fisher's exact test, which no reported interval inverts, so the intervals can disagree with it either way. Read `significant` or `p_value`, not whether an interval contains 0.
 - **Unverified runtime:** run `ablift doctor --strict` once in CI or a fresh sandbox to verify the installation.
 
 ## References

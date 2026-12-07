@@ -884,7 +884,7 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
         elif comp.metric == "conversion_rate" and comp.test_statistic is None:
             lines.append(
                 "  - Test: Fisher's exact (sparse counts); the verdict follows this p-value, and "
-                "the score intervals above can exclude 0 when it is not significant"
+                "the score intervals above can disagree with it"
             )
         else:
             lines.append(f"  - z-statistic: {_fmt_float(comp.test_statistic, 4)}")

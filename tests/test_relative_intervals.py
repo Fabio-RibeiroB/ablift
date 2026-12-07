@@ -792,8 +792,22 @@ def test_sparse_report_says_the_verdict_follows_fishers_test() -> None:
     report = build_markdown_report(result)
     assert (
         "  - Test: Fisher's exact (sparse counts); the verdict follows this p-value, and the "
-        "score intervals above can exclude 0 when it is not significant" in report
+        "score intervals above can disagree with it" in report
     )
+
+
+def test_sparse_fisher_can_reject_while_the_interval_contains_0() -> None:
+    # 42/200 against 0/15: Fisher's p is 0.0465 (scipy agrees), but Newcombe's interval reaches
+    # just above 0, so the disagreement on a sparse table runs both ways.
+    result = analyze(parse_payload(_conversion_payload("fixed", [(200, 42), (15, 0)])))
+    comp = result.comparisons[0]
+    assert "sparse_conversions" in result.risk_flags
+    fisher = sps.fisher_exact([[42, 158], [0, 15]]).pvalue
+    assert comp.p_value == pytest.approx(fisher, rel=1e-9)
+    assert fisher < 0.05
+    assert comp.significant is True
+    assert comp.ci_low is not None and comp.ci_high is not None
+    assert comp.ci_low < 0 < comp.ci_high
 
 
 def _score_ratio_bounds_decimal(x_c: int, n_c: int, x_t: int, n_t: int, z: float) -> list[float]:
