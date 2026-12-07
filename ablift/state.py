@@ -178,10 +178,16 @@ class TauPins:
         self.defaults[treatment] = default
 
     def pinned_explicitly(self, treatment: str) -> bool:
-        """Whether the tau pinned after this look came from an explicit ``--sequential-tau``."""
+        """Whether the tau pinned after this look was chosen: some look passed it as ``--sequential-tau``.
+
+        A look that passes the pinned value marks it chosen. One that passes a different value
+        (only possible with ``--force``) leaves the pin as it was, chosen or not.
+        """
         if treatment in self._explicit:
             return True
-        return self._pinned.get(treatment) is None and self.explicit_now.get(treatment, False)
+        pinned = self._pinned.get(treatment)
+        passed = self.explicit_now.get(treatment, False)
+        return passed and (pinned is None or self.used.get(treatment) == pinned)
 
     def stale(self) -> list[str]:
         """Treatments whose pinned *default* tau is far from this look's default."""

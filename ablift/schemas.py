@@ -2932,7 +2932,7 @@ def build_sequential_state_schema() -> dict[str, Any]:
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    "Treatments whose sequential_tau was pinned from an explicit "
+                    "Treatments whose sequential_tau was pinned from, or later passed as, an explicit "
                     "--sequential-tau rather than the data-dependent default; they are never "
                     "flagged stale_sequential_tau."
                 ),
