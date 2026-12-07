@@ -97,9 +97,10 @@ def _locked(path: str) -> Iterator[None]:
     """Hold an exclusive advisory lock on ``.<name>.lock`` beside the file ``path`` names.
 
     A symlinked ``path`` is followed, as the write follows it, so every route to one state file
-    takes the same lock. The lock file stays: deleting it would let a run waiting on the old file race a new one.
-    A directory that refuses the lock file (read-only, with ``path`` itself writable) gets no
-    lock, and the unchanged check alone guards the write.
+    takes the same lock. The lock file stays: deleting it would let a run waiting on the old
+    file race a new one. A lock file that cannot be opened (another user's, say) means no lock,
+    and the unchanged check alone guards the write. A read-only directory never gets this far:
+    the write cannot stage its temporary file there.
     """
     real = os.path.realpath(path)
     lock_path = os.path.join(os.path.dirname(real), f".{os.path.basename(real)[:100]}.lock")
