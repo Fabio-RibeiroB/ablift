@@ -1,0 +1,1 @@
+`ablift` now has one contract suite that runs every public subcommand and asserts JSON on stdout, nothing but diagnostics on stderr, and no ANSI escapes outside a TTY, so a leaked warning or a stray colour fails in CI instead of in a caller's parser.
