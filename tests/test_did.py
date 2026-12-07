@@ -330,7 +330,9 @@ def test_leave_one_out_finds_the_unit_that_drives_the_estimate():
     without_big = loo["refits"][0]
     assert not effect["significant"] and without_big["significant"]
     assert loo["significance_changes"] and not loo["sign_changes"]
-    assert loo["overturning_units"] == [] and "influential_unit" not in result["risk_flags"]
+    # The conclusion hinges on one unit in this direction too, so the flag fires (#310);
+    # `overturning_units` stays empty because that list names the other direction.
+    assert loo["overturning_units"] == [] and "influential_unit" in result["risk_flags"]
 
 
 def test_a_significant_result_that_rests_on_one_unit_is_flagged():

@@ -635,7 +635,13 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
             raise ValueError(f"The panel is too extreme to analyse: {name} is not finite.")
 
     leave_one_out = _leave_one_out(raw, effect, alpha)
-    if leave_one_out["overturning_units"]:
+    # Both directions matter: a significant result that one unit overturns, and an
+    # inconclusive one that becomes significant without that unit (#310). Only the first
+    # was flagged, so an agent gating on risk_flags missed a conclusion that rests on one
+    # unit just as completely.
+    if leave_one_out["overturning_units"] or (
+        not effect["significant"] and any(refit["significant"] for refit in leave_one_out["refits"])
+    ):
         flags.append("influential_unit")
 
     return {
