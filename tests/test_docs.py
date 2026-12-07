@@ -1,11 +1,12 @@
 """Guardrails that keep README.md and docs/ in step with the code.
 
-These run in CI and in the pre-commit hook. When one fails, fix the docs (or run
-`make docs` to re-render the demo image) rather than loosening the check.
+These run in CI and in the pre-commit hook. When one fails, fix the docs rather than
+loosening the check.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -13,9 +14,11 @@ import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import click
 import pytest
+from click.testing import CliRunner
 
 from ablift.cli import cli
 
@@ -217,15 +220,48 @@ def test_install_instructions_match_release_state() -> None:
         assert not allows_pre, f"{version} is stable: drop the pre-release install flags"
 
 
-def test_demo_image_matches_current_cli_output() -> None:
-    sys.path.insert(0, str(ROOT / "scripts"))
-    try:
-        from render_demo import OUTPUT, render_svg
-    finally:
-        sys.path.pop(0)
-    assert OUTPUT.read_text(encoding="utf-8") == render_svg(), (
-        "docs/demo.svg is stale; run `make docs`"
+def _assert_trimmed_json_matches(shown: Any, actual: Any, path: str = "$") -> None:
+    if isinstance(shown, dict):
+        assert isinstance(actual, dict), f"{path}: expected object, got {type(actual).__name__}"
+        for key, value in shown.items():
+            assert key in actual, f"{path}: missing key {key!r} in CLI output"
+            _assert_trimmed_json_matches(value, actual[key], f"{path}.{key}")
+    elif isinstance(shown, list):
+        assert isinstance(actual, list), f"{path}: expected list, got {type(actual).__name__}"
+        assert len(shown) == len(actual), f"{path}: expected {len(shown)} items, got {len(actual)}"
+        for i, (item_shown, item_actual) in enumerate(zip(shown, actual, strict=True)):
+            _assert_trimmed_json_matches(item_shown, item_actual, f"{path}[{i}]")
+    elif isinstance(shown, float):
+        assert isinstance(actual, (int, float)) and not isinstance(actual, bool), (
+            f"{path}: expected number, got {actual!r}"
+        )
+        assert shown == round(float(actual), 3), (
+            f"{path}: README shows {shown}, CLI produced {actual!r} (rounded: {round(float(actual), 3)})"
+        )
+    else:
+        assert shown == actual, f"{path}: README shows {shown!r}, CLI produced {actual!r}"
+
+
+def test_readme_demo_output_matches_current_cli_output() -> None:
+    readme = README.read_text(encoding="utf-8")
+    match = re.search(
+        r"```bash\n(ablift analyze examples/checkout_test\.csv --method sequential)\n```\s*"
+        r"```json\n(.*?)```",
+        readme,
+        re.S,
     )
+    assert match is not None, (
+        "README.md is missing the sequential demo command followed by its JSON output block"
+    )
+    shown = json.loads(match.group(2))
+    run = CliRunner().invoke(
+        cli,
+        ["analyze", str(ROOT / "examples" / "checkout_test.csv"), "--method", "sequential"],
+        catch_exceptions=False,
+    )
+    assert run.exit_code == 0, run.output
+    actual = json.loads(run.stdout)
+    _assert_trimmed_json_matches(shown, actual)
 
 
 def test_no_generated_artifacts_are_tracked() -> None:

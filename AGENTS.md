@@ -30,7 +30,7 @@
 - `ablift/connectors.py`, `ablift/table.py` — JSON/CSV/XLSX/stdin ingestion, `--columns` mapping, and row-level aggregation
 - `ablift/reporting.py`, `ablift/schemas.py` — Markdown report rendering and Draft 2020-12 JSON Schemas
 - `tests/` — Unit, property, reference-implementation (`scipy`/`statsmodels`), schema, and docs guardrail tests
-- `docs/` — Reference documentation and rendered `docs/demo.svg`
+- `docs/` — Reference documentation and `docs/logo.svg`
 - `skills/` — Operational agent skill (`skills/ablift/SKILL.md`)
 - `changes/` — Towncrier changelog fragments (see `changes/README.md`)
 
@@ -46,7 +46,6 @@ Always use `uv` for Python commands.
 | `make lint` | Runs `uv run ruff check .`, `uv run ruff format --check .`, and `uv run ty check` |
 | `uv run ablift doctor --strict` | Environment self-check |
 | `make demo` | Run bundled example demos |
-| `make docs` | Re-render `docs/demo.svg` from real CLI output |
 | `make changelog-check` | Verify a `changes/` fragment exists when `ablift/` changed vs `origin/main` |
 | `uv run pre-commit install --hook-type pre-commit --hook-type pre-push` | Install git hooks once from the main checkout only (git shares hooks across worktrees; never run from a worktree) |
 </important>
@@ -66,7 +65,7 @@ Always use `uv` for Python commands.
 <important if="you change CLI commands, options, output fields, examples, or the package version">
 - Update `README.md`, `docs/`, and `ablift/schemas.py` in the same change.
 - Prove the change on the real CLI, before and after, with `.agents/skills/verify-ablift/SKILL.md`.
-- `tests/test_docs.py` (also a pre-commit hook) fails on undocumented options, documented commands that no longer run, broken links, a stale install line, or a stale `docs/demo.svg` (fix with `make docs`).
+- `tests/test_docs.py` (also a pre-commit hook) fails on undocumented options, documented commands that no longer run, broken links, a stale install line, or drifted README demo output.
 </important>
 
 <important if="you are opening or reviewing a PR from an outside contributor">

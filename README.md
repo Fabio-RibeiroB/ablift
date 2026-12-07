@@ -11,13 +11,38 @@
 
 **Rigorous A/B test statistics in one CLI, built for agents and pipelines. JSON in, JSON out.**
 
-Analyze A/B and A/B/n experiments, catch broken randomization (SRM, covariate imbalance, duplicate units), reduce variance with CUPED/CUPAC, plan sample size and power, and run balanced-panel difference-in-differences (multi-region geo and multi-unit switchback designs) straight from CSV, XLSX, JSON, or stdin — without notebook glue or `scipy`/`statsmodels` at runtime.
+Analyze A/B/n experiments (sequential mSPRT, group-sequential, fixed-horizon, Bayesian), catch broken randomization, apply CUPED/CUPAC, plan sample size and power, and run balanced-panel difference-in-differences (multi-region geo and multi-unit switchback designs) from CSV, XLSX, JSON, or stdin — with no notebook glue and no `scipy`/`statsmodels` at runtime. Recommendations are opt-in (`--recommend`).
 
-Supports **sequential** (mSPRT), **group-sequential** (Lan-DeMets alpha spending), **fixed-horizon**, and **Bayesian** inference. Every command outputs structured JSON (and optional Markdown reports) with explicit interval levels and data-quality flags; automated ship/wait/rollback recommendations are off by default until you pass `--recommend`.
+```bash
+ablift analyze examples/checkout_test.csv --method sequential
+```
 
-![ablift running a sequential A/B/n analysis with automatic SRM checks and planning sample size](https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/docs/demo.svg)
+```json
+{
+  "srm": {"passed": true},
+  "risk_flags": [],
+  "comparisons": [
+    {
+      "treatment": "new_checkout",
+      "relative_lift": 0.175,
+      "relative_ci_low": 0.036,
+      "relative_ci_high": 0.335,
+      "significant": true
+    },
+    {
+      "treatment": "express_pay",
+      "relative_lift": 0.042,
+      "relative_ci_low": -0.086,
+      "relative_ci_high": 0.188,
+      "significant": false
+    }
+  ]
+}
+```
 
-> **Alpha.** The statistical implementations are cross-checked against `scipy`, `statsmodels`, and Monte Carlo simulations, but CLI flags and JSON output fields may still change before 1.0.
+*Output trimmed to key fields and rounded to 3 decimal places.*
+
+> **Alpha.** Statistics are verified against reference libraries and simulations; CLI flags and JSON fields may change before 1.0.
 
 ## Install
 
@@ -25,139 +50,107 @@ Supports **sequential** (mSPRT), **group-sequential** (Lan-DeMets alpha spending
 uv tool install ablift   # or: pip install ablift
 ```
 
-Requires Python 3.11+. Runtime dependencies are `click`, `numpy`, and lazily imported `openpyxl`.
+Python 3.11+. Runtime deps: `click`, `numpy`, and lazy `openpyxl`.
 
 ## Quickstart
 
-Every command below works immediately after install with no local files required:
-
 ```bash
-# Pipe a wide warehouse CSV and run an always-valid sequential test (safe to peek daily)
+# Wide CSV export with sequential testing (safe to peek daily)
 printf 'dt,arm,users,orders,is_control\n2026-11-28,control,30000,1200,true\n2026-11-28,new_checkout,30000,1410,false\n' \
   | ablift analyze - --method sequential --columns variant=arm,visitors=users,conversions=orders,is_control=is_control
 
-# Pre-flight data quality: standalone SRM check, or validate an input without running inference
+# Standalone SRM check
 ablift srm --visitors 50000,48500
-ablift example-input | ablift analyze - --method sequential --validate-only
 
-# Plan how long a test needs to run, or check what lift a fixed sample size can detect
+# Sample size and whole-week duration
 ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --daily-traffic 50000
-ablift power --method fixed --baseline-rate 0.04 --n-per-variant 30000
 
-# Write structured JSON for a pipeline and a Markdown summary for humans in one run
-ablift example-input | ablift analyze - --method sequential --output checkout.json --report checkout.md
-
-# Run a Bayesian analysis explicitly (probability to beat control, expected loss, probability_best)
-ablift example-input | ablift analyze - --method bayesian
+# JSON + Markdown report (Bayesian)
+ablift example-input | ablift analyze - --method bayesian --output checkout.json --report checkout.md
 ```
-
-Pass a CSV, XLSX, or JSON file path in place of `-`, or use `--report - --output checkout.json` to print the Markdown report to stdout while writing JSON to a file.
 
 ## Choosing a method
 
-You choose `--method` explicitly; each method sets what intervals and evidence mean. When unsure, start with `sequential`, which stays valid at any look cadence.
+Pick by how you'll look at results: continuously, at a few planned points, once, or as posterior probabilities.
 
-| Method (`--method`) | When to use it | Primary statistics | Metrics |
+| Method (`--method`) | Look cadence | Primary statistics | Metrics |
 |---|---|---|---|
-| `sequential` | Interim looks or daily monitoring on cumulative data ([`--state`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#sequential-looks---state)) | mSPRT e-values, always-valid p-values & CIs | Conversion, ARPU, Ratio |
-| `group-sequential` | A few scheduled looks (e.g. weekly) with a planned cap ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#group-sequential-tests)) | Lan-DeMets O'Brien-Fleming or Pocock boundaries, repeated CIs | Conversion, ARPU, Ratio |
-| `fixed` | Single pre-committed read at the planned end | Two-proportion z / Fisher exact, Welch t, order-statistic quantiles | Conversion, ARPU, Ratio, Quantile |
-| `bayesian` | Posterior probabilities, expected loss, joint `probability_best`, ROPE | Beta-Binomial / Normal-Inverse-Gamma posteriors & credible intervals | Conversion, ARPU, Ratio |
+| `sequential` | Continuously on cumulative data ([`--state`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#sequential-looks---state)) | mSPRT e-values, always-valid p-values & CIs | Conversion, ARPU, Ratio |
+| `group-sequential` | Few planned looks; ~3% larger max sample than `fixed`, not ~2x ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#group-sequential-tests)) | Lan-DeMets boundaries, repeated CIs | Conversion, ARPU, Ratio |
+| `fixed` | Single pre-committed read at planned end | z / Fisher exact, Welch t, quantiles | Conversion, ARPU, Ratio, Quantile |
+| `bayesian` | Posterior probabilities, expected loss, `probability_best`, ROPE | Beta-Binomial / NIG posteriors & CIs | Conversion, ARPU, Ratio |
 
 ### What else is built in
 
-- **Automatic data-quality gates:** Every analysis checks sample ratio mismatch (including unequal splits via `--expected-split` and standalone `ablift srm`), pre-experiment covariate balance and post-assignment leakage, duplicate or cross-arm unit IDs, and pre-period A/A calibration (`--aa`, `--aa-resamples`). Data-integrity flags populate top-level `risk_flags` and block opt-in recommendations.
-- **Multi-variant, stratified, and multi-metric analysis:** Multiple-comparison corrections (`bonferroni`, `holm`, `bh`, `ebh`), per-stratum SRM with Cochran's Q and pairwise interaction contrasts (`--stratum-column`; [details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#stratified-analysis-and-interaction-tests)), secondary metrics with optional FDR control, and statistical guardrails with opt-in non-inferiority testing ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#statistical-guardrails)).
-- **CUPED & CUPAC variance reduction:** Univariate or multivariate CUPED with per-arm slopes (Lin 2013), optional K-fold cross-fitting (`--cuped-folds`), missing-value indicators (`--cuped-missing indicator`), or external ML baseline predictions passed as a covariate column — with no ML dependencies ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#cuped-and-cupac-variance-reduction)).
-- **Heavy tails, ratios, clusters, and quantiles:** Pooled winsorization (`--winsorize`, `--winsorize-covariates`) and bootstrap intervals for skewed revenue, ratio metrics with component-level lifts and cluster-robust standard errors, and quantile metrics such as p95 latency under `--method fixed` ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#quantile-metrics)).
-- **Experiment planning:** `ablift duration` and `ablift power` size conversion and ARPU tests for equal or unequal traffic splits, expected CUPED variance reduction (`--cuped-r-squared`), and cluster design effects (`--icc`, `--cluster-size`), rounding schedules up to whole weeks ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md)).
-- **Balanced-panel difference-in-differences (`ablift did`):** Two-way fixed effects for multi-region geo and multi-unit switchback designs (at least 4 units, 2 treated and 2 untreated), with CR2 cluster-robust standard errors, Bell-McCaffrey degrees of freedom, pre-trend checks, and leave-one-unit-out refits ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#difference-in-differences-for-geo-and-switchback-panels)).
-- **Zero-glue I/O:** Reads JSON, CSV, XLSX, or stdin (`-`); selects columns by header from wide warehouse exports (`--columns`); writes JSON, Markdown reports, and `--state` files atomically.
+- **Data-quality gates:** SRM, covariate balance, duplicate units, and A/A checks in `risk_flags` ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md)).
+- **Multi-variant & stratified:** Multiple comparisons, interaction tests, secondary metrics, and non-inferiority guardrails ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#multiple-comparisons)).
+- **Variance reduction:** Univariate and multivariate CUPED/CUPAC with cross-fitting and external ML predictions ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#cuped-and-cupac-variance-reduction)).
+- **Messy metrics & clusters:** Winsorization, bootstrap intervals, ratio components, cluster-robust SEs, and quantiles ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#cluster-randomized-tests)).
+- **Planning:** Sample size, whole-week schedules, power, and MDE with unequal splits, CUPED, and clusters ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md)).
+- **Difference-in-differences (`ablift did`):** Balanced-panel geo and switchback designs with CR2 SEs, pre-trend checks, and leave-one-out refits ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#difference-in-differences-for-geo-and-switchback-panels)).
 
 ## For AI agents and pipelines
 
-`ablift` is designed to be called directly by coding agents, workflow orchestrators, and CI jobs without scraping formatted text:
-
-- **Strict JSON contracts:** `ablift schema <name>` (or `ablift schema --all`) prints Draft 2020-12 JSON Schemas for every input, output, and `--state` file.
-- **Safe dry runs and isolation:** `--validate-only` checks schemas, SRM, CUPED balance, and revenue tails without running inference or mutating `--state`; `--no-config` ignores any local `[tool.ablift]` settings for reproducible runs.
-- **Deterministic exit codes:** `0` valid run (even when SRM or A/A flags fire — always inspect `srm.passed` and `risk_flags`), `1` data, value, or state error, `2` CLI invocation error ([exit codes](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md#exit-codes)).
-- **Opt-in recommendations:** `recommendation` is `null` by default so your agent evaluates lifts, intervals, and `risk_flags` against its own criteria; pass `--recommend` (optionally with `--rope` / `--relative-rope`) when a rule-based verdict is wanted.
+- **Schemas:** `ablift schema --all` prints Draft 2020-12 JSON Schemas for all inputs, outputs, and state files.
+- **Dry runs & isolation:** `--validate-only` checks inputs and SRM without inference; `--no-config` ignores `[tool.ablift]`.
+- **Exit codes:** `0` valid run (check `srm.passed` and `risk_flags`), `1` data/state error, `2` CLI error ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md#exit-codes)).
+- **Opt-in verdicts:** `recommendation` is `null` by default; pass `--recommend` for rule-based actions.
 
 ### Give it to your agent
 
-Point Claude Code, Codex, or Cursor at [`skills/ablift/SKILL.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/skills/ablift/SKILL.md) — a concise operational guide covering method choice, SRM diagnosis, `--columns` mapping, and sharp edges:
+Install [`skills/ablift/SKILL.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/skills/ablift/SKILL.md) for [Claude Code](https://code.claude.com/docs/en/skills), [Codex](https://developers.openai.com/codex/skills), or [Cursor](https://cursor.com/docs/context/skills) (Cursor reads `.agents/skills/` and `.cursor/skills/`):
 
 ```bash
-# Claude Code (use ~/.claude/skills/ablift for all projects)
+# Claude Code (or ~/.claude/skills/ablift)
 mkdir -p .claude/skills/ablift
 curl -fsSL https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/skills/ablift/SKILL.md \
   -o .claude/skills/ablift/SKILL.md
 
-# Codex / Cursor (use ~/.agents/skills/ablift for all projects)
+# Codex / Cursor (or ~/.agents/skills/ablift)
 mkdir -p .agents/skills/ablift
 curl -fsSL https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/skills/ablift/SKILL.md \
   -o .agents/skills/ablift/SKILL.md
 ```
 
-See [Agents and automation](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md) for the full output contract and [End-to-end pipeline example](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/pipeline-example.md) for a dbt + S3 + LangGraph workflow.
-
 ## How the math is verified
 
-`ablift` keeps `scipy`, `statsmodels`, and `hypothesis` out of its runtime dependencies so CLI startup stays fast and installs stay minimal — and runs all three in CI on every commit to verify its own implementations:
-
-- **Reference-library cross-checks:** Distribution functions, Welch's t-test, Fisher's exact test, Koopman / Miettinen-Nurminen risk-ratio score intervals, Fieller relative-lift intervals, multiple-comparison corrections, cluster-robust SEs, and two-way fixed-effects CR2 DiD are checked directly against `scipy`, `statsmodels`, and numerical quadrature in [`tests/test_stats_reference.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_stats_reference.py), [`tests/test_fixed_horizon.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_fixed_horizon.py), [`tests/test_relative_intervals.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_relative_intervals.py), [`tests/test_guardrail_tests.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_guardrail_tests.py), [`tests/test_cluster_randomized.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_cluster_randomized.py), and [`tests/test_did.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_did.py).
-- **Monte Carlo calibration and coverage simulations:** The `-m slow` CI suite checks Type-I error control and interval coverage under sequential peeking, group-sequential boundaries, quantile metrics, unequal-split CUPED, guardrails, and A/A resampling in [`tests/test_sequential_tau.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_sequential_tau.py), [`tests/test_group_sequential.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_group_sequential.py), [`tests/test_quantile_metrics.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_quantile_metrics.py), [`tests/test_cuped_unequal_split.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_cuped_unequal_split.py), and [`tests/test_aa_resampling.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_aa_resampling.py).
-- **Property-based and scale-invariance tests:** Hypothesis invariants ([`tests/test_properties.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_properties.py)) and unit-rescaling tests ([`tests/test_scale_invariance.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_scale_invariance.py)) check bounds, monotonicity, and invariance across extreme scales.
-- **Published methodology:** Every estimator, assumption, edge case, and paper citation (Johari et al. 2017, Lan & DeMets 1983, Deng et al. 2013, Lin 2013, Tang et al. 2020, Wang & Ramdas 2022, Fieller 1954, Koopman 1984, Pustejovsky & Tipton 2018, Fabijan et al. 2019) is documented in [`docs/methods.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md).
+Runtime stays lean (`click` + `numpy`), while CI cross-checks estimators against `scipy` and `statsmodels` ([`test_stats_reference.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_stats_reference.py), [`test_fixed_horizon.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_fixed_horizon.py), [`test_did.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_did.py)), calibrates Type-I error and coverage via Monte Carlo ([`test_sequential_tau.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_sequential_tau.py), [`test_group_sequential.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_group_sequential.py), [`test_quantile_metrics.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_quantile_metrics.py)), and runs property-based tests ([`test_properties.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_properties.py), [`test_scale_invariance.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_scale_invariance.py)). Full derivations and citations are in [`docs/methods.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md).
 
 ## Commands
 
-| Command | What it does |
+| Command | Purpose |
 |---|---|
-| `ablift analyze` | Analyze an experiment from JSON, CSV, XLSX, or stdin |
-| `ablift duration` | Estimate required sample size and whole-week runtime |
-| `ablift power` | Compute achieved power or minimum detectable effect for a given sample size |
-| `ablift did` | Balanced-panel difference-in-differences for multi-region geo and multi-unit switchback designs |
-| `ablift srm` | Check visitor counts for a sample ratio mismatch without a full analysis |
-| `ablift schema` | Print Draft 2020-12 JSON Schemas for inputs, outputs, and state files |
-| `ablift example-input` | Print a starter JSON experiment payload |
-| `ablift doctor` | Verify the environment as JSON (`--strict` fails CI on problems, `--text` for humans) |
-
-Run `ablift <command> --help` for all options.
+| `ablift analyze` | Analyze JSON, CSV, XLSX, or stdin |
+| `ablift duration` | Estimate sample size and whole-week runtime |
+| `ablift power` | Compute power or minimum detectable effect |
+| `ablift did` | Balanced-panel DiD for geo and switchback designs |
+| `ablift srm` | Check visitor counts for SRM |
+| `ablift schema` | Print Draft 2020-12 JSON Schemas |
+| `ablift example-input` | Print a starter JSON payload |
+| `ablift doctor` | Verify the installation (`--strict`, `--text`) |
 
 ## Documentation
 
-- [Inputs](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/inputs.md): choosing a metric, JSON contract, CSV/XLSX layouts, `--columns` header mapping, stdin, and `pyproject.toml` defaults
-- [Reference SQL](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md): portable ANSI SQL for turning raw exposure and event tables into aggregated CSV or CUPED JSON
-- [Statistical methods](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md): estimators, intervals, multiple comparisons, guardrails, CUPED/CUPAC, stratification, quantiles, and DiD
-- [Duration and power](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md): sample size, whole-week schedules, power, MDE, clustering, and parameter bounds
-- [Agents and automation](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md): schemas, agent playbook, exit codes, and every output field and risk flag
-- [Agent skill (`SKILL.md`)](https://github.com/Fabio-RibeiroB/ablift/blob/main/skills/ablift/SKILL.md): concise operational skill for AI coding agents
-- [End-to-end pipeline example](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/pipeline-example.md): dbt model to S3 CSV, LangGraph workflow with SRM checks, sequential `--state`, reports, and human approval
+- [Inputs](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/inputs.md) — metric models, formats, `--columns`, and config
+- [Reference SQL](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) — ANSI SQL for aggregated CSV and CUPED JSON
+- [Statistical methods](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md) — estimators, guardrails, CUPED, and DiD
+- [Duration and power](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md) — sample size, schedules, power, MDE, and bounds
+- [Agents and automation](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md) — schemas, playbook, exit codes, and output contract
+- [Agent skill (`SKILL.md`)](https://github.com/Fabio-RibeiroB/ablift/blob/main/skills/ablift/SKILL.md) — operational guide for AI agents
+- [End-to-end pipeline example](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/pipeline-example.md) — dbt, S3, LangGraph, and `--state`
 - [Changelog](https://github.com/Fabio-RibeiroB/ablift/blob/main/CHANGELOG.md)
 
 ## Limitations
 
-- `recommendation` is `null` by default across all methods until opted in via `--recommend` or `decision_policy.enabled = true`. Its `evidence` object names the statistic behind the action (`probability_beats_control`, `p_value`, `always_valid_p_value`, `repeated_p_value`, `srm_p_value`, or `rule`); only the Bayesian probability reads as a chance the treatment is better.
-- Bayesian results are Monte Carlo estimates. `--samples` must be at least 1,000, but results near a `--recommend` threshold can still flip between seeds: keep the default 50,000 draws or more ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md)).
-- `ablift analyze` inputs are snapshots without a time dimension (novelty effects and time trends are not modeled). For repeated looks over cumulative snapshots, use `--method sequential --state` or `--method group-sequential --state`; `--method bayesian --state` only records each look and adds `bayesian_repeated_looks` from look 2 onward. Only `ablift did` reads a time panel, and it requires a balanced panel with at least 2 treated and 2 untreated units (no single-treated-unit synthetic control, carryover modeling, or staggered rollouts).
-- Aggregated ARPU inputs cannot be winsorized after aggregation (only a CV-based `heavy_tailed_revenue` warning is emitted); pass row-level revenue with `--winsorize Q` (and optionally `--bootstrap-samples N`) when outliers dominate. Check calibration on pre-period rows with `ablift analyze <pre-period rows> --aa --aa-resamples 1000` ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#repeated-aa-resampling---aa-resamples-n)).
-- Aggregated ARPU sums lose a spread that is tiny next to the values (for example revenue near `1e7` varying by about `1`, or one nonzero price for every user in both arms), and `analyze` rejects them when that could matter: pass row-level data or subtract a constant before aggregating. Separately, the default Bayesian ARPU prior centers on 0, which pulls results on revenue far from zero toward no difference ([#281](https://github.com/Fabio-RibeiroB/ablift/issues/281); [details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md)).
-- CUPED variance reduction supports `conversion_rate` and `arpu` primary metrics (not `ratio` or `quantile`).
-- Quantile metrics run under `--method fixed` only and require one value per randomization unit (multiple rows per user are not yet corrected for clustering).
+- `ablift analyze` takes snapshots without a time dimension; use `--state` for repeated looks or `ablift did` for a time panel.
+- `ablift did` requires a balanced panel with at least 2 treated and 2 untreated units (no synthetic control, carryover, or staggered rollouts).
+- CUPED supports `conversion_rate` and `arpu` primary metrics (not `ratio` or `quantile`).
+- Quantile metrics run under `--method fixed` only and require one value per randomization unit.
 
 ## Development
 
 ```bash
-uv sync                  # install runtime, test, and lint dependencies
-uv run pytest -n auto    # full test suite in parallel, including docs checks
-make lint                # ruff and ty
-make demo                # run every bundled example into examples/out/
-make docs                # re-render docs/demo.svg after changing CLI output
+uv sync && uv run pytest -n auto && make lint && make demo
 ```
 
-See [CONTRIBUTING.md](https://github.com/Fabio-RibeiroB/ablift/blob/main/CONTRIBUTING.md) for how changes are checked and released.
-
-## License
-
-MIT. See [LICENSE](https://github.com/Fabio-RibeiroB/ablift/blob/main/LICENSE).
+See [CONTRIBUTING.md](https://github.com/Fabio-RibeiroB/ablift/blob/main/CONTRIBUTING.md) and [LICENSE](https://github.com/Fabio-RibeiroB/ablift/blob/main/LICENSE) (MIT).

@@ -19,11 +19,11 @@ repos:
         types_or: [python, pyi]
         pass_filenames: false
       - id: docs-check
-        name: docs match the CLI (README, docs/, demo image)
+        name: docs match the CLI (README, docs/, demo output)
         entry: uv run pytest -q tests/test_docs.py
         language: system
         pass_filenames: false
-        files: ^(README\.md|CHANGELOG\.md|changes/|docs/|ablift/cli.*\.py|ablift/reporting\.py|pyproject\.toml|scripts/render_demo\.py|examples/)
+        files: ^(README\.md|CHANGELOG\.md|changes/|docs/|ablift/cli.*\.py|ablift/reporting\.py|pyproject\.toml|examples/)
       - id: pytest
         name: pytest (fast; CI also runs the slow tests)
         entry: uv run pytest -m "not slow" -n auto
