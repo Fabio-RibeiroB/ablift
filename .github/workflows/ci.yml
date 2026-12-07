@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -63,3 +63,22 @@ jobs:
           uv pip install --python /tmp/smoke/bin/python dist/*.whl
           /tmp/smoke/bin/ablift --version
           /tmp/smoke/bin/ablift doctor --strict
+
+  # 3.15 runs the built wheel only: the locked scipy and statsmodels test references
+  # have no cp315 wheels yet. Fold 3.15 into the test matrix once they ship (#229).
+  wheel-smoke-3-15:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.15"
+      - run: uv build --wheel
+      - name: Install wheel in a clean 3.15 environment and run it
+        run: |
+          uv venv --python 3.15 /tmp/smoke
+          uv pip install --python /tmp/smoke/bin/python dist/*.whl
+          /tmp/smoke/bin/python --version
+          /tmp/smoke/bin/ablift doctor --strict
+          /tmp/smoke/bin/ablift analyze --input examples/conversion_multivariant.csv \
+            --method sequential > /dev/null
