@@ -292,9 +292,8 @@ def _no_residual_variation(panel: Panel) -> bool:
     return bool(np.ptp(changes, axis=0).max() <= noise)
 
 
-def _fit(panel: Panel) -> _Fit:
+def _fit(panel: Panel, weights: _Weights) -> _Fit:
     """Two-way fixed-effects estimate with its CR2 standard error and Bell-McCaffrey df."""
-    weights = _design_weights(panel)
     d, s = weights.d, weights.s
     changes, noise = _changes(panel)
     y = _demean(changes)
@@ -524,23 +523,43 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
     without it no longer identifies the effect with a cluster-robust standard error (for one
     treatment window, fewer than 2 treated or 2 never-treated units left) or has an unsupported
     design.
+
+    The design and its weights depend on the treatment alone, so they are built once per distinct
+    schedule of the dropped unit and reordered for each unit that shares it. Units are visited
+    one schedule at a time, so only one schedule's weights are held: a random switchback, where
+    nearly every unit has its own schedule, would otherwise keep one (N-1) x T matrix per unit.
     """
-    refits: list[dict[str, Any]] = []
-    skipped: list[str] = []
-    for i, unit in enumerate(panel.units):
-        keep = np.arange(len(panel.units)) != i
+    n_units = len(panel.units)
+    _, schedule = np.unique(panel.treated, axis=0, return_inverse=True)
+    schedule = schedule.reshape(-1)  # NumPy 2.0.0 returns (n, 1)
+    by_unit: list[dict[str, Any] | None] = [None] * n_units
+    current, first, built = -1, -1, None
+    for i in (int(i) for i in np.argsort(schedule, kind="stable")):
+        unit = panel.units[i]
+        keep = np.arange(n_units) != i
         reduced = Panel(
             [name for j, name in enumerate(panel.units) if j != i],
             panel.periods,
             panel.outcome[keep],
             panel.treated[keep],
         )
+        if int(schedule[i]) != current:
+            current, first = int(schedule[i]), i
+            try:
+                _design(reduced)
+                built = _design_weights(reduced)
+            except ValueError:
+                built = None
+        if built is None:
+            continue
+        # Unit ``first`` takes unit i's place among the rows built without ``first``.
+        rows = np.where(np.arange(n_units) == first, i, np.arange(n_units))[keep]
+        rows = rows - (rows > first)
+        weights = replace(built, d=built.d[rows], c=built.c[rows])
         try:
             reduced, scale = _normalise(reduced, alpha)
-            _design(reduced)
-            inference = _inference(_fit(reduced), alpha)
+            inference = _inference(_fit(reduced, weights), alpha)
         except ValueError:
-            skipped.append(unit)
             continue
         names = ("estimate", "standard_error", "df", "p_value", "ci_low", "ci_high", "significant")
         refit: dict[str, Any] = {"unit": unit, **{name: inference[name] for name in names}}
@@ -548,9 +567,9 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
             if refit[name] is not None:
                 refit[name] *= scale
         if all(math.isfinite(v) for v in refit.values() if isinstance(v, float)):
-            refits.append(refit)
-        else:
-            skipped.append(unit)
+            by_unit[i] = refit
+    refits = [refit for refit in by_unit if refit is not None]
+    skipped = [unit for unit, refit in zip(panel.units, by_unit, strict=True) if refit is None]
 
     estimate, significant = effect["estimate"], effect["significant"]
     estimates = [refit["estimate"] for refit in refits]
@@ -589,7 +608,7 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     raw = panel
     panel, scale = _normalise(panel, alpha)
     design = _design(panel)
-    fit = _fit(panel)
+    fit = _fit(panel, _design_weights(panel))
     treated_mean = float(panel.outcome[panel.treated].mean())
     counterfactual = treated_mean - fit.estimate
 

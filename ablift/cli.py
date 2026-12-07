@@ -70,6 +70,22 @@ Examples:
 """
 
 
+def _default_to_one_blas_thread() -> None:
+    """Cap NumPy's BLAS at one thread, unless the user set a count. Call before NumPy loads.
+
+    ``did`` fits many small matrices, where a threaded BLAS spins every core for no speedup
+    (issue #260). BLAS reads these variables when it loads.
+    """
+    names = (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",  # macOS Accelerate
+    )
+    if not any(name in os.environ for name in names):
+        os.environ.update(dict.fromkeys(names, "1"))
+
+
 def _utc_now_iso() -> str:
     """Return the current UTC timestamp formatted as YYYY-MM-DDTHH:MM:SSZ."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1225,6 +1241,7 @@ def did(
     report_path: str | None,
 ) -> None:
     """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
+    _default_to_one_blas_thread()
     from .connectors import ColumnMapping, parse_column_mapping, read_csv_text, read_table
     from .did import PANEL_ROLES, analyze_panel, build_panel, validate_panel
     from .reporting import render_did_report

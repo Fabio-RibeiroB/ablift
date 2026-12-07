@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -232,14 +233,22 @@ def _geo_example() -> Panel:
     return build_panel(rows, columns)
 
 
+def _repeated_schedules(panel: Panel) -> Panel:
+    """Each switchback schedule twice, the copies in other positions, with fresh outcomes."""
+    order = [0, 1, 2, 3, 2, 0, 3, 1]
+    noise = np.random.default_rng(11).standard_normal((len(order), len(panel.periods)))
+    return _panel(panel.outcome[order] + noise, panel.treated[order])
+
+
 @pytest.mark.parametrize(
     "panel",
     [
         _geo_example(),
         _geo(np.random.default_rng(3), n_treated=3, n_control=5),
         _switchback(np.random.default_rng(7)),
+        _repeated_schedules(_switchback(np.random.default_rng(5), n=4)),
     ],
-    ids=["geo-example", "geo", "switchback"],
+    ids=["geo-example", "geo", "switchback", "switchback-repeated-schedules"],
 )
 def test_each_refit_matches_statsmodels_on_the_reduced_panel(panel):
     alpha = 0.1
@@ -267,6 +276,37 @@ def test_each_refit_matches_statsmodels_on_the_reduced_panel(panel):
         change = reduced.outcome[:, start:].mean(axis=1) - reduced.outcome[:, :start].mean(axis=1)
         compare = CompareMeans.from_data(change[ever], change[~ever])
         assert refit["standard_error"] == pytest.approx(compare.std_meandiff_separatevar)
+
+
+def test_leave_one_out_visits_every_unit_when_unique_returns_a_column_inverse(monkeypatch):
+    # NumPy 2.0.0 gives np.unique(axis=0, return_inverse=True) an (n, 1) inverse. Sorting that
+    # as it is visits unit 0 every time and reports every other unit as skipped (PR #280).
+    panel = _geo_example()
+    expected = analyze_panel(panel)["leave_one_out"]
+    unique = np.unique
+
+    def numpy_200_unique(*args, **kwargs):
+        result = unique(*args, **kwargs)
+        if kwargs.get("return_inverse") and kwargs.get("axis") is not None:
+            return result[0], result[1].reshape(-1, 1)
+        return result
+
+    monkeypatch.setattr(np, "unique", numpy_200_unique)
+    assert analyze_panel(panel)["leave_one_out"] == expected
+
+
+def test_leave_one_out_memory_does_not_grow_with_the_number_of_schedules():
+    # A random switchback gives nearly every unit its own schedule. Holding the weights of every
+    # schedule kept one (N-1) x T matrix per unit, about 140 panels' worth here (PR #280 review).
+    panel = _switchback(np.random.default_rng(91), n=120, t=20)
+    assert len(np.unique(panel.treated, axis=0)) == len(panel.units)
+    tracemalloc.start()
+    try:
+        analyze_panel(panel)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 30 * panel.outcome.nbytes
 
 
 def test_leave_one_out_on_the_example_panel():
