@@ -188,7 +188,7 @@ class PipelineState(TypedDict, total=False):
 
 
 def _run_ablift(args: list[str], *, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Run an ablift CLI command and raise on non-zero exit (1 = input/analysis error, 2 = CLI usage)."""
+    """Run an ablift CLI command and raise on non-zero exit (1 = value, data or state error, 2 = CLI invocation)."""
     proc = subprocess.run(
         ["ablift", *args],
         input=stdin_text,

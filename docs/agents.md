@@ -46,10 +46,24 @@ ablift doctor --text     # human-readable results
 
 `doctor` prints JSON (`schema_version`, `ok` and a `checks` list) like every other command. The old `--json-output` flag is now a hidden, deprecated no-op that prints a warning on stderr; it will be removed in 1.0.
 
-Exit codes:
-- `0`: success
-- `1`: analysis or input error (a clean `Error: ...` message on stderr, no traceback), including a corrupt `--state` file or a look that does not continue it, and an invalid [`[tool.ablift]`](inputs.md#reusable-project-config) in `./pyproject.toml`
-- `2`: CLI usage error (bad flag value, missing file, missing required duration assumptions), including an `--output`, `--report` or `--state` path that is the same file as the input, another of those flags, or the `./pyproject.toml` the command reads (`analyze`, `duration` and `power` without `--no-config`); nothing is written
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success. A failed SRM or A/A check, or any `risk_flags` entry, still exits `0`: read the JSON. |
+| `1` | A value, data or state error: a setting that parses but is invalid or out of range (flag, input file or `[tool.ablift]`), data that cannot be read or analysed, an invalid [`[tool.ablift]`](inputs.md#reusable-project-config) table, a corrupt `--state` file or a look that does not continue it, or an output that cannot be written. |
+| `2` | A CLI invocation error: an option or value the parser rejects (unknown option, wrong type, not one of the choices), a missing file or a directory given as input, flags that conflict or do not apply to the method or input shape, a [`--columns` mapping](inputs.md#named-columns-for-wide-exports) that does not fit the file, required planning assumptions that are missing, or an `--output`, `--report` or `--state` path that is the same file as the input, another of those flags, or the `./pyproject.toml` the command reads (`analyze` without `--no-config`, `duration`, `power`). |
+
+Errors print `Error: ...` on stderr without a traceback and write no results. `doctor --strict` is the one other exit `1`: a check failed, and the JSON says which.
+
+Some value checks still exit `2` where this rule says `1` ([#291](https://github.com/Fabio-RibeiroB/ablift/issues/291)), so treat either non-zero code as "read the message":
+
+- Bayesian `samples` below 1,000, from `--samples`, the JSON input or `[tool.ablift]`.
+- `analyze` values out of range or malformed: `--winsorize`, `--quantile`, `--bootstrap-samples`, `--cuped-folds` (flag or `[tool.ablift]`), `--aa-resamples`, an empty `--look-id`, `--prior-beta`, `--prior-nig`, `--rope`, and a non-numeric or non-positive `--expected-split` weight.
+- `did --alpha` out of range.
+- `srm` counts or split given as flags.
+- `duration` and `power` `--expected-split` weights or length.
+- `duration --input` contents: an unknown `method` or `metric`, a bad `expected_split`, fields that conflict or do not apply, or missing assumptions.
 
 Common errors and fixes:
 - `Exactly one variant must have is_control=true`: mark one and only one control row.
