@@ -125,3 +125,16 @@ def test_two_processes_released_together_record_exactly_one_look(
     assert not loser_output.exists()
     ledger = json.loads(state.read_text(encoding="utf-8"))
     assert len(ledger["looks"]) == (1 if first_look else 2)
+
+
+def test_the_lock_sits_beside_the_file_a_symlinked_state_path_writes(tmp_path: Path) -> None:
+    # Runs that reach one state file through a symlink and through its real path must share a
+    # lock, so the lock follows the link to the file that is actually replaced.
+    real_dir, link_dir = tmp_path / "real", tmp_path / "link"
+    real_dir.mkdir()
+    link_dir.mkdir()
+    (link_dir / "s.json").symlink_to(real_dir / "state.json")
+    assert look(1, "sequential", real_dir / "state.json").exit_code == 0
+    assert look(2, "sequential", link_dir / "s.json").exit_code == 0
+    assert (real_dir / ".state.json.lock").exists()
+    assert not (link_dir / ".s.json.lock").exists()

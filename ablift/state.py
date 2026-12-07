@@ -94,13 +94,15 @@ STALE_TAU_RATIO = 10.0
 
 @contextmanager
 def _locked(path: str) -> Iterator[None]:
-    """Hold an exclusive advisory lock on ``.<name>.lock`` beside ``path``.
+    """Hold an exclusive advisory lock on ``.<name>.lock`` beside the file ``path`` names.
 
-    The lock file stays: deleting it would let a run waiting on the old file race a new one.
+    A symlinked ``path`` is followed, as the write follows it, so every route to one state file
+    takes the same lock. The lock file stays: deleting it would let a run waiting on the old file race a new one.
     A directory that refuses the lock file (read-only, with ``path`` itself writable) gets no
     lock, and the unchanged check alone guards the write.
     """
-    lock_path = os.path.join(os.path.dirname(path), f".{os.path.basename(path)[:100]}.lock")
+    real = os.path.realpath(path)
+    lock_path = os.path.join(os.path.dirname(real), f".{os.path.basename(real)[:100]}.lock")
     try:
         fh = open(lock_path, "a+b")  # noqa: SIM115 -- closed below, after the lock is released
     except OSError:
