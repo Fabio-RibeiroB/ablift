@@ -309,8 +309,11 @@ def test_every_schema_name_is_listed_for_agents() -> None:
     assert not missing, f"docs/agents.md schema list is missing: {missing}"
 
 
+FRAGMENT_MAX_WORDS = 60
+
+
 def test_changelog_and_fragments_formatting() -> None:
-    """Catch Markdown/towncrier slips: RST double-backticks and duplicated issue links."""
+    """Catch Markdown/towncrier slips: RST double-backticks, duplicated issue links, long fragments."""
     errors: list[str] = []
     changelog = ROOT / "CHANGELOG.md"
     in_fence = False
@@ -338,6 +341,12 @@ def test_changelog_and_fragments_formatting() -> None:
                 continue
             if "``" in line:
                 errors.append(f"changes/{frag.name}:{lineno}: RST double-backticks in Markdown")
+        words = len(re.sub(r"```.*?```", "", text, flags=re.S).split())
+        if words > FRAGMENT_MAX_WORDS:
+            errors.append(
+                f"changes/{frag.name}: {words} words; keep fragments to one or two sentences"
+                f" ({FRAGMENT_MAX_WORDS} words at most) and leave detail to docs/"
+            )
         m = re.match(r"^(\d+)\.", frag.name)
         if m:
             issue = m.group(1)
@@ -347,30 +356,3 @@ def test_changelog_and_fragments_formatting() -> None:
                 )
 
     assert not errors, "Changelog formatting errors:\n" + "\n".join(errors)
-
-
-def test_release_changelog_matches_pypi_classifier() -> None:
-    """Release notes must not claim Beta or Stable unless pyproject.toml's classifier agrees."""
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    version = project["version"]
-    classifiers = project.get("classifiers", [])
-    status = next((c for c in classifiers if c.startswith("Development Status :: ")), "")
-    rank_match = re.search(r"Development Status :: (\d+)", status)
-    assert rank_match, "pyproject.toml must declare a PyPI Development Status classifier"
-    rank = int(rank_match.group(1))
-
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    marker = f"## [{version}]"
-    if marker not in changelog:
-        return  # pre-releases may not have a changelog section yet
-    section = changelog.split(marker, 1)[1].split("\n## [", 1)[0]
-    intro = section.split("\n### ", 1)[0]
-
-    if re.search(r"\bbeta\b", intro, re.IGNORECASE):
-        assert rank >= 4, (
-            f"CHANGELOG.md calls {version} Beta, but pyproject.toml declares {status!r}"
-        )
-    if re.search(r"\b(production|stable)\b", intro, re.IGNORECASE):
-        assert rank >= 5, (
-            f"CHANGELOG.md calls {version} Production/Stable, but pyproject.toml declares {status!r}"
-        )

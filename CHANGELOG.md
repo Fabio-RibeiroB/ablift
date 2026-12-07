@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.9.0] - 2026-12-07
 
-A hardening release that closes 29 issues—mostly places where ablift accepted bad input silently, returned a misleading number, or crashed with a traceback—and adds CI coverage on Python 3.14, macOS, Windows (Python 3.13) and the declared minimum dependency versions (with three tracked test deselections). Behaviour changes when upgrading:
+A hardening release: mostly places where ablift accepted bad input silently, returned a misleading number, or crashed with a traceback. CI now also runs on Python 3.14, macOS, Windows (Python 3.13) and the declared minimum dependency versions (with three tracked test deselections). Behaviour changes when upgrading:
 
 - **Input that used to be accepted is now rejected:** `inf`, `nan` and `1_000` in numeric cells, ragged or repeated-header CSVs, multi-sheet XLSX without `--sheet`, repeated JSON keys, variant names that differ only by case or whitespace, multi-row `duration --input`, aggregated ARPU whose `revenue_sum_squares` cannot resolve the variance, 4-column CSV/XLSX tables whose headers contradict ARPU, unknown `[tool.ablift]` keys, and `--output`/`--report`/`--state` paths that clash with an input or with each other.
 - **Exit codes:** out-of-range or malformed option values now exit `1` in every command; `2` is kept for invocation, flag-conflict, missing-input/directory and output-clash errors (a missing `--state` parent directory exits `1`).
