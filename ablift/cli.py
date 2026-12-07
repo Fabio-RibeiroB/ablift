@@ -12,7 +12,7 @@ import re
 import stat
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,7 +80,9 @@ def _write_text(path: str, content: str) -> None:
     _write_outputs([(path, content)])
 
 
-def _write_outputs(writes: list[tuple[str, str]]) -> None:
+def _write_outputs(
+    writes: list[tuple[str, str]], guard: AbstractContextManager[None] | None = None
+) -> None:
     """Write each ``(path, content)`` pair, where ``'-'`` means stdout.
 
     Regular files are replaced atomically: each is written in full to a temporary file beside
@@ -88,6 +90,9 @@ def _write_outputs(writes: list[tuple[str, str]]) -> None:
     (a full disk, a bad path) therefore leaves every existing file unchanged. Targets that are
     not regular files, such as ``/dev/null``, are written in place: renaming over them would
     replace the device instead of writing to it. Stdout is written last.
+
+    ``guard`` is entered once everything is staged and held while the files change; if entering
+    it raises, nothing is written.
     """
     staged: list[tuple[str, Path, Path]] = []  # (path as given, temp file, target)
     in_place: list[tuple[str, Path, str]] = []
@@ -106,12 +111,13 @@ def _write_outputs(writes: list[tuple[str, str]]) -> None:
                 in_place.append((path, target, content))
             else:
                 staged.append((path, tmp, target))
-        for path, target, content in in_place:
-            with _write_errors(path):
-                target.write_text(content, encoding="utf-8")
-        for path, tmp, target in staged:
-            with _write_errors(path):
-                os.replace(tmp, target)
+        with guard or nullcontext():
+            for path, target, content in in_place:
+                with _write_errors(path):
+                    target.write_text(content, encoding="utf-8")
+            for path, tmp, target in staged:
+                with _write_errors(path):
+                    os.replace(tmp, target)
     finally:
         for _, tmp, _ in staged:
             tmp.unlink(missing_ok=True)
@@ -191,18 +197,24 @@ def _emit_analysis(
     result,
     output_path: str | None,
     report_path: str | None,
-    state: tuple[str, str] | None = None,
+    history: LookHistory | None = None,
+    state_json: str | None = None,
 ) -> None:
-    """Write the JSON, the report and the new ``(path, content)`` state, all or none."""
+    """Write the JSON, the report and ``history``'s new state, all or none.
+
+    The state is written only if its file still holds what ``history`` read, so two runs on
+    one ``--state`` file cannot both succeed while one look is lost.
+    """
     from .reporting import build_markdown_report
 
     result_json = json.dumps(result.to_dict(), indent=2)
     writes = [(output_path or "-", result_json + "\n")]
     if report_path:
         writes.append((report_path, build_markdown_report(result)))
-    if state is not None:
-        writes.append(state)
-    _write_outputs(writes)
+    if history is not None:
+        assert state_json is not None
+        writes.append((history.path, state_json))
+    _write_outputs(writes, history.unchanged() if history is not None else None)
 
 
 def _reject_report_on_json_stdout(output_path: str | None, report_path: str | None) -> None:
@@ -989,7 +1001,7 @@ def analyze(
             return
         if state_path is None:
             result = run_analysis(inp, aa_mode=aa)
-            state_write = None
+            history = state_json = None
             if aa_resamples is not None:
                 from .aa_resampling import attach_aa_resampling
 
@@ -1012,10 +1024,9 @@ def analyze(
             history.check(inp, correction=effective_correction(inp), force=force)
             result = run_analysis(inp, history=history)
             state_json = history.record(inp, result, correction=effective_correction(inp))
-            state_write = (state_path, state_json)
         result.analysis_settings.config_source = config_source
         result.analysis_settings.run_at = _utc_now_iso()
-        _emit_analysis(result, output_path, report_path, state_write)
+        _emit_analysis(result, output_path, report_path, history, state_json)
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
     except ValueError as exc:
