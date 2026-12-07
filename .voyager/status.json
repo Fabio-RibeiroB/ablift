@@ -2,115 +2,115 @@
   "version": 1,
   "repo": "Fabio-RibeiroB/ablift",
   "northStar": "A feature-rich, fast, statistically rigorous A/B testing CLI — backed by a sleek, zero-bloat codebase — that humans, pipelines and AI agents can trust.",
-  "updatedAt": "2026-12-06T22:19:50Z",
-  "headingDeg": 5,
+  "updatedAt": "2026-12-07T10:20:52Z",
+  "headingDeg": 1,
   "wind": "tailwind",
   "plan": {
-    "ahead": 2,
+    "ahead": 3,
     "done": 10,
-    "total": 12,
+    "total": 13,
     "driftPrs": 0
   },
   "receipts": [
     {
-      "number": 266,
-      "title": "fix(cli): reject a directory passed as an input path (#257)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/266",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Fix: reject directory inputs cleanly across CLI commands (R8)",
-      "additions": 33,
-      "deletions": 5
-    },
-    {
-      "number": 227,
-      "title": "chore(release): 0.8.0",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/227",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Release: cut v0.8.0 milestone batching W9-W11 wave (R10 ok)",
-      "additions": 64,
-      "deletions": 41
-    },
-    {
-      "number": 224,
-      "title": "fix(stratified): correct the stratum SRM docs and tests after review (#212)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/224",
-      "bucket": "maintenance",
-      "waypoint": null,
-      "reason": "Docs/tests: tighten W11 #212 stratum SRM wording and test",
-      "additions": 55,
-      "deletions": 11
-    },
-    {
-      "number": 225,
-      "title": "fix(cuped): catch a copied outcome column under --winsorize and blank cells (#156)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/225",
+      "number": 272,
+      "title": "fix(config): validate [tool.ablift] once for every command (#256)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/272",
       "bucket": "on_plan",
       "waypoint": "W11",
-      "reason": "W11: catch copied outcome covariates under winsorize/blanks (#156)",
-      "additions": 182,
-      "deletions": 33
+      "reason": "W11: unify [tool.ablift] validation across all commands (#256)",
+      "additions": 320,
+      "deletions": 56
     },
     {
-      "number": 223,
-      "title": "feat(analyze): warn when no method is chosen ahead of 1.0",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/223",
-      "bucket": "on_plan",
-      "waypoint": "W12",
-      "reason": "W12: deprecate implicit analyze method ahead of v1.0.0 removal",
-      "additions": 316,
-      "deletions": 246
-    },
-    {
-      "number": 221,
-      "title": "fix(cuped): flag and gate a covariate that explains nearly all of the outcome",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/221",
+      "number": 274,
+      "title": "fix(state): refuse a look whose --state file another run changed mid-run (#250)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/274",
       "bucket": "on_plan",
       "waypoint": "W11",
-      "reason": "W11: flag and gate leaked CUPED covariates at R² >= 0.99 (#156)",
-      "additions": 462,
-      "deletions": 13
+      "reason": "W11: lock & guard --state file against concurrent writes (#250)",
+      "additions": 261,
+      "deletions": 27
     },
     {
-      "number": 220,
-      "title": "fix(analyze): flag bayesian_repeated_looks on a recorded second look, not on --look-id",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/220",
-      "bucket": "on_plan",
-      "waypoint": "W11",
-      "reason": "W11: gate bayesian_repeated_looks on recorded second look (#213)",
-      "additions": 638,
-      "deletions": 41
-    },
-    {
-      "number": 219,
-      "title": "fix(stratified): correct the per-stratum SRM gate for the number of strata",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/219",
-      "bucket": "on_plan",
-      "waypoint": "W11",
-      "reason": "W11: Bonferroni-correct per-stratum SRM cutoff by K strata (#212)",
-      "additions": 248,
-      "deletions": 14
-    },
-    {
-      "number": 218,
-      "title": "docs(voyager): update waypoints for completed statistical wave and v1.0.0 bar",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/218",
+      "number": 292,
+      "title": "docs(voyager): replace v1.0.0 freeze framing with 0.9.0 Beta soak",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/292",
       "bucket": "maintenance",
       "waypoint": null,
-      "reason": "Docs: refresh Voyager waypoints for completed wave and v1.0.0 bar",
-      "additions": 5,
+      "reason": "Docs: update Voyager waypoints to 0.9.0 Beta soak framing",
+      "additions": 4,
       "deletions": 3
     },
     {
-      "number": 206,
-      "title": "feat(analyze): add quantile metrics such as p95 latency (#186)",
-      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/206",
+      "number": 267,
+      "title": "fix(connectors): reject ragged rows and repeated headers in positional CSV reads (#236)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/267",
       "bucket": "on_plan",
-      "waypoint": "W10",
-      "reason": "W10: add quantile metrics (e.g. p95 latency) with Fieller CIs",
-      "additions": 4172,
-      "deletions": 74
+      "waypoint": "W11",
+      "reason": "W11: reject ragged CSV rows and repeated headers (#236)",
+      "additions": 205,
+      "deletions": 112
+    },
+    {
+      "number": 258,
+      "title": "fix(connectors): reject an XLSX input with several sheets of data and no --sheet (#232)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/258",
+      "bucket": "on_plan",
+      "waypoint": "W11",
+      "reason": "W11: require --sheet on multi-sheet XLSX inputs (#232)",
+      "additions": 103,
+      "deletions": 11
+    },
+    {
+      "number": 262,
+      "title": "fix(cli): exit 2 when an output path clashes with an input or another output (#255)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/262",
+      "bucket": "on_plan",
+      "waypoint": "W11",
+      "reason": "W11: exit 2 when output paths clash with inputs/outputs (#255)",
+      "additions": 109,
+      "deletions": 6
+    },
+    {
+      "number": 259,
+      "title": "fix(connectors): reject inf, nan and 1_000 in numeric cells with a named error (#231)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/259",
+      "bucket": "on_plan",
+      "waypoint": "W11",
+      "reason": "W11: reject inf, nan, and 1_000 cells cleanly (R8, #231)",
+      "additions": 332,
+      "deletions": 131
+    },
+    {
+      "number": 271,
+      "title": "fix(fixed): bound conversion relative CIs at -100% and label the sparse verdict (#242)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/271",
+      "bucket": "on_plan",
+      "waypoint": "W11",
+      "reason": "W11: Koopman score relative CIs bounded at -100% (#242)",
+      "additions": 275,
+      "deletions": 45
+    },
+    {
+      "number": 268,
+      "title": "fix(stratified): leave contrasts against a zero-variance stratum untested (#244)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/268",
+      "bucket": "on_plan",
+      "waypoint": "W11",
+      "reason": "W11: leave zero-variance stratum contrasts untested (#244)",
+      "additions": 378,
+      "deletions": 218
+    },
+    {
+      "number": 264,
+      "title": "fix(parsing): normalise variant names on every input path (#235)",
+      "url": "https://github.com/Fabio-RibeiroB/ablift/pull/264",
+      "bucket": "on_plan",
+      "waypoint": "W11",
+      "reason": "W11: normalize variant names and reject collisions (#235)",
+      "additions": 170,
+      "deletions": 14
     }
   ]
 }
