@@ -1245,6 +1245,11 @@ def build_markdown_report(result: AnalysisResult) -> str:
     unit_checks = interp.get("unit_checks")
     if isinstance(unit_checks, dict):
         lines.append(_unit_checks_line(unit_checks))
+    blank_outcomes = interp.get("blank_outcomes")
+    if blank_outcomes:
+        total = sum(blank_outcomes.values())
+        arms = ", ".join(f"{name} {n:,}" for name, n in blank_outcomes.items())
+        lines.append(f"- Blank outcomes skipped: {total:,} row{'' if total == 1 else 's'} ({arms})")
     winsor = interp.get("winsorization")
     if isinstance(winsor, dict):
         lines.append(

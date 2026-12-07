@@ -252,9 +252,10 @@ def resample_aa(
     control_col = roles.get("is_control")
     names, codes = _column_codes(table, variant_col)
     keep = codes < len(names)
-    if inp.primary_metric in {"arpu", "quantile"}:
-        # Rows with a blank outcome are not analyzed, so they are not reassigned either.
-        keep &= table.columns[roles["outcome"]].present()
+    # Rows with a blank outcome are not analyzed, so they are not reassigned either.
+    keep &= ~table.blank_rows(
+        roles[r] for r in ("outcome", "numerator", "denominator") if r in roles
+    )
     kept = np.flatnonzero(keep)
     if kept.size < table.n_rows:
         table = table.subset(kept)

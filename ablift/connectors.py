@@ -59,6 +59,33 @@ def _group_rows(
     return kept_rows, np.split(ordered, bounds)[:n_variants]
 
 
+def _skip_blank_outcomes(
+    table: Table,
+    names: list[str],
+    codes: np.ndarray,
+    outcome_cols: Sequence[str],
+    interpretation: dict[str, Any],
+) -> np.ndarray:
+    """The rows to analyze: named rows with no blank cell in ``outcome_cols``.
+
+    A blank outcome is unmeasured, not 0, so its row is skipped on every metric. When any is,
+    ``interpretation["blank_outcomes"]`` gets the count per variant.
+    """
+    named = codes < len(names)
+    blank = named & table.blank_rows(outcome_cols)
+    if blank.any():
+        counts = np.bincount(codes[blank], minlength=len(names)).tolist()
+        rows = np.bincount(codes[named], minlength=len(names)).tolist()
+        for name, n_blank, n_rows in zip(names, counts, rows, strict=True):
+            if n_blank == n_rows:
+                raise ValueError(
+                    f"Variant {name!r} has a blank outcome in all {n_rows:,} of its rows, so "
+                    "none can be analyzed. Fill the blanks with 0 if blank means no outcome."
+                )
+        interpretation["blank_outcomes"] = dict(zip(names, counts, strict=True))
+    return named & ~blank
+
+
 def _raise_first_invalid(
     table: Table,
     names: list[str],
@@ -772,8 +799,13 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
         raise ValueError("Row-level input has no variant data.")
     named = codes < len(names)
     named_rows, positions_by_variant = _group_rows(codes, named, len(names))
+    is_control = _control_flags(
+        table, control_col, names, [named_rows[p] for p in positions_by_variant]
+    )
+    interpretation: dict[str, Any] = {}
+    kept = _skip_blank_outcomes(table, names, codes, (num_col, den_col), interpretation)
+    named_rows, positions_by_variant = _group_rows(codes, kept, len(names))
     rows_by_variant = [named_rows[positions] for positions in positions_by_variant]
-    is_control = _control_flags(table, control_col, names, rows_by_variant)
 
     num_all = table.columns[num_col].finite_floats(named_rows)
     den_all = table.columns[den_col].finite_floats(named_rows)
@@ -826,7 +858,8 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
                         **_ratio_sums(sel),
                     }
                 )
-            strata_payload.append({"name": s_name, "variants": s_variants})
+            if s_variants:  # none when every outcome in the stratum is blank
+                strata_payload.append({"name": s_name, "variants": s_variants})
 
     column_roles: dict[str, str] = {
         "variant": variant_col,
@@ -843,6 +876,7 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
         defaults,
         source_type="row_level",
         column_roles=column_roles,
+        extra_interpretation=interpretation,
         strata=strata_payload,
     )
 
@@ -1155,29 +1189,31 @@ def _build_payload_from_row_level(
     is_control_by_name = _control_flags(table, control_col, names, rows_by_variant)
 
     extra_interpretation: dict[str, Any] = {}
+    kept = _skip_blank_outcomes(table, names, codes, (outcome_col,), extra_interpretation)
+    kept_rows, kept_positions = _group_rows(codes, kept, len(names))
+    kept_by_variant = [kept_rows[positions] for positions in kept_positions]
     variants: list[dict[str, Any]] = []
     strata_payload: list[dict[str, Any]] | None = None
     if is_conversion and primary_metric != "quantile":
-        # Every named row counts as a visitor; a blank outcome is a non-conversion.
         outcomes = table.columns[outcome_col].flags().astype(float)
         cov_mats: dict[str, np.ndarray] = {}
         if cov_cols:
             cov_converted = _covariate_floats(
-                table, cov_cols, named_rows, allow_blank=missing_indicator
+                table, cov_cols, kept_rows, allow_blank=missing_indicator
             )
             if cov_converted is None:
                 _raise_first_invalid(
                     table,
                     names,
-                    rows_by_variant,
+                    kept_by_variant,
                     tuple(cov_cols),
                     covariates=cov_cols,
                     allow_blank_covariates=missing_indicator,
                 )
-            for name, positions in zip(names, positions_by_variant, strict=True):
+            for name, positions in zip(names, kept_positions, strict=True):
                 cov_mats[name] = np.column_stack([arr[positions] for arr in cov_converted])
             copies = _covariates_equal_to_outcome(
-                {n: outcomes[r] for n, r in zip(names, rows_by_variant, strict=True)},
+                {n: outcomes[r] for n, r in zip(names, kept_by_variant, strict=True)},
                 cov_mats,
                 cov_cols,
             )
@@ -1188,7 +1224,7 @@ def _build_payload_from_row_level(
                     cov_mats, cov_cols
                 )
         cuped_data: list[tuple[str, bool, np.ndarray, np.ndarray]] = []
-        for name, v_rows in zip(names, rows_by_variant, strict=True):
+        for name, v_rows in zip(names, kept_by_variant, strict=True):
             y_arr = outcomes[v_rows]
             variant_obj: dict[str, Any] = {
                 "name": name,
@@ -1217,7 +1253,7 @@ def _build_payload_from_row_level(
             strata_payload = []
             for s_idx, s_name in enumerate(s_names):
                 s_variants: list[dict[str, Any]] = []
-                for v_name, v_rows in zip(names, rows_by_variant, strict=True):
+                for v_name, v_rows in zip(names, kept_by_variant, strict=True):
                     sel_rows = v_rows[s_codes[v_rows] == s_idx]
                     if sel_rows.size == 0:
                         continue
@@ -1230,27 +1266,24 @@ def _build_payload_from_row_level(
                             "conversions": int(y_arr.sum()),
                         }
                     )
-                strata_payload.append({"name": s_name, "variants": s_variants})
+                if s_variants:  # none when every outcome in the stratum is blank
+                    strata_payload.append({"name": s_name, "variants": s_variants})
     else:
-        # Rows with a blank outcome are skipped entirely, covariate included.
-        outcome_present = table.columns[outcome_col].present()
-        present = named & outcome_present
-        present_rows, present_positions = _group_rows(codes, present, len(names))
         fields = (outcome_col, *cov_cols)
-        y_all = table.columns[outcome_col].finite_floats(present_rows)
-        cov_arrays = _covariate_floats(table, cov_cols, present_rows, allow_blank=missing_indicator)
+        y_all = table.columns[outcome_col].finite_floats(kept_rows)
+        cov_arrays = _covariate_floats(table, cov_cols, kept_rows, allow_blank=missing_indicator)
         if y_all is None or cov_arrays is None:
             _raise_first_invalid(
                 table,
                 names,
-                [present_rows[positions] for positions in present_positions],
+                [kept_rows[positions] for positions in kept_positions],
                 fields,
                 covariates=cov_cols,
                 allow_blank_covariates=missing_indicator,
             )
         raw_arrays: dict[str, np.ndarray] = {}
         cov_mats: dict[str, np.ndarray] = {}
-        for name, positions in zip(names, present_positions, strict=True):
+        for name, positions in zip(names, kept_positions, strict=True):
             raw_arrays[name] = y_all[positions]
             if cov_arrays:
                 cov_mats[name] = np.column_stack([arr_c[positions] for arr_c in cov_arrays])
@@ -1309,15 +1342,16 @@ def _build_payload_from_row_level(
 
         if stratum_col is not None:
             s_names, s_codes = _column_codes(table, stratum_col)
+            outcome_present = ~table.blank_rows((outcome_col,))
             if bool((outcome_present & (s_codes >= len(s_names))).any()):
                 raise ValueError(f"Stratum column '{stratum_col}' contains empty/blank values.")
             if bool((outcome_present & (~named)).any()):
                 raise ValueError(f"Variant column '{variant_col}' contains empty/blank values.")
-            s_codes_present = s_codes[present_rows]
+            s_codes_present = s_codes[kept_rows]
             strata_payload = []
             for s_idx, s_name in enumerate(s_names):
                 s_variants = []
-                for v_name, positions in zip(names, present_positions, strict=True):
+                for v_name, positions in zip(names, kept_positions, strict=True):
                     sel = positions[s_codes_present[positions] == s_idx]
                     if sel.size == 0:
                         continue
@@ -1332,7 +1366,8 @@ def _build_payload_from_row_level(
                             "revenue_sum_squares": float(np.sum(arr * arr)),
                         }
                     )
-                strata_payload.append({"name": s_name, "variants": s_variants})
+                if s_variants:  # none when every outcome in the stratum is blank
+                    strata_payload.append({"name": s_name, "variants": s_variants})
 
         if bootstrap_samples is not None:
             control_names = [n for n, is_c in is_control_by_name.items() if is_c]

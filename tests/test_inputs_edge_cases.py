@@ -524,17 +524,16 @@ class RowLevelInput(unittest.TestCase):
     def rows(*pairs):
         return [{"variant": a, "outcome": b} for a, b in pairs]
 
-    def test_blank_outcome_cells_count_as_visitors_without_conversion(self):
+    def test_blank_outcome_cells_are_skipped(self):
         payload = build_payload_from_rows(
             self.rows(("c", "1"), ("c", ""), ("c", "0"), ("v", "1"), ("v", None), ("v", "1"))
         )
         v = by_name(payload)
-        self.assertEqual((v["c"]["visitors"], v["c"]["conversions"]), (3, 1))
-        self.assertEqual((v["v"]["visitors"], v["v"]["conversions"]), (3, 2))
+        self.assertEqual((v["c"]["visitors"], v["c"]["conversions"]), (2, 1))
+        self.assertEqual((v["v"]["visitors"], v["v"]["conversions"]), (2, 2))
+        self.assertEqual(payload["input_interpretation"]["blank_outcomes"], {"c": 1, "v": 1})
 
     def test_blank_revenue_cells_are_dropped_from_visitors(self):
-        # Documented asymmetry: for revenue outcomes a blank cell removes the row from the
-        # denominator, whereas for binary outcomes it stays as a non-converter.
         payload = build_payload_from_rows(
             self.rows(("c", "0"), ("c", "12.5"), ("c", "0"), ("v", "0"), ("v", "3"), ("v", ""))
         )
