@@ -998,6 +998,25 @@ def _guardrail_lines(guardrails: list[GuardrailResult], method: str) -> list[str
     return lines
 
 
+def _multiple_comparisons_line(mc: dict) -> str:
+    """The summary line for the correction, without naming one that does nothing.
+
+    With a single comparison Bonferroni divides alpha by one, so labelling a plain
+    two-arm test ``bonferroni`` reads as if a correction had been applied (#317).
+    """
+    n = mc.get("n_comparisons")
+    alpha_per = mc.get("alpha_per_comparison")
+    if n == 1:
+        return (
+            f"- Multiple comparisons: none needed (1 comparison); alpha per comparison "
+            f"`{alpha_per}`"
+        )
+    return (
+        f"- Multiple comparisons: `{mc.get('correction')}` across {n} comparison(s), "
+        f"alpha per comparison `{alpha_per}`"
+    )
+
+
 def _error_rate_label(multiple_comparisons: dict) -> str:
     """What alpha bounds under the run's correction."""
     return {
@@ -1215,9 +1234,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.extend(
             [
                 f"- Alpha ({_error_rate_label(mc)}): `{settings.alpha}`",
-                f"- Multiple comparisons: `{mc.get('correction')}` across "
-                f"{mc.get('n_comparisons')} comparison(s), "
-                f"alpha per comparison `{mc.get('alpha_per_comparison')}`",
+                _multiple_comparisons_line(mc),
                 "- Horizon assumption: Fixed-horizon (valid for a single planned look only; "
                 "do not peek repeatedly)",
             ]
@@ -1227,9 +1244,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.extend(
             [
                 f"- Alpha ({_error_rate_label(mc)}): `{settings.alpha}`",
-                f"- Multiple comparisons: `{mc.get('correction')}` across "
-                f"{mc.get('n_comparisons')} comparison(s), "
-                f"alpha per comparison `{mc.get('alpha_per_comparison')}`",
+                _multiple_comparisons_line(mc),
             ]
         )
         lines.extend(_group_sequential_lines(settings.group_sequential))
@@ -1238,9 +1253,7 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.extend(
             [
                 f"- Alpha ({_error_rate_label(mc)}): `{settings.alpha}`",
-                f"- Multiple comparisons: `{mc.get('correction')}` across "
-                f"{mc.get('n_comparisons')} comparison(s), "
-                f"alpha per comparison `{mc.get('alpha_per_comparison')}`",
+                _multiple_comparisons_line(mc),
                 f"- mSPRT tau (primary metric): "
                 f"`{settings.sequential_tau or 'default (10% of the average arm rate or mean)'}`",
             ]
