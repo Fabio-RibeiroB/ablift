@@ -855,8 +855,7 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
             )
     if method == "bayesian":
         lines.append(
-            f"  - {level} credible interval (absolute lift): "
-            f"[{ci_low_display}, {ci_high_display}]"
+            f"  - {level} credible interval (absolute lift): [{ci_low_display}, {ci_high_display}]"
         )
         if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
             lines.append(
@@ -865,8 +864,7 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
             )
     elif method == "fixed":
         lines.append(
-            f"  - Confidence interval (absolute lift): "
-            f"[{ci_low_display}, {ci_high_display}]"
+            f"  - Confidence interval (absolute lift): [{ci_low_display}, {ci_high_display}]"
         )
         if comp.relative_ci_low is not None and comp.relative_ci_high is not None:
             lines.append(
