@@ -87,7 +87,7 @@ A Bayesian plan estimates assurance by simulating experiments, so each estimate 
 
 `duration` simulates 300 experiments for each day the search checks. While the estimate is within $3 s_t$ of the target, it simulates more, doubling the total each time, up to 4,800 experiments. A day counts as reaching the target only when its estimate is at least $3 s_t$ above the target. A day still within $3 s_t$ after 4,800 experiments does not count. The rule therefore favors later days: a day whose true assurance is just above the target can be passed over, and a day just under it clears the target well under 1% of the time. At 4,800 experiments, $3 s_t$ is about 0.017 for a target of 0.8.
 
-Days far from the target cost one batch, and only days near the target cost more. A plan with no day near the target runs in under a second. A plan whose boundary day sits near the target can take 4 to 8 seconds.
+Days far from the target cost one batch, and only days near the target cost more. A plan with no day near the target runs in under a second. On four cores of an Intel i5-13500, a 5-day plan took about 1.4 seconds, a 43-day plan about 6.4 and a 496-day plan about 6. A slower 4-core machine took up to about 15 seconds.
 
 The output reports the selected day's precision next to `diagnostics.assurance_at_selected_day`:
 
