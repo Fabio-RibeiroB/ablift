@@ -306,6 +306,7 @@ def test_stratified_overall_leaves_an_untestable_arpu_comparison_null(method):
     """The stratified overall follows the same contract as the unstratified one (#306)."""
     res = analyze(parse_payload(_stratified_payload(method)))
     assert "insufficient_arpu_variance" in res.risk_flags
+    assert res.stratified is not None
     row = res.stratified.overall[0]
     assert row.raw_p_value is None
     assert row.p_value is None
@@ -314,5 +315,6 @@ def test_stratified_overall_leaves_an_untestable_arpu_comparison_null(method):
     assert row.e_value is None
     assert row.ci_low is None
     assert row.ci_high is None
+    assert row.null_reason is not None
     assert "mobile" in row.null_reason
     assert "insufficient_arpu_variance" in row.null_reason

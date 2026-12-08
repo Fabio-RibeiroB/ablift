@@ -1,10 +1,7 @@
-.PHONY: demo docs test test-fast lint changelog-check
+.PHONY: demo test test-fast lint changelog-check
 
 demo:
 	bash scripts/run_demo.sh
-
-docs:
-	uv run python scripts/render_demo.py
 
 test:
 	uv run pytest -n auto
