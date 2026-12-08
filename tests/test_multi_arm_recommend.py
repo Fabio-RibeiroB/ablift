@@ -184,6 +184,8 @@ def test_noisy_non_qualifying_arm_does_not_block_standout_among_qualifying_arms(
     # ...yet regret against qualifying arms {control, v1, v2} clears 0.001, so v1 ships.
     assert res.recommendation is not None
     assert res.recommendation.action == "ship_v1"
+    # The rationale names the regret the gate used, not only the inflated all-arm value.
+    assert "regret vs control and qualifying arms=" in res.recommendation.rationale
 
 
 # --- Point 2: Expected-loss default scale & scale-mismatch diagnostic -----------------------

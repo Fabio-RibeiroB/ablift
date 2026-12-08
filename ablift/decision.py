@@ -1257,6 +1257,15 @@ def _recommend(
                 and winner.multi_arm_expected_loss is not None
                 else ""
             )
+            # Arms that fail the pairwise bar inflate multi_arm_expected_loss without gating
+            # the ship, so name the regret the gate used too.
+            gated_regret = candidate_losses.get(winner.treatment)
+            if (
+                multi_arm_detail
+                and gated_regret is not None
+                and len(pairwise_winners) < len(comparisons)
+            ):
+                multi_arm_detail += f", regret vs control and qualifying arms={gated_regret:.6f}"
             rope_detail = (
                 f", P(above ROPE)={winner.probability_above_rope:.3f}"
                 if rope_ctx is not None and winner.probability_above_rope is not None
