@@ -217,3 +217,22 @@ def test_linked_output_to_the_input_exits_2(tmp_path, make_link):
 def test_dev_null_output_is_not_a_clash(tmp_path):
     result = invoke([*ANALYZE, "--output", os.devnull, "--report", os.devnull])
     assert result.exit_code == 0, result.output
+
+
+def test_lone_surrogate_in_a_variant_name_is_escaped_in_the_report(tmp_path: Path) -> None:
+    # json.loads accepts a lone "\\ud800" escape, which UTF-8 cannot encode as text.
+    source = tmp_path / "in.json"
+    source.write_text(
+        '{"variants": [{"name": "control", "visitors": 1000, "conversions": 40, '
+        '"is_control": true}, {"name": "b\\ud800", "visitors": 1000, "conversions": 52}]}',
+        encoding="utf-8",
+    )
+    out, report = tmp_path / "out.json", tmp_path / "report.md"
+
+    result = invoke(
+        ["analyze", str(source), "--method", "fixed", "--output", str(out), "--report", str(report)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "`b\\ud800`" in report.read_text(encoding="utf-8")
+    assert '"b\\ud800"' in out.read_text(encoding="utf-8")
