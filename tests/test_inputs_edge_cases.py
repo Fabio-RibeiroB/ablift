@@ -240,17 +240,17 @@ class AggregatedInput(unittest.TestCase):
             build_payload_from_rows([agg("a", "1,000", "1"), agg("b", "1000", "1")])
 
     def test_missing_visitors_or_conversions(self):
-        with self.assertRaisesRegex(ValueError, "Missing required integer field 'conversions'"):
+        with self.assertRaisesRegex(ValueError, "Row 2 has a blank 'conversions' cell"):
             build_payload_from_rows([agg("a", "10", ""), agg("b", "10", "1")])
-        with self.assertRaisesRegex(ValueError, "Missing required integer field 'visitors'"):
+        with self.assertRaisesRegex(ValueError, "Row 2 has a blank 'visitors' cell"):
             build_payload_from_rows([agg("a", None, "1"), agg("b", "10", "1")])
 
     def test_fractional_conversions_looks_like_revenue(self):
-        with self.assertRaisesRegex(ValueError, "looks like revenue"):
+        with self.assertRaisesRegex(ValueError, "'12.5', but conversions are whole counts"):
             build_payload_from_rows([agg("a", "100", "12.5"), agg("b", "100", "13.5")])
 
     def test_conversions_above_visitors_flagged_at_build_time(self):
-        with self.assertRaisesRegex(ValueError, "looks like revenue"):
+        with self.assertRaisesRegex(ValueError, "conversions cannot exceed visitors"):
             build_payload_from_rows([agg("a", "100", "500"), agg("b", "100", "5")])
 
     def test_all_false_control_column_is_not_misdetected_silently(self):
