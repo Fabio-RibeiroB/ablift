@@ -20,9 +20,9 @@ from .frequentist import (
     _apply_correction,
     _frequentist_comparisons,
     _is_sparse_table,
-    _log_comb,
     _risk_ratio_null,
     always_valid_ci_margin,
+    fisher_one_sided_p_value,
     student_t_ppf,
 )
 from .models import (
@@ -442,18 +442,13 @@ def _fisher_one_sided_p(control: VariantInput, treatment: VariantInput, higher: 
     Half the two-sided p-value is not a one-sided test for an unbalanced table: the two-sided
     test sums tables by probability, not by direction.
     """
-    x1, n1, x2, n2 = (
+    return fisher_one_sided_p_value(
         control.conversions,
         control.visitors,
         treatment.conversions,
         treatment.visitors,
+        higher=higher,
     )
-    successes = x1 + x2
-    k_min, k_max = max(0, successes - n1), min(successes, n2)
-    tail = range(x2, k_max + 1) if higher else range(k_min, x2 + 1)
-    log_total = _log_comb(n1 + n2, successes)
-    p = sum(math.exp(_log_comb(n2, k) + _log_comb(n1, successes - k) - log_total) for k in tail)
-    return min(1.0, p)
 
 
 def _evaluate_statistical_guardrail(

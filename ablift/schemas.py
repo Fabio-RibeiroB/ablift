@@ -3170,7 +3170,13 @@ def build_group_sequential_state_schema() -> dict[str, Any]:
                 ),
             },
             "created_at": sequential["created_at"],
-            "looks": {"type": "array", "minItems": 1, "items": _group_sequential_look_schema()},
+            # maxItems is group_sequential.MAX_LOOKS (not imported: it would load numpy).
+            "looks": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": _group_sequential_look_schema(),
+            },
         },
         "required": [
             "state_schema_version",

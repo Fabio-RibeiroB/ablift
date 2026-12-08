@@ -4,12 +4,14 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
+from ablift import did as did_module
 from ablift import engine as engine_module
 from ablift.cli import cli
 from ablift.engine import MAX_POSTERIOR_DRAWS, sample_mean_posterior_from_moments
 from ablift.planning import _first_day_reaching, bayesian_duration_conversion
 
 CHECKOUT = "examples/checkout_test.csv"  # 3 variants
+GEO_COLUMNS = "unit=region,period=week,outcome=sales,treated=live"
 
 
 def invoke(*args: str):
@@ -46,6 +48,68 @@ def test_out_of_memory_becomes_a_clean_error(monkeypatch):
     assert res.exit_code == 1
     assert "Ran out of memory" in res.output
     assert "Traceback" not in res.output
+
+
+def _raise_memory_error(*_args, **_kwargs):
+    raise MemoryError
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "args", "needle"),
+    [
+        (
+            did_module,
+            "analyze_panel",
+            ("did", "examples/geo_panel.csv", "--columns", GEO_COLUMNS),
+            "fewer units or periods",
+        ),
+        (engine_module, "evaluate_srm", ("srm", "--visitors", "500,510"), "fewer visitor counts"),
+    ],
+)
+def test_did_and_srm_out_of_memory_is_a_clean_error(monkeypatch, module, name, args, needle):
+    monkeypatch.setattr(module, name, _raise_memory_error)
+    res = invoke(*args)
+    assert res.exit_code == 1
+    assert "Ran out of memory." in res.output and needle in res.output
+    assert isinstance(res.exception, SystemExit)
+
+
+def _conversion_rows(tmp_path, n: int = 200) -> str:
+    rows = ["variant,converted"] + [f"{'ab'[i % 2]},{int(i % 7 == 0)}" for i in range(n)]
+    path = tmp_path / "rows.csv"
+    path.write_text("\n".join(rows) + "\n")
+    return str(path)
+
+
+def test_aa_resamples_above_the_cap_is_a_clean_error(tmp_path):
+    res = invoke(
+        "analyze",
+        _conversion_rows(tmp_path),
+        "--method",
+        "fixed",
+        "--aa",
+        "--aa-resamples",
+        "10001",
+    )
+    assert res.exit_code == 1
+    assert "--aa-resamples must be an integer from 100 to 10,000." in res.output
+
+
+def test_aa_resamples_over_the_work_budget_fails_before_resampling(tmp_path):
+    res = invoke(
+        "analyze",
+        _conversion_rows(tmp_path),
+        "--method",
+        "bayesian",
+        "--samples",
+        "1000000",
+        "--aa",
+        "--aa-resamples",
+        "1000",
+    )
+    assert res.exit_code == 1
+    assert "200 rows and 2,000,000 posterior draws per resample" in res.output
+    assert "use at most 499." in res.output
 
 
 @pytest.mark.parametrize("target_day", [1, 200])
