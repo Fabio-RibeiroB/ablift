@@ -17,14 +17,15 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
 
 from .frequentist import student_t_ppf, student_t_two_sided_p
 from .models import SCHEMA_VERSION
-from .stats import _krishnamoorthy_yu_df, f_survival
+from .stats import _krishnamoorthy_yu_df, check_alpha_floor, f_survival
 from .table import UsageOptionError, parse_number, variant_name
 
 PANEL_ROLES = ("unit", "period", "outcome", "treated")
@@ -83,6 +84,27 @@ def _period_keys(labels: Sequence[str]) -> list[Any]:
         "Periods must all be numbers or all ISO 8601 dates (YYYY-MM-DD, optionally with a time "
         "and either all with or all without a UTC offset), so they can be put in order."
     )
+
+
+def _pre_period_times(labels: Sequence[str]) -> np.ndarray:
+    """Centered times of the pre-periods, in units of their average spacing.
+
+    Evenly spaced periods get 0, 1, 2, ... (centered) as they always have; uneven ones keep
+    their real gaps, so a slope is per average pre-period step either way. The gaps are
+    exact decimals, so huge, tiny or long-decimal labels neither overflow nor look uneven.
+    """
+    keys = _period_keys(labels)
+    if isinstance(keys[0], datetime):
+        elapsed = [Decimal((k - keys[0]) // timedelta(microseconds=1)) for k in keys]
+    else:
+        elapsed = [Decimal(label.strip()) - Decimal(labels[0].strip()) for label in labels]
+    steps = [b - a for a, b in zip(elapsed, elapsed[1:], strict=False)]
+    n = len(labels)
+    # Labels written from binary floats (0.30000000000000004) are evenly spaced too.
+    if max(steps) - min(steps) <= Decimal("1e-9") * max(abs(step) for step in steps):
+        return np.arange(n) - (n - 1) / 2.0
+    time = np.array([float(e * (n - 1) / elapsed[-1]) for e in elapsed])
+    return time - time.mean()
 
 
 def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -> Panel:
@@ -182,9 +204,10 @@ def _design(panel: Panel) -> str:
         raise ValueError("No row is treated: 'treated' is 0 everywhere.")
     if (d == d[:, :1]).all():
         raise ValueError(
-            "'treated' never changes within a unit, so there is no before/after contrast. Mark "
-            "'treated' 1 only in the periods where the unit actually received treatment, not "
-            "for every period of a treated-group unit."
+            "'treated' never changes within a unit, so there is no before/after contrast. If "
+            "the test started in the first period, add periods from before launch, with "
+            "'treated' 0 for every unit. If 'treated' marks the treated group, mark it 1 only "
+            "from launch onward."
         )
     if (d == d[:1, :]).all():
         raise ValueError(
@@ -248,7 +271,14 @@ def _design_weights(panel: Panel) -> _Weights:
     informative = leverage > 1e-12 * s
     denom = 1.0 - 1.0 / n_units - leverage / s
     if np.any(informative & (denom <= 1e-9)):
-        lone = panel.units[int(np.argmax(informative & (denom <= 1e-9)))]
+        i = int(np.argmax(informative & (denom <= 1e-9)))
+        lone = panel.units[i]
+        if not panel.treated[i].any():
+            raise ValueError(
+                f"Unit {lone!r} is the only never-treated unit, so it alone sets the comparison "
+                "and no cluster-robust standard error exists. DiD needs at least two treated and "
+                "two untreated units: add more untreated units as controls."
+            )
         raise ValueError(
             f"Unit {lone!r} alone determines the effect, so no cluster-robust standard error "
             "exists. DiD needs at least two treated and two untreated units. With a single "
@@ -342,7 +372,7 @@ def _pre_trend(panel: Panel, alpha: float) -> dict[str, Any]:
     raw = panel.outcome[:, :start]
     y = raw - raw[:, :1]
     rounding = _EPS * (float(np.abs(raw).max()) + 64.0 * float(np.abs(y).max()))
-    time = np.arange(start) - (start - 1) / 2.0
+    time = _pre_period_times(panel.periods[:start])
     slopes = y @ time / float(time @ time)
     groups = [slopes[ever], slopes[~ever]]
     difference = float(groups[0].mean() - groups[1].mean())
@@ -400,6 +430,7 @@ def _normalise(panel: Panel, alpha: float) -> tuple[Panel, float]:
     """Check ``alpha`` and the outcomes; return the panel rescaled to near 1, and the scale."""
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be between 0 and 1, got {alpha!r}.")
+    check_alpha_floor(alpha)
     largest = float(np.abs(panel.outcome).max())
     if not largest <= _MAX_MAGNITUDE:  # also catches NaN
         raise ValueError(f"Outcomes must be finite and at most {_MAX_MAGNITUDE:g} in magnitude.")

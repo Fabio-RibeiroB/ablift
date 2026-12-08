@@ -197,6 +197,7 @@ def read_table(
 
     if suffix in {".xlsx", ".xlsm"}:
         rows = _read_sheet_rows(path, sheet)
+        _check_header_row(rows, positional=roles is None)
         if len(rows) < 2:
             return []
         if roles is None:
@@ -212,7 +213,9 @@ def read_table(
             for key, i in index.items()
         }
         # Sheet rows are read from row 1, empty rows included, so body row i is sheet row i + 2.
-        return drop_blank_rows(Table(columns, len(body), roles), variants=variants)
+        return drop_blank_rows(
+            Table(columns, len(body), roles), variants=variants, hint=_MERGED_NAME_HINT
+        )
 
     raise ValueError("Unsupported file type. Use .csv or .xlsx/.xlsm")
 
@@ -280,7 +283,79 @@ def _read_sheet_rows(path: str, sheet: str | None) -> list[tuple[Any, ...]]:
             f"Workbook has {len(sheets)} sheets with data: "
             f"{', '.join(ws.title for ws in sheets)}. Pass --sheet to choose one."
         )
+    # A formula saved without its result reads as an empty cell, so look for one behind gaps.
+    if any(None in row and not all(map(is_blank, row)) for row in rows):
+        _reject_uncached_formulas(path, sheets[0].title, rows)
     return rows
+
+
+def _reject_uncached_formulas(path: str, title: str, rows: list[tuple[Any, ...]]) -> None:
+    """Raise if an empty cell in a row with data is a formula with no saved result."""
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+
+    found = None
+    with open(path, "rb") as f, _workbook_errors(path):
+        wb = load_workbook(filename=f, read_only=True, data_only=False)
+        try:
+            for r, (values, cells) in enumerate(zip(rows, wb[title].iter_rows(), strict=False)):
+                if None not in values or all(map(is_blank, values)):
+                    continue
+                for c, (value, cell) in enumerate(zip(values, cells, strict=False)):
+                    if value is None and cell.data_type == "f":
+                        found = f"{get_column_letter(c + 1)}{r + 1}", cell.value
+                        break
+                if found:
+                    break
+        finally:
+            wb.close()
+    if found:
+        ref, formula = found
+        raise ValueError(
+            f"Cell {ref} holds the formula {getattr(formula, 'text', formula)!s} but the workbook "
+            "has no saved result for it, so its value cannot be read. The file was probably "
+            "written by a script rather than saved from Excel: open it in Excel or LibreOffice "
+            "and save it, or paste the formulas as values."
+        )
+
+
+_MERGED_NAME_HINT = (
+    " If the name is in a merged cell, unmerge it and fill the name into every row: a merged "
+    "cell keeps its value in its first row only."
+)
+
+
+def _check_header_row(rows: list[tuple[Any, ...]], *, positional: bool) -> None:
+    """Reject a sheet whose headers are not all on row 1, before columns are matched up.
+
+    Without ``--columns`` (``positional``), a column with data but no header would be dropped
+    and the columns after it read in the wrong roles.
+    """
+    first = next((r for r, row in enumerate(rows) if not all(map(is_blank, row))), 0)
+    if first > 0:
+        raise ValueError(
+            f"Row 1 of the sheet is empty, but the headers must be on row 1 (the first row with "
+            f"data is row {first + 1}). Delete the empty rows above the headers."
+        )
+    if not positional or not rows:
+        return
+    header = rows[0]
+    width = max(map(len, rows))
+    unnamed = [c for c in range(width) if c >= len(header) or is_blank(header[c])]
+    if not unnamed:
+        return
+    from openpyxl.utils import get_column_letter
+
+    for r in range(1, len(rows)):
+        for c in unnamed:
+            if c < len(rows[r]) and not is_blank(rows[r][c]):
+                letter = get_column_letter(c + 1)
+                raise ValueError(
+                    f"Cell {letter}{r + 1} holds {rows[r][c]!r}, but column {letter} has no "
+                    "header in row 1. Headers must be on row 1, one per column: delete any title "
+                    "rows above them, unmerge a header that spans several columns and name each "
+                    "column, or delete the stray cell."
+                )
 
 
 def _has_data(ws: Any) -> bool:
@@ -299,10 +374,55 @@ def _workbook_errors(path: str) -> Iterator[None]:
         # openpyxl has no error type of its own for a damaged file: BadZipFile, KeyError (a
         # missing archive member), OSError (no workbook part), zlib.error, EOFError, XML
         # ParseError, TypeError and others all escape it.
+        not_workbook = _not_a_workbook(path)
+        if not_workbook:
+            raise ValueError(not_workbook) from exc
         detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         raise ValueError(
             f"Could not read Excel workbook '{path}': {str(detail) or type(exc).__name__}"
         ) from exc
+
+
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _not_a_workbook(path: str) -> str | None:
+    """Why the file at ``path`` cannot be an .xlsx workbook at all, or None if it might be one."""
+    import zipfile
+
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                if "[Content_Types].xml" in z.namelist():
+                    return None
+            return (
+                "This file is a zip archive but not an Excel workbook. Save the sheet from Excel "
+                "as .xlsx, or export it as CSV."
+            )
+    except (OSError, zipfile.BadZipFile):
+        return None
+    if not head:
+        return "This file is empty, not an Excel workbook."
+    if head.startswith(_OLE2_MAGIC):
+        return (
+            "This file is a password-protected workbook or an old binary .xls file, which "
+            "cannot be read. Remove the password (Excel: File > Info > Protect Workbook) and "
+            "save it as .xlsx, or export the sheet as CSV."
+        )
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as err:
+        if err.start < len(head) - 3:  # not just a character cut off at the end of the sample
+            return (
+                "This file is not an Excel workbook (an .xlsx file is a zip archive). Save it "
+                "from Excel as .xlsx, or export the sheet as CSV."
+            )
+    return (
+        "This file holds text, not an Excel workbook (an .xlsx file is a zip archive). If it "
+        "is CSV, rename it to .csv."
+    )
 
 
 def _read_csv_lines(
@@ -386,7 +506,10 @@ def _to_int(value: Any, field_name: str, row: int | None = None) -> int:
     if value is None or value == "":
         if row is None:
             raise ValueError(f"Missing required integer field '{field_name}'.")
-        raise ValueError(f"Row {row} has a blank '{field_name}' cell: fill in a whole number.")
+        raise ValueError(
+            f"Row {row} has a blank '{field_name}' cell: fill in a whole number, or delete the "
+            "row if it is a note or total."
+        )
     number = _to_float_or_none(value, field_name, row)
     assert number is not None
     if number != int(number):
@@ -661,6 +784,34 @@ def _repeated_names(table: Table, variant_col: str | None = None) -> list[str]:
     return sorted(name for name, count in zip(names, counts.tolist(), strict=True) if count > 1)
 
 
+def _reject_trimmed_label_clashes(table: Table, cols: Sequence[str | None]) -> None:
+    """Raise when distinct labels in ``cols`` differ only by surrounding whitespace.
+
+    Labels are trimmed, so ``'control'`` and ``'control '`` repeat one label; without this the
+    repeat is blamed on the table's layout.
+    """
+    clashes: list[str] = []
+    for col in cols:
+        column = None if col is None else table.columns[col]
+        if not isinstance(column, Factor):
+            continue
+        raw_by_label: dict[str, dict[str, None]] = {}
+        for value in column.distinct:
+            if value is not None:
+                raw_by_label.setdefault(variant_name(value), {})[str(value)] = None
+        clashes += [
+            f"{', '.join(map(repr, raw))} in column {col!r}"
+            for label, raw in raw_by_label.items()
+            if label and len(raw) > 1
+        ]
+    if clashes:
+        raise ValueError(
+            f"Labels {'; '.join(clashes)} differ only by surrounding whitespace, which ablift "
+            "trims, so they repeat one variant or stratum. Rename them if they are different "
+            "groups, or combine their rows if they are the same."
+        )
+
+
 def _repeated_stratum_variant_pairs(
     table: Table, stratum_col: str, variant_col: str
 ) -> list[tuple[str, str]]:
@@ -678,6 +829,17 @@ def _repeated_stratum_variant_pairs(
             s_idx, v_idx = divmod(code, n_v)
             repeated.append((s_names[s_idx], v_names[v_idx]))
     return repeated
+
+
+def _numeric_names_hint(names: Sequence[str], variant_col: str) -> str:
+    """A lead-in for a layout error when every variant name is a number, as when the columns
+    are in another order, so the first column holds counts rather than names."""
+    if not all(parse_number(name) is not None for name in names):
+        return ""
+    return (
+        f"The first column, {variant_col!r}, holds only numbers but is read as the variant "
+        f"names.{_POSITIONAL_HINT}\n"
+    )
 
 
 def detect_input_shape(
@@ -733,6 +895,7 @@ def detect_input_shape(
         data_cols = [c for c in other_cols if c != control_col]
         if len(data_cols) == 3:
             return "row_level"
+        _reject_trimmed_label_clashes(table, [variant_col, stratum_col])
         if stratum_col is not None:
             pairs = _repeated_stratum_variant_pairs(table, stratum_col, variant_col)
             pair_desc = ", ".join(f"({s}, {v})" for s, v in pairs)
@@ -744,7 +907,8 @@ def detect_input_shape(
                 + AGGREGATED_LAYOUT_HELP
             )
         raise ValueError(
-            f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
+            _numeric_names_hint(names, variant_col)
+            + f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
             f"but the table has {len(data_cols) - 1} value columns. Row-level ratio input must "
             "be exactly: name, numerator, denominator [, is_control]. For aggregated ratio input, "
             "combine rows so each variant appears once.\n" + AGGREGATED_LAYOUT_HELP
@@ -769,6 +933,7 @@ def detect_input_shape(
     data_cols = [c for c in other_cols if c != control_col and c not in cov_set]
     if len(data_cols) <= 2:
         return "row_level"
+    _reject_trimmed_label_clashes(table, [variant_col, stratum_col])
     if stratum_col is not None:
         pairs = _repeated_stratum_variant_pairs(table, stratum_col, variant_col)
         pair_desc = ", ".join(f"({s}, {v})" for s, v in pairs)
@@ -778,7 +943,9 @@ def detect_input_shape(
             "name, outcome [, is_control] plus stratum column. For aggregated input, combine rows "
             "so each (stratum, variant) appears once.\n" + AGGREGATED_LAYOUT_HELP
         )
-    stray = _stray_columns(table, data_cols[2:])
+    hint = _numeric_names_hint(names, variant_col)
+    # Numeric names mean the columns are out of order, so a text column is not the stray one.
+    stray = [] if hint else _stray_columns(table, data_cols[2:])
     if stray:
         raise ValueError(
             f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
@@ -787,7 +954,8 @@ def detect_input_shape(
             "column." + _POSITIONAL_HINT
         )
     raise ValueError(
-        f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, but "
+        hint
+        + f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, but "
         f"the table has {len(data_cols) - 1} value columns. Row-level input must be exactly: "
         "name, outcome [, is_control]. For aggregated input, combine rows so each variant "
         "appears once.\n" + AGGREGATED_LAYOUT_HELP
@@ -2271,6 +2439,7 @@ def _build_payload_from_mapped(
         payload["input_interpretation"]["unit_checks"] = checks
         return payload
     stratum_col = mapping.roles.get("stratum")
+    _reject_trimmed_label_clashes(table, [mapping.roles["variant"], stratum_col])
     if stratum_col is not None:
         repeated_pairs = _repeated_stratum_variant_pairs(
             table, stratum_col, mapping.roles["variant"]

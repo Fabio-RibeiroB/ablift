@@ -1050,7 +1050,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "Opt-in recommendation policy. Set enabled=true for any method to emit a "
                     "recommendation; threshold fields apply in Bayesian mode. Set at most one "
                     "of max_expected_loss and max_relative_expected_loss; with neither, "
-                    "max_expected_loss defaults to 0.001."
+                    "conversion_rate defaults to max_expected_loss=0.001 while arpu and ratio "
+                    "default to max_relative_expected_loss=0.01."
                 ),
                 "properties": {
                     "enabled": {"type": "boolean", "default": True},
@@ -1063,16 +1064,19 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "max_expected_loss": {
                         "type": ["number", "null"],
                         "minimum": 0,
-                        "default": 0.001,
-                        "description": "Absolute expected-loss cap, in metric units.",
+                        "description": (
+                            "Absolute expected-loss cap, in metric units (defaults to 0.001 for "
+                            "conversion_rate when neither expected-loss field is set)."
+                        ),
                     },
                     "max_relative_expected_loss": {
                         "type": ["number", "null"],
                         "minimum": 0,
                         "description": (
                             "Expected-loss cap as a fraction of |control value| (e.g. 0.01 = "
-                            "1% of the observed control rate, mean or ratio). Never met when "
-                            "the control value is 0."
+                            "1% of the observed control rate, mean or ratio; defaults to 0.01 "
+                            "for arpu and ratio when neither expected-loss field is set). Never "
+                            "met when the control value is 0."
                         ),
                     },
                 },
@@ -1085,8 +1089,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "(without CUPED)."
                 ),
                 "properties": {
-                    "alpha_prior": {"type": "number", "exclusiveMinimum": 0},
-                    "beta_prior": {"type": "number", "exclusiveMinimum": 0},
+                    "alpha_prior": {"type": "number", "exclusiveMinimum": 0, "maximum": 1e15},
+                    "beta_prior": {"type": "number", "exclusiveMinimum": 0, "maximum": 1e15},
                 },
                 "required": ["alpha_prior", "beta_prior"],
                 "additionalProperties": False,
@@ -1099,8 +1103,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
                 "properties": {
                     "mu0": {"type": "number"},
-                    "kappa0": {"type": "number", "exclusiveMinimum": 0},
-                    "alpha0": {"type": "number", "exclusiveMinimum": 0},
+                    "kappa0": {"type": "number", "exclusiveMinimum": 0, "maximum": 1e15},
+                    "alpha0": {"type": "number", "exclusiveMinimum": 0, "maximum": 1e15},
                     "beta0": {"type": "number", "exclusiveMinimum": 0},
                 },
                 "required": ["mu0", "kappa0", "alpha0", "beta0"],
@@ -1182,7 +1186,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
             "quantile": _QUANTILE_LEVEL_INPUT,
             "alpha": {
                 "type": ["number", "null"],
-                "exclusiveMinimum": 0,
+                "minimum": 1e-10,
                 "exclusiveMaximum": 1,
                 "default": 0.05,
                 "description": (
@@ -1635,7 +1639,8 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                             "max_relative_expected_loss": {
                                                 "type": ["number", "null"],
                                                 "description": (
-                                                    "Relative threshold as given, or null when "
+                                                    "Relative threshold applied (explicit or "
+                                                    "default 0.01 for arpu/ratio), or null when "
                                                     "the absolute threshold applied."
                                                 ),
                                             },
@@ -2712,7 +2717,7 @@ def build_duration_input_schema() -> dict[str, Any]:
             },
             "alpha": {
                 "type": "number",
-                "exclusiveMinimum": 0,
+                "minimum": 1e-10,
                 "exclusiveMaximum": 1,
                 "default": 0.05,
                 "description": (
@@ -2765,10 +2770,10 @@ def build_duration_input_schema() -> dict[str, Any]:
             "max_expected_loss": {
                 "type": "number",
                 "minimum": 0,
-                "default": 0.001,
                 "description": (
                     "Bayesian absolute expected-loss threshold in metric units (bayesian "
-                    "method only; not with max_relative_expected_loss)."
+                    "method only; not with max_relative_expected_loss; defaults to 0.001 for "
+                    "unclustered conversion_rate when neither expected-loss field is set)."
                 ),
             },
             "max_relative_expected_loss": {
@@ -2776,7 +2781,8 @@ def build_duration_input_schema() -> dict[str, Any]:
                 "minimum": 0,
                 "description": (
                     "Bayesian expected-loss threshold as a fraction of |baseline| (bayesian "
-                    "method only; not with max_expected_loss)."
+                    "method only; not with max_expected_loss; defaults to 0.01 for arpu and "
+                    "clustered ratio plans when neither expected-loss field is set)."
                 ),
             },
             "assurance_target": {
@@ -3238,7 +3244,9 @@ def build_bayesian_state_schema() -> dict[str, Any]:
         "description": (
             "The file 'ablift analyze --method bayesian --state PATH' reads and rewrites: one "
             "entry per distinct look at the experiment. A run is flagged "
-            "'bayesian_repeated_looks' once it holds a look with another input_hash. Versioned "
+            "'bayesian_repeated_looks' once it holds a look with another input_hash. A look "
+            "with fewer visitors in an arm than an earlier look is rejected, unless it re-runs "
+            "a recorded payload. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
             "schema_version. "
             "Writing it leaves a hidden .<name>.lock file beside it."
@@ -3248,6 +3256,20 @@ def build_bayesian_state_schema() -> dict[str, Any]:
             "state_schema_version": sequential["state_schema_version"],
             "method": {"type": "string", "const": "bayesian"},
             "experiment_name": sequential["experiment_name"],
+            "primary_metric": {
+                "type": "string",
+                "description": (
+                    "The experiment's primary_metric; a look with another one is rejected. "
+                    "Absent in files written before ablift recorded it, which are not checked."
+                ),
+            },
+            "control_variant": {
+                "type": "string",
+                "description": (
+                    "The experiment's control arm; a look with another control is rejected. "
+                    "Absent in files written before ablift recorded it, which are not checked."
+                ),
+            },
             "created_at": sequential["created_at"],
             "looks": {"type": "array", "minItems": 1, "items": look},
         },

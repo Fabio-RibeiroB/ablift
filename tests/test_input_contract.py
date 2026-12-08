@@ -249,14 +249,8 @@ def _sequential_guardrails() -> dict[str, Any]:
     }
 
 
-def _small_example() -> dict[str, Any]:
-    payload = example_payload()
-    payload["samples"] = 2000
-    return payload
-
-
 SEEDS = {
-    "example-input": _small_example,
+    "example-input": example_payload,
     "bayesian": lambda: _conversion("bayesian"),
     "fixed": lambda: _conversion("fixed"),
     "sequential": lambda: _conversion("sequential"),

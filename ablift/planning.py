@@ -9,8 +9,8 @@ from typing import Any
 import numpy as np
 
 from .bayesian import sample_mean_posterior_from_moments
-from .models import DEFAULT_MAX_EXPECTED_LOSS
-from .stats import default_sequential_tau, normal_sf
+from .models import DEFAULT_MAX_EXPECTED_LOSS, DEFAULT_MAX_RELATIVE_EXPECTED_LOSS
+from .stats import check_alpha_floor, default_sequential_tau, normal_sf
 
 
 @dataclass
@@ -348,6 +348,7 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
         raise ValueError("n_variants must be at least 2 (control plus one treatment).")
     if not 0 < alpha < 1:
         raise ValueError("alpha must be in (0, 1).")
+    check_alpha_floor(alpha)
     if not 0 < power < 1:
         raise ValueError("power must be in (0, 1).")
 
@@ -450,6 +451,7 @@ def _search_msprt_n(
     *,
     unit_true_variance: float | None = None,
     tau_scale: float = 1.0,
+    tau_given: bool = False,
 ) -> int:
     def pwr(n: int) -> float:
         v_true = None if unit_true_variance is None else unit_true_variance / n
@@ -461,6 +463,13 @@ def _search_msprt_n(
     while pwr(hi) < power:
         hi *= 2
         if hi > 10**12:
+            if tau_given:
+                raise ValueError(
+                    f"No sample size up to 10^12 per arm gives the mSPRT {power:g} power with "
+                    f"sequential_tau={tau:g} against an effect of {abs(delta) * tau_scale:g}: "
+                    "power collapses when tau is far from the effect. Set --sequential-tau near "
+                    "the effect size, or omit it to use the default."
+                )
             raise ValueError("Effect is too small to detect with any realistic sample size.")
     while lo < hi:
         mid = (lo + hi) // 2
@@ -611,6 +620,7 @@ def sequential_duration_conversion(
             alpha_adj,
             power,
             unit_true_variance=unit_true_var,
+            tau_given=sequential_tau is not None,
         )
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
@@ -627,7 +637,15 @@ def sequential_duration_conversion(
                 u_true *= vf
             n_total_required = max(
                 n_total_required,
-                _search_msprt_n(u_test, p2 - p1, tau, alpha_adj, power, unit_true_variance=u_true),
+                _search_msprt_n(
+                    u_test,
+                    p2 - p1,
+                    tau,
+                    alpha_adj,
+                    power,
+                    unit_true_variance=u_true,
+                    tau_given=sequential_tau is not None,
+                ),
             )
         n_by_variant = allocate_split(n_total_required, proportions)
         n_total = sum(n_by_variant)
@@ -796,25 +814,46 @@ def _expected_loss_cutoff(
     baseline: float,
     max_expected_loss: float | None,
     max_relative_expected_loss: float | None,
+    *,
+    metric: str = "conversion_rate",
 ) -> tuple[float, dict[str, Any]]:
     """Absolute expected-loss cutoff for a plan, plus the assumptions describing it.
 
     A relative threshold is applied to ``|baseline|``: the control value the plan expects,
-    which is what ``analyze`` multiplies it by when the data match the plan.
+    which is what ``analyze`` multiplies it by when the data match the plan. When neither
+    threshold is supplied, ``arpu`` and ``ratio`` default to ``max_relative_expected_loss =
+    0.01`` (1% of ``|baseline|``) while ``conversion_rate`` keeps absolute ``0.001``,
+    matching ``analyze --recommend``.
     """
     if max_expected_loss is not None and max_relative_expected_loss is not None:
         raise ValueError(
             "Specify either max_expected_loss or max_relative_expected_loss, not both."
         )
-    if max_relative_expected_loss is None:
+    implicit_relative = (
+        max_expected_loss is None
+        and max_relative_expected_loss is None
+        and metric in {"arpu", "ratio"}
+    )
+    if max_relative_expected_loss is not None:
+        name = "max_relative_expected_loss"
+        value = max_relative_expected_loss
+        relative = True
+    elif implicit_relative:
+        name = "max_relative_expected_loss"
+        value = DEFAULT_MAX_RELATIVE_EXPECTED_LOSS
+        relative = True
+    else:
         name = "max_expected_loss"
         value = DEFAULT_MAX_EXPECTED_LOSS if max_expected_loss is None else max_expected_loss
-    else:
-        name, value = "max_relative_expected_loss", max_relative_expected_loss
+        relative = False
     if isinstance(value, bool) or not math.isfinite(value) or value < 0:
         raise ValueError(f"{name} must be non-negative and finite.")
-    relative = max_relative_expected_loss is not None
     if relative and baseline == 0:
+        if implicit_relative:
+            raise ValueError(
+                f"With baseline 0 the default max_relative_expected_loss ({value:g}) "
+                "needs a non-zero baseline; give max_expected_loss in metric units instead."
+            )
         raise ValueError(
             "max_relative_expected_loss needs a non-zero baseline; give max_expected_loss "
             "in metric units instead."
@@ -823,7 +862,7 @@ def _expected_loss_cutoff(
     return cutoff, {
         "expected_loss_threshold": "relative" if relative else "absolute",
         "max_expected_loss": cutoff,
-        "max_relative_expected_loss": max_relative_expected_loss,
+        "max_relative_expected_loss": float(value) if relative else None,
     }
 
 
@@ -852,7 +891,10 @@ def bayesian_duration_conversion(
     vf, scaled = _variance_factor(r2, cluster_design)
     p_control, p_treatment, _ = _effect(baseline_rate, relative_mde, absolute_mde)
     loss_cutoff, loss_assumptions = _expected_loss_cutoff(
-        p_control, max_expected_loss, max_relative_expected_loss
+        p_control,
+        max_expected_loss,
+        max_relative_expected_loss,
+        metric=_conversion_tau_metric(cluster_design),
     )
 
     if daily_total_traffic <= 0:
@@ -1070,7 +1112,13 @@ def sequential_duration_arpu(
         # In units of sd_eff the plan is unit-free, and sd_eff**2 cannot under- or overflow.
         # The validated delta, not mu2 - mu1: a 0.2 difference on a 1e15 baseline cancels.
         n_per_variant = _search_msprt_n(
-            2.0, delta / sd_eff, tau, alpha_adj, power, tau_scale=sd_eff
+            2.0,
+            delta / sd_eff,
+            tau,
+            alpha_adj,
+            power,
+            tau_scale=sd_eff,
+            tau_given=sequential_tau is not None,
         )
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
@@ -1086,6 +1134,7 @@ def sequential_duration_arpu(
                 alpha_adj,
                 power,
                 tau_scale=sd_eff,
+                tau_given=sequential_tau is not None,
             )
             for p_j in proportions[1:]
         )
@@ -1184,7 +1233,10 @@ def bayesian_duration_arpu(
         baseline_mean, relative_mde, baseline_sd, baseline_cv, absolute_mde
     )
     loss_cutoff, loss_assumptions = _expected_loss_cutoff(
-        mu_control, max_expected_loss, max_relative_expected_loss
+        mu_control,
+        max_expected_loss,
+        max_relative_expected_loss,
+        metric="arpu",
     )
 
     if daily_total_traffic <= 0:

@@ -848,7 +848,7 @@ def _load_duration_request(
 def example_payload() -> dict:
     return {
         "experiment_name": "checkout_button_color",
-        "method": "bayesian",
+        "method": "sequential",
         "primary_metric": "conversion_rate",
         "alpha": 0.05,
         "variants": [
@@ -904,9 +904,55 @@ def example_payload() -> dict:
                 ],
             }
         ],
-        "samples": 50000,
-        "random_seed": 7,
     }
+
+
+_DID_EXAMPLE_PANEL = "\n".join(
+    ["unit,period,outcome,treated"]
+    + [
+        f"{unit},{period},{outcome},{int(treated and period >= 4)}"
+        for unit, treated, outcomes in (
+            ("leeds", True, (165.86, 155.97, 160.41, 168.70, 170.55, 169.58)),
+            ("bristol", True, (129.14, 128.40, 131.43, 136.38, 138.45, 135.04)),
+            ("york", True, (120.70, 117.38, 118.95, 131.13, 130.91, 132.07)),
+            ("bath", True, (128.29, 123.83, 128.48, 131.11, 134.87, 134.13)),
+            ("derby", True, (144.54, 140.00, 144.03, 151.94, 154.09, 154.80)),
+            ("crewe", False, (92.36, 81.18, 87.34, 82.23, 93.25, 88.06)),
+            ("dover", False, (111.42, 115.72, 118.17, 116.66, 113.38, 113.34)),
+            ("exeter", False, (120.21, 113.99, 116.48, 117.43, 121.64, 117.00)),
+            ("luton", False, (102.44, 98.29, 102.58, 101.75, 104.91, 101.08)),
+            ("poole", False, (165.44, 157.90, 160.75, 159.59, 166.18, 162.44)),
+        )
+        for period, outcome in enumerate(outcomes, 1)
+    ]
+)
+
+# What ``ablift example-input TARGET`` prints: JSON for analyze, duration and srm, and a
+# balanced CSV panel for did, each ready to pipe into its command.
+EXAMPLE_INPUTS: dict[str, str] = {
+    "analyze": json.dumps(example_payload(), indent=2),
+    "duration": json.dumps(
+        {
+            "method": "sequential",
+            "metric": "conversion_rate",
+            "baseline_rate": 0.04,
+            "relative_mde": 0.05,
+            "daily_traffic": 50000,
+            "n_variants": 2,
+            "alpha": 0.05,
+            "power": 0.8,
+        },
+        indent=2,
+    ),
+    "srm": json.dumps(
+        {
+            "visitors": {"control": 50120, "treatment_a": 49880},
+            "expected_split": {"control": 0.5, "treatment_a": 0.5},
+        },
+        indent=2,
+    ),
+    "did": _DID_EXAMPLE_PANEL,
+}
 
 
 # Printed on stderr when analyze gets no method from --method, the input JSON or
@@ -958,8 +1004,8 @@ def _validate_analyze_method_flags(
         )
     if force and effective_method == "bayesian":
         raise click.UsageError(
-            "--force does not apply to --method bayesian: its state file only records looks, "
-            "and has no check to override."
+            "--force does not apply to --method bayesian: a Bayesian state file's checks "
+            "cannot be overridden."
         )
     if effective_method == "group-sequential":
         if state_path is None and not validate_only:

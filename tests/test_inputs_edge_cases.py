@@ -156,10 +156,8 @@ class XlsxCellKinds(TempDirCase):
 
     def test_formula_without_cached_result_is_a_clean_error(self):
         # A script-written workbook never recalculated: the value is unknown, not zero.
-        rows = read_table(self.formula_sheet())
-        self.assertIsNone(rows[0]["conversions"])
-        with self.assertRaisesRegex(ValueError, "conversions"):
-            build_payload_from_rows(rows)
+        with self.assertRaisesRegex(ValueError, "Cell C2 holds the formula .* no saved result"):
+            read_table(self.formula_sheet())
 
     def test_date_in_count_column_is_rejected(self):
         path = self.write_xlsx(

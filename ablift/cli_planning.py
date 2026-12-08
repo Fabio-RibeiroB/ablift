@@ -303,7 +303,10 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
     "--max-expected-loss",
     type=float,
     default=None,
-    help="Bayesian expected-loss threshold, in metric units. [default: 0.001]",
+    help=(
+        "Bayesian expected-loss threshold, in metric units. Defaults to 0.001 for "
+        "conversion_rate (without --icc/--cluster-size) when neither loss flag is set."
+    ),
 )
 @_option(
     BAYES,
@@ -311,8 +314,9 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
     type=float,
     default=None,
     help=(
-        "Bayesian expected-loss threshold as a fraction of the baseline rate or mean, e.g. "
-        "0.01 for 1% (not with --max-expected-loss)."
+        "Bayesian expected-loss threshold as a fraction of the baseline rate or mean "
+        "(not with --max-expected-loss). Defaults to 0.01 (1% of |baseline|) for arpu and "
+        "clustered ratio plans when neither loss flag is set."
     ),
 )
 @_option(

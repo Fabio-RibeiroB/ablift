@@ -16,6 +16,8 @@ from typing import Any, TypeGuard, cast
 import numpy as np
 
 from .models import (
+    DEFAULT_MAX_EXPECTED_LOSS,
+    DEFAULT_MAX_RELATIVE_EXPECTED_LOSS,
     GUARDRAIL_TESTS,
     AnalysisInput,
     BayesianPriors,
@@ -34,6 +36,7 @@ from .models import (
 from .stats import (
     CORRECTIONS,
     check_aggregate_magnitude,
+    check_alpha_floor,
     check_arpu_precision,
     check_count_magnitude,
     quantile_and_variance,
@@ -56,6 +59,9 @@ _METHODS = {"bayesian", "sequential", "fixed", "group-sequential"}
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
 # per array; the default of 50,000 samples is far below this.
 MAX_POSTERIOR_DRAWS = 20_000_000
+# Largest prior pseudo-count (Beta alpha/beta, NIG kappa0/alpha0). A stronger prior swamps any
+# realistic experiment; a symmetric Beta(1e29, 1e29) already ties 4% of its posterior draws.
+MAX_PRIOR_PSEUDO_COUNT = 1e15
 # A floor against degenerate estimates (1 or 2 draws can only give 0, 0.5 or 1), not a
 # guarantee of stable decisions: a probability or loss near its cutoff can still flip between
 # seeds at 1,000 draws, so results near a threshold need more draws (docs/methods.md).
@@ -349,6 +355,15 @@ def _require_finite_float(value: object, label: str, *, positive: bool = False) 
     if positive and out <= 0.0:
         raise ValueError(f"{label} must be a positive finite number, got {value!r}.")
     return out
+
+
+def _require_pseudo_count(value: object, label: str) -> None:
+    if _require_finite_float(value, label, positive=True) > MAX_PRIOR_PSEUDO_COUNT:
+        raise ValueError(
+            f"{label} {value!r} exceeds the supported pseudo-count limit of 1e15: a prior that "
+            "strong swamps realistic data and can collapse the posterior draws in floating "
+            "point. Use a pseudo-count of at most 1e15 (--prior-beta, --prior-nig)."
+        )
 
 
 def _parse_priors(raw: Any) -> BayesianPriors | None:
@@ -1124,15 +1139,15 @@ def _validate_priors(inp: AnalysisInput) -> None:
     if inp.priors.beta is not None:
         if not isinstance(inp.priors.beta, BetaPrior):
             raise ValueError("'priors.beta' must be a BetaPrior instance.")
-        _require_finite_float(inp.priors.beta.alpha_prior, "priors.beta.alpha_prior", positive=True)
-        _require_finite_float(inp.priors.beta.beta_prior, "priors.beta.beta_prior", positive=True)
+        _require_pseudo_count(inp.priors.beta.alpha_prior, "priors.beta.alpha_prior")
+        _require_pseudo_count(inp.priors.beta.beta_prior, "priors.beta.beta_prior")
 
     if inp.priors.nig is not None:
         if not isinstance(inp.priors.nig, NigPrior):
             raise ValueError("'priors.nig' must be a NigPrior instance.")
         _require_finite_float(inp.priors.nig.mu0, "priors.nig.mu0")
-        _require_finite_float(inp.priors.nig.kappa0, "priors.nig.kappa0", positive=True)
-        _require_finite_float(inp.priors.nig.alpha0, "priors.nig.alpha0", positive=True)
+        _require_pseudo_count(inp.priors.nig.kappa0, "priors.nig.kappa0")
+        _require_pseudo_count(inp.priors.nig.alpha0, "priors.nig.alpha0")
         _require_finite_float(inp.priors.nig.beta0, "priors.nig.beta0", positive=True)
 
     if _has_cuped(inp.variants):
@@ -1345,6 +1360,7 @@ def validate_input(inp: AnalysisInput) -> None:
         raise ValueError(f"alpha must be a number in (0, 1), got {inp.alpha!r}.")
     if inp.alpha <= 0 or inp.alpha >= 1:
         raise ValueError("alpha must be in (0, 1).")
+    check_alpha_floor(inp.alpha)
 
     if not _is_integer(inp.samples):
         raise ValueError(f"samples must be a positive integer, got {inp.samples!r}.")
@@ -1508,6 +1524,18 @@ def compute_input_hash(inp: AnalysisInput) -> str:
             ),
         }
     rope_canonical = [float(inp.rope[0]), float(inp.rope[1])] if inp.rope is not None else None
+    policy_canonical = asdict(inp.decision_policy)
+    if (
+        inp.decision_policy.thresholds is not None
+        and inp.decision_policy.thresholds.max_expected_loss is None
+        and inp.decision_policy.thresholds.max_relative_expected_loss is None
+    ):
+        if inp.primary_metric in {"arpu", "ratio"}:
+            policy_canonical["thresholds"]["max_relative_expected_loss"] = (
+                DEFAULT_MAX_RELATIVE_EXPECTED_LOSS
+            )
+        else:
+            policy_canonical["thresholds"]["max_expected_loss"] = DEFAULT_MAX_EXPECTED_LOSS
     canonical_payload: dict[str, Any] = {
         "experiment_name": inp.experiment_name,
         "method": inp.method,
@@ -1519,7 +1547,7 @@ def compute_input_hash(inp: AnalysisInput) -> str:
         "guardrails": [_hashed(g) for g in inp.guardrails],
         "secondary_metrics": [_hashed(s) for s in inp.secondary_metrics],
         "expected_split": inp.expected_split,
-        "decision_policy": asdict(inp.decision_policy),
+        "decision_policy": policy_canonical,
         "samples": inp.samples,
         "random_seed": inp.random_seed,
         "priors": priors_canonical,
@@ -1621,12 +1649,17 @@ def effective_correction(inp: AnalysisInput) -> str:
     return "none" if inp.method == "bayesian" else "bonferroni"
 
 
-def _validate_weight(value: object, label: str) -> float:
+class ExpectedSplitError(ValueError):
+    """An ``expected_split`` that does not fit the variants, so callers can say where it came
+    from (such as ``[tool.ablift]`` in ``pyproject.toml``)."""
+
+
+def _validate_weight(value: object, label: str, error: type[ValueError] = ValueError) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} must be a positive number, got {value!r}.")
+        raise error(f"{label} must be a positive number, got {value!r}.")
     weight = float(value)
     if not math.isfinite(weight) or weight <= 0:
-        raise ValueError(f"{label} must be a finite positive number, got {value!r}.")
+        raise error(f"{label} must be a finite positive number, got {value!r}.")
     return weight
 
 
@@ -1660,36 +1693,41 @@ def resolve_expected_proportions(
     elif expected_split is not None:
         if isinstance(expected_split, list):
             if len(expected_split) != len(variants):
-                raise ValueError(
+                raise ExpectedSplitError(
                     f"expected_split length ({len(expected_split)}) must match "
                     f"number of variants ({len(variants)})."
                 )
             weights = [
-                _validate_weight(w, f"expected_split[{i}]") for i, w in enumerate(expected_split)
+                _validate_weight(w, f"expected_split[{i}]", ExpectedSplitError)
+                for i, w in enumerate(expected_split)
             ]
         elif isinstance(expected_split, dict):
             variant_names = [v.name for v in variants]
             if len(set(variant_names)) != len(variant_names):
-                raise ValueError(
+                raise ExpectedSplitError(
                     "expected_split mapping cannot be used when variant names are not unique."
                 )
             variant_set = set(variant_names)
             expected_keys = set(expected_split.keys())
             unknown = sorted(str(k) for k in expected_keys - variant_set)
             if unknown:
-                raise ValueError(
+                raise ExpectedSplitError(
                     f"expected_split contains unknown variant name(s): {', '.join(unknown)}. "
                     f"Expected: {', '.join(variant_names)}."
                 )
             missing = [name for name in variant_names if name not in expected_split]
             if missing:
-                raise ValueError(f"expected_split is missing variant(s): {', '.join(missing)}.")
+                raise ExpectedSplitError(
+                    f"expected_split is missing variant(s): {', '.join(missing)}."
+                )
             weights = [
-                _validate_weight(expected_split[v.name], f"expected_split[{v.name!r}]")
+                _validate_weight(
+                    expected_split[v.name], f"expected_split[{v.name!r}]", ExpectedSplitError
+                )
                 for v in variants
             ]
         else:
-            raise ValueError(
+            raise ExpectedSplitError(
                 "expected_split must be a list of positive weights or a mapping of "
                 "variant names to positive weights."
             )
