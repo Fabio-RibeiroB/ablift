@@ -531,7 +531,13 @@ def test_inputs_without_quantiles_keep_their_input_hash() -> None:
     """The new fields are left out of the hash when unset, so the hashes of existing inputs,
     sub-metrics and strata included, are the ones earlier releases computed."""
     result = CliRunner().invoke(cli, ["example-input"])
-    example = json.loads(result.stdout)
+    # The hash below predates the sequential example-input (#330), so restore its old fields.
+    example = {
+        **json.loads(result.stdout),
+        "method": "bayesian",
+        "samples": 50000,
+        "random_seed": 7,
+    }
     stratified = {
         "method": "fixed",
         "strata": [

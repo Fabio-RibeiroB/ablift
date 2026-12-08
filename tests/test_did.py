@@ -146,6 +146,94 @@ def test_pre_trend_needs_two_periods():
     assert "pre_trend_untested" in result["risk_flags"]
 
 
+def _relabel(panel: Panel, labels: list[str]) -> Panel:
+    return Panel(panel.units, labels, panel.outcome, panel.treated)
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        [str(10 * t) for t in range(1, 11)],
+        [str(0.1 * t) for t in range(1, 11)],
+        [f"2024-01-{d:02d}" for d in range(1, 29, 3)][:10] + ["2024-01-31"],
+        [f"2024-03-{d:02d}T00:00:00" for d in range(1, 11)],
+        [f"1000000000.{d}" for d in range(10)],
+    ],
+    ids=["tens", "tenths", "every-3-days", "daily-datetimes", "decimal-timestamps"],
+)
+def test_pre_trend_on_evenly_spaced_labels_is_unchanged(labels):
+    """#307: the slope is per average pre-period step, so even spacing reads as before."""
+    panel = _geo(np.random.default_rng(2), trend=1.0)
+    relabeled = _relabel(panel, labels[:10])
+    assert analyze_panel(relabeled)["pre_trend"] == analyze_panel(panel)["pre_trend"]
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ["1", "2", "5", "6", "9", "13", "14", "15", "16", "17"],
+        [
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-08",
+            "2024-01-09",
+            "2024-01-20",
+            "2024-01-21",
+            "2024-01-22",
+            "2024-01-23",
+            "2024-01-24",
+            "2024-01-25",
+        ],
+    ],
+    ids=["numbers", "dates"],
+)
+def test_pre_trend_slope_uses_the_spacing_of_uneven_pre_periods(labels):
+    """#307: each unit's slope is the OLS slope on elapsed time, in average pre-period steps."""
+    from datetime import date
+
+    def elapsed(label: str) -> float:
+        if "-" in label:
+            return float((date.fromisoformat(label) - date.fromisoformat(labels[0])).days)
+        return float(label) - float(labels[0])
+
+    times = np.array([elapsed(label) for label in labels])
+    pre = 6
+    rng = np.random.default_rng(8)
+    n_treated, n_control = 6, 8
+    z = np.arange(n_treated + n_control) < n_treated
+    d = np.outer(z, np.arange(10) >= pre)
+    y = rng.normal(100, 20, (z.size, 1)) + 3.0 * d + rng.standard_normal((z.size, 10))
+    y = y + 0.5 * np.outer(z, times)  # a trend in elapsed time, not in period index
+    report = analyze_panel(Panel([f"u{i}" for i in range(z.size)], labels, y, d))["pre_trend"]
+
+    step = times[pre - 1] / (pre - 1)
+    slopes = np.array([np.polyfit(times[:pre] / step, row[:pre], 1)[0] for row in y])
+    assert report["slope_difference"] == pytest.approx(
+        slopes[z].mean() - slopes[~z].mean(), rel=1e-9
+    )
+    assert report["slope_difference"] == pytest.approx(0.5 * step, abs=0.3)
+    welch = sps.ttest_ind(slopes[z], slopes[~z], equal_var=False)
+    se = abs((slopes[z].mean() - slopes[~z].mean()) / welch.statistic)
+    n1, n2 = n_treated, n_control
+    df = (1 / n1 + 1 / n2) ** 2 / (1 / (n1 * n1 * (n1 - 1)) + 1 / (n2 * n2 * (n2 - 1)))
+    expected = 2 * sps.t.sf(abs(slopes[z].mean() - slopes[~z].mean()) / se, df)
+    assert report["slope_p_value"] == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "scaled",
+    [lambda v: f"{v}e-320", lambda v: f"{v - 6}e307"],
+    ids=["subnormal", "near-float-max"],
+)
+def test_pre_trend_on_extreme_period_labels_matches_their_rescaled_panel(scaled):
+    """Only the relative spacing matters, so extreme but finite labels give finite results."""
+    base = [0, 1, 2, 4, 7, 8, 9, 10, 11, 12]
+    panel = _geo(np.random.default_rng(2), trend=1.0)
+    expected = analyze_panel(_relabel(panel, [str(v) for v in base]))["pre_trend"]
+    assert analyze_panel(_relabel(panel, [scaled(v) for v in base]))["pre_trend"] == expected
+    assert math.isfinite(expected["slope_difference"])
+
+
 def test_noise_free_panel_reports_zero_variance_but_still_judges_the_trend():
     flat = analyze_panel(_geo(np.random.default_rng(0), noise=0.0))
     assert flat["effect"]["estimate"] == pytest.approx(3.0)
@@ -464,9 +552,17 @@ def test_unsupported_designs_are_rejected():
     off = [0, 0, 0, 0]
     _design_error([[0, 1, 1, 1], [0, 0, 1, 1], off, off], "Staggered")
     _design_error([off] * 4, "No row is treated")
-    _design_error([[1] * 4, [1] * 4, off, off], "never changes")
+    _design_error(
+        [[1] * 4, [1] * 4, off, off],
+        "never changes within a unit, so there is no before/after contrast. If the test "
+        "started in the first period, add periods from before launch",
+    )
     _design_error([[0, 0, 1, 1]] * 4, "same 'treated' schedule")
-    _design_error([[0, 0, 1, 1], off, off, off], "alone determines")
+    _design_error([[0, 0, 1, 1], off, off, off], "alone determines.*synthetic control")
+    _design_error(
+        [[0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], off],
+        "Unit 'u3' is the only never-treated unit.*add more untreated units as controls",
+    )
     _design_error([[0, 0, 1, 1], [0, 0, 1, 1], off], "at least 4 units")
 
 
@@ -721,3 +817,32 @@ def test_cli_report_to_stdout_cannot_collide_with_json(tmp_path, monkeypatch):
     res = CliRunner().invoke(cli, [*GEO_ARGS, "--report", "-"])
     assert res.exit_code == 2 and "would collide with JSON output" in res.output, res.output
     assert not list(tmp_path.iterdir())
+
+
+def test_cli_outcome_error_names_the_column_and_row_once_quoted(tmp_path):
+    rows = [
+        {
+            "region": f"r{u}",
+            "week": t,
+            "sales": "n/a" if (u, t) == (1, 2) else 10 + t,
+            "live": int(u < 2 and t >= 2),
+        }
+        for u in range(4)
+        for t in range(4)
+    ]
+    path = tmp_path / "panel.csv"
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, ["region", "week", "sales", "live"])
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = CliRunner().invoke(
+        cli, ["did", str(path), "--columns", "unit=region,period=week,outcome=sales,treated=live"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert (
+        "'outcome' (column 'sales') must be a finite number in data row 7, got 'n/a'."
+        in result.stderr
+    ), result.stderr
+    assert "''" not in result.stderr

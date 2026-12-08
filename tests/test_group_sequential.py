@@ -22,6 +22,7 @@ from ablift.cli import cli
 from ablift.frequentist import _frequentist_comparisons
 from ablift.group_sequential import (
     MAX_LOOKS,
+    GroupSequentialHistory,
     alpha_spent,
     boundaries,
     crossing_probabilities,
@@ -605,3 +606,31 @@ def test_a_skewed_conversion_plan_reaches_its_power() -> None:
                 rejected += (comp.test_statistic or 0.0) > 0
                 break
     assert rejected / reps >= 0.8 - 3 * math.sqrt(0.8 * 0.2 / reps)
+
+
+def test_aa_check_reads_a_crossed_boundary_as_a_false_positive(tmp_path: Path) -> None:
+    """#307: the Python API's A/A check must not read a group-sequential look as Bayesian."""
+    from dataclasses import replace
+
+    from ablift.decision import evaluate_aa_check
+    from ablift.engine import analyze, effective_correction, parse_payload
+
+    payload = json.loads(
+        write_arms(
+            tmp_path / "look.json",
+            {"control": (20000, 800), "B": (20000, 1100)},
+            method="group-sequential",
+        ).read_text()
+    )
+    inp = parse_payload(payload)
+    history = GroupSequentialHistory.open(
+        str(tmp_path / "gs.json"), max_n_total=40000, spending=None
+    )
+    history.check(inp, correction=effective_correction(inp), force=False)
+    result = analyze(inp, history=history)
+    assert [c.significant for c in result.comparisons] == [True]
+
+    check = evaluate_aa_check(result, inp)
+    assert check["null_preserved"] is False and check["passed"] is False
+    with pytest.raises(ValueError, match="'bogus'"):
+        evaluate_aa_check(result, replace(inp, method="bogus"))

@@ -9,8 +9,8 @@ from typing import Any
 import numpy as np
 
 from .bayesian import sample_mean_posterior_from_moments
-from .models import DEFAULT_MAX_EXPECTED_LOSS
-from .stats import default_sequential_tau, normal_sf
+from .models import DEFAULT_MAX_EXPECTED_LOSS, DEFAULT_MAX_RELATIVE_EXPECTED_LOSS
+from .stats import check_alpha_floor, default_sequential_tau, normal_sf
 
 
 @dataclass
@@ -348,6 +348,7 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
         raise ValueError("n_variants must be at least 2 (control plus one treatment).")
     if not 0 < alpha < 1:
         raise ValueError("alpha must be in (0, 1).")
+    check_alpha_floor(alpha)
     if not 0 < power < 1:
         raise ValueError("power must be in (0, 1).")
 
@@ -450,6 +451,7 @@ def _search_msprt_n(
     *,
     unit_true_variance: float | None = None,
     tau_scale: float = 1.0,
+    tau_given: bool = False,
 ) -> int:
     def pwr(n: int) -> float:
         v_true = None if unit_true_variance is None else unit_true_variance / n
@@ -461,6 +463,13 @@ def _search_msprt_n(
     while pwr(hi) < power:
         hi *= 2
         if hi > 10**12:
+            if tau_given:
+                raise ValueError(
+                    f"No sample size up to 10^12 per arm gives the mSPRT {power:g} power with "
+                    f"sequential_tau={tau:g} against an effect of {abs(delta) * tau_scale:g}: "
+                    "power collapses when tau is far from the effect. Set --sequential-tau near "
+                    "the effect size, or omit it to use the default."
+                )
             raise ValueError("Effect is too small to detect with any realistic sample size.")
     while lo < hi:
         mid = (lo + hi) // 2
@@ -611,6 +620,7 @@ def sequential_duration_conversion(
             alpha_adj,
             power,
             unit_true_variance=unit_true_var,
+            tau_given=sequential_tau is not None,
         )
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
@@ -627,7 +637,15 @@ def sequential_duration_conversion(
                 u_true *= vf
             n_total_required = max(
                 n_total_required,
-                _search_msprt_n(u_test, p2 - p1, tau, alpha_adj, power, unit_true_variance=u_true),
+                _search_msprt_n(
+                    u_test,
+                    p2 - p1,
+                    tau,
+                    alpha_adj,
+                    power,
+                    unit_true_variance=u_true,
+                    tau_given=sequential_tau is not None,
+                ),
             )
         n_by_variant = allocate_split(n_total_required, proportions)
         n_total = sum(n_by_variant)
@@ -689,49 +707,106 @@ def sequential_duration_conversion(
     )
 
 
-def _first_day_reaching(
-    target: float, days: list[int], assurance_at: Callable[[int], float]
-) -> tuple[int, float] | None:
-    """Earliest day whose simulated assurance reaches ``target``, or None within ``days``.
+_ASSURANCE_Z = 3.0
+_MAX_ASSURANCE_BATCHES = 16
 
-    Assurance rises with sample size, so this doubles the index until the target is met and
-    then bisects, needing O(log len(days)) simulations instead of one per day.
+
+@dataclass(frozen=True)
+class _Assurance:
+    """A simulated assurance: ``ships`` of ``sims`` simulated experiments met the thresholds.
+
+    ``clears_target`` is True when the estimate is at least ``_ASSURANCE_Z`` standard errors,
+    taken at the target, above the target.
     """
-    cache: dict[int, float] = {}
 
-    def at(i: int) -> float:
+    ships: int
+    sims: int
+    clears_target: bool
+
+    @property
+    def estimate(self) -> float:
+        return self.ships / self.sims
+
+    @property
+    def mc_se(self) -> float:
+        a = self.estimate
+        return math.sqrt(a * (1.0 - a) / self.sims)
+
+
+def _assurance_diagnostics(selected: _Assurance | None) -> dict[str, Any]:
+    return {
+        "assurance_at_selected_day": selected.estimate if selected else None,
+        "assurance_mc_se": selected.mc_se if selected else None,
+        "assurance_sims_at_selected_day": selected.sims if selected else None,
+    }
+
+
+def _estimate_assurance(target: float, ships_in_batch: Callable[[], int], sims: int) -> _Assurance:
+    """Simulate batches of ``sims`` experiments until the estimate is clear of ``target``.
+
+    The total doubles after each look until the estimate sits ``_ASSURANCE_Z`` standard errors
+    (taken at ``target``) from the target, or ``_MAX_ASSURANCE_BATCHES`` batches have run. Days
+    far from the target stop after one batch; only days near the boundary pay for more. A day
+    still within that margin after the last batch does not clear the target, so the search favors later days.
+    """
+    ships, batches = 0, 0
+    while True:
+        for _ in range(max(batches, 1)):
+            ships += ships_in_batch()
+        batches = max(2 * batches, 1)
+        n = batches * sims
+        margin = ships / n - target
+        z_se = _ASSURANCE_Z * math.sqrt(target * (1.0 - target) / n)
+        if abs(margin) >= z_se or batches >= _MAX_ASSURANCE_BATCHES:
+            return _Assurance(ships, n, clears_target=margin >= z_se)
+
+
+def _first_day_reaching(
+    target: float, days: list[int], ships_on: Callable[[int], int], sims: int
+) -> tuple[int, _Assurance] | None:
+    """Earliest day whose simulated assurance clears ``target``, or None within ``days``.
+
+    ``ships_on(day)`` simulates ``sims`` experiments of that day's size and counts how many
+    ship. Assurance rises with sample size, so this doubles the index until the target is
+    cleared and then bisects, needing O(log len(days)) days instead of one per day.
+    """
+    cache: dict[int, _Assurance] = {}
+
+    def clears(i: int) -> bool:
         if i not in cache:
-            cache[i] = assurance_at(days[i])
-        return cache[i]
+            cache[i] = _estimate_assurance(target, lambda: ships_on(days[i]), sims)
+        return cache[i].clears_target
 
     if not days:
         return None
     lo, hi = -1, 0
-    while at(hi) < target:
+    while not clears(hi):
         if hi == len(days) - 1:
             return None
         lo, hi = hi, min(2 * hi + 1, len(days) - 1)
     while hi - lo > 1:
         mid = (lo + hi) // 2
-        if at(mid) >= target:
+        if clears(mid):
             hi = mid
         else:
             lo = mid
-    return days[hi], at(hi)
+    return days[hi], cache[hi]
 
 
-def _decision_rate(
+def _ships(
     c_draws: np.ndarray,
     t_draws: np.ndarray,
     t_beats_c: np.ndarray,
     prob_threshold: float,
     max_expected_loss: float,
-) -> float:
-    """Share of simulated experiments (rows) that meet the Bayesian ship thresholds."""
+) -> int:
+    """Number of simulated experiments (rows) that meet the Bayesian ship thresholds."""
     p_win = (t_draws > c_draws).mean(axis=1)
     expected_loss = np.maximum(c_draws - t_draws, 0.0).mean(axis=1)
-    return float(
-        np.mean((p_win >= prob_threshold) & (expected_loss <= max_expected_loss) & t_beats_c)
+    return int(
+        np.count_nonzero(
+            (p_win >= prob_threshold) & (expected_loss <= max_expected_loss) & t_beats_c
+        )
     )
 
 
@@ -739,25 +814,46 @@ def _expected_loss_cutoff(
     baseline: float,
     max_expected_loss: float | None,
     max_relative_expected_loss: float | None,
+    *,
+    metric: str = "conversion_rate",
 ) -> tuple[float, dict[str, Any]]:
     """Absolute expected-loss cutoff for a plan, plus the assumptions describing it.
 
     A relative threshold is applied to ``|baseline|``: the control value the plan expects,
-    which is what ``analyze`` multiplies it by when the data match the plan.
+    which is what ``analyze`` multiplies it by when the data match the plan. When neither
+    threshold is supplied, ``arpu`` and ``ratio`` default to ``max_relative_expected_loss =
+    0.01`` (1% of ``|baseline|``) while ``conversion_rate`` keeps absolute ``0.001``,
+    matching ``analyze --recommend``.
     """
     if max_expected_loss is not None and max_relative_expected_loss is not None:
         raise ValueError(
             "Specify either max_expected_loss or max_relative_expected_loss, not both."
         )
-    if max_relative_expected_loss is None:
+    implicit_relative = (
+        max_expected_loss is None
+        and max_relative_expected_loss is None
+        and metric in {"arpu", "ratio"}
+    )
+    if max_relative_expected_loss is not None:
+        name = "max_relative_expected_loss"
+        value = max_relative_expected_loss
+        relative = True
+    elif implicit_relative:
+        name = "max_relative_expected_loss"
+        value = DEFAULT_MAX_RELATIVE_EXPECTED_LOSS
+        relative = True
+    else:
         name = "max_expected_loss"
         value = DEFAULT_MAX_EXPECTED_LOSS if max_expected_loss is None else max_expected_loss
-    else:
-        name, value = "max_relative_expected_loss", max_relative_expected_loss
+        relative = False
     if isinstance(value, bool) or not math.isfinite(value) or value < 0:
         raise ValueError(f"{name} must be non-negative and finite.")
-    relative = max_relative_expected_loss is not None
     if relative and baseline == 0:
+        if implicit_relative:
+            raise ValueError(
+                f"With baseline 0 the default max_relative_expected_loss ({value:g}) "
+                "needs a non-zero baseline; give max_expected_loss in metric units instead."
+            )
         raise ValueError(
             "max_relative_expected_loss needs a non-zero baseline; give max_expected_loss "
             "in metric units instead."
@@ -766,7 +862,7 @@ def _expected_loss_cutoff(
     return cutoff, {
         "expected_loss_threshold": "relative" if relative else "absolute",
         "max_expected_loss": cutoff,
-        "max_relative_expected_loss": max_relative_expected_loss,
+        "max_relative_expected_loss": float(value) if relative else None,
     }
 
 
@@ -795,7 +891,10 @@ def bayesian_duration_conversion(
     vf, scaled = _variance_factor(r2, cluster_design)
     p_control, p_treatment, _ = _effect(baseline_rate, relative_mde, absolute_mde)
     loss_cutoff, loss_assumptions = _expected_loss_cutoff(
-        p_control, max_expected_loss, max_relative_expected_loss
+        p_control,
+        max_expected_loss,
+        max_relative_expected_loss,
+        metric=_conversion_tau_metric(cluster_design),
     )
 
     if daily_total_traffic <= 0:
@@ -815,7 +914,7 @@ def bayesian_duration_conversion(
 
     if not scaled:
 
-        def assurance_at(day: int) -> float:
+        def ships_on(day: int) -> int:
             ns = n_by_variant_on(day)
             n_c = ns[0]
             n_t = min(ns[1:])
@@ -824,22 +923,22 @@ def bayesian_duration_conversion(
             c_draws = rng.beta(1 + c, 1 + (n_c - c), size=(sims, posterior_draws))
             t_draws = rng.beta(1 + t, 1 + (n_t - t), size=(sims, posterior_draws))
             t_beats_c = (t > c)[:, 0] if n_c == n_t else ((t / n_t) > (c / n_c))[:, 0]
-            rate = _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
+            ships = _ships(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
             # Like the other planners, a day with under 2 per arm cannot be the plan. The draws
             # above still run so the random stream, and every plan of 2 or more, is unchanged.
-            return 0.0 if n_c < 2 or n_t < 2 else rate
+            return 0 if n_c < 2 or n_t < 2 else ships
     else:
         var_c = p_control * (1.0 - p_control) * vf
         var_t = p_treatment * (1.0 - p_treatment) * vf
         sd_c = math.sqrt(var_c)
         sd_t = math.sqrt(var_t)
 
-        def assurance_at(day: int) -> float:
+        def ships_on(day: int) -> int:
             ns = n_by_variant_on(day)
             n_c = ns[0]
             n_t = min(ns[1:])
             if n_c < 2 or n_t < 2:
-                return 0.0
+                return 0
             c_mean = rng.normal(p_control, sd_c / math.sqrt(n_c), size=(sims, 1))
             t_mean = rng.normal(p_treatment, sd_t / math.sqrt(n_t), size=(sims, 1))
             c_ss = var_c * rng.chisquare(n_c - 1, size=(sims, 1))
@@ -847,11 +946,9 @@ def bayesian_duration_conversion(
             shape = (sims, posterior_draws)
             c_draws = sample_mean_posterior_from_moments(n_c, c_mean, c_ss, shape, rng)
             t_draws = sample_mean_posterior_from_moments(n_t, t_mean, t_ss, shape, rng)
-            return _decision_rate(
-                c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff
-            )
+            return _ships(c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff)
 
-    found = _first_day_reaching(assurance_target, candidates, assurance_at)
+    found = _first_day_reaching(assurance_target, candidates, ships_on, sims)
     selected_day = float(found[0]) if found else None
     selected_assurance = found[1] if found else None
     selected_by_variant = n_by_variant_on(found[0]) if found else None
@@ -886,7 +983,7 @@ def bayesian_duration_conversion(
         assumptions=assumptions,
         clustering=_clustering(cluster_design, selected_by_variant),
         diagnostics={
-            "assurance_at_selected_day": selected_assurance,
+            **_assurance_diagnostics(selected_assurance),
             "p_control": p_control,
             "p_treatment": p_treatment,
         },
@@ -1015,7 +1112,13 @@ def sequential_duration_arpu(
         # In units of sd_eff the plan is unit-free, and sd_eff**2 cannot under- or overflow.
         # The validated delta, not mu2 - mu1: a 0.2 difference on a 1e15 baseline cancels.
         n_per_variant = _search_msprt_n(
-            2.0, delta / sd_eff, tau, alpha_adj, power, tau_scale=sd_eff
+            2.0,
+            delta / sd_eff,
+            tau,
+            alpha_adj,
+            power,
+            tau_scale=sd_eff,
+            tau_given=sequential_tau is not None,
         )
         n_by_variant = [n_per_variant] * n_variants
         n_total = n_per_variant * n_variants
@@ -1031,6 +1134,7 @@ def sequential_duration_arpu(
                 alpha_adj,
                 power,
                 tau_scale=sd_eff,
+                tau_given=sequential_tau is not None,
             )
             for p_j in proportions[1:]
         )
@@ -1129,7 +1233,10 @@ def bayesian_duration_arpu(
         baseline_mean, relative_mde, baseline_sd, baseline_cv, absolute_mde
     )
     loss_cutoff, loss_assumptions = _expected_loss_cutoff(
-        mu_control, max_expected_loss, max_relative_expected_loss
+        mu_control,
+        max_expected_loss,
+        max_relative_expected_loss,
+        metric="arpu",
     )
 
     if daily_total_traffic <= 0:
@@ -1151,12 +1258,12 @@ def bayesian_duration_arpu(
             return [n] * n_variants
         return [int(max(1, round(day * daily_total_traffic * p))) for p in proportions]
 
-    def assurance_at(day: int) -> float:
+    def ships_on(day: int) -> int:
         ns = n_by_variant_on(day)
         n_c = ns[0]
         n_t = min(ns[1:])
         if n_c < 2 or n_t < 2:
-            return 0.0
+            return 0
         # Exact sufficient statistics for normal data in O(1) regardless of n:
         # x_bar ~ N(mu, sd^2 / n) independently of centered SS ~ sd^2 * chi2(n - 1).
         c_mean = rng.normal(mu_control, sd_eff / math.sqrt(n_c), size=(sims, 1))
@@ -1166,11 +1273,9 @@ def bayesian_duration_arpu(
         shape = (sims, posterior_draws)
         c_draws = sample_mean_posterior_from_moments(n_c, c_mean, c_ss, shape, rng)
         t_draws = sample_mean_posterior_from_moments(n_t, t_mean, t_ss, shape, rng)
-        return _decision_rate(
-            c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff
-        )
+        return _ships(c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff)
 
-    found = _first_day_reaching(assurance_target, candidates, assurance_at)
+    found = _first_day_reaching(assurance_target, candidates, ships_on, sims)
     selected_day = float(found[0]) if found else None
     selected_assurance = found[1] if found else None
     selected_by_variant = n_by_variant_on(found[0]) if found else None
@@ -1208,7 +1313,7 @@ def bayesian_duration_arpu(
         assumptions=assumptions,
         clustering=_clustering(cluster_design, selected_by_variant),
         diagnostics={
-            "assurance_at_selected_day": selected_assurance,
+            **_assurance_diagnostics(selected_assurance),
             "mean_control": mu_control,
             "mean_treatment": mu_treatment,
             "baseline_sd": sd,

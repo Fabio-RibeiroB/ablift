@@ -1388,6 +1388,20 @@ def build_markdown_report(result: AnalysisResult) -> str:
                 "measured before assignment."
             )
 
+    if "expected_loss_scale_mismatch" in result.risk_flags:
+        thresholds = settings.decision_policy.get("thresholds") or {}
+        cutoff = thresholds.get("max_expected_loss")
+        ctrl_rate = result.comparisons[0].control_rate if result.comparisons else None
+        cutoff_str = f"{cutoff:g}" if isinstance(cutoff, (int, float)) else "0.001"
+        rate_str = _fmt_pct(ctrl_rate) if ctrl_rate is not None else "unknown"
+        lines.append(
+            "- Expected-loss scale warning (`expected_loss_scale_mismatch`): "
+            f"the default `max_expected_loss` ({cutoff_str}) exceeds 50% of the control "
+            f"conversion rate ({rate_str}), so the expected-loss gate is effectively inactive; "
+            "set `--max-relative-expected-loss` (e.g. `0.01`) or an explicit "
+            "`--max-expected-loss` matched to the baseline rate."
+        )
+
     lines.extend(["", "## Variant Comparisons"])
 
     bootstrap_ci = interp.get("bootstrap_ci")

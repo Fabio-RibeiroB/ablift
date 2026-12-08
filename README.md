@@ -126,7 +126,7 @@ Runtime stays lean (`click` + `numpy`), while CI cross-checks estimators against
 | `ablift did` | Balanced-panel DiD for geo and switchback designs |
 | `ablift srm` | Check visitor counts for SRM |
 | `ablift schema` | Print Draft 2020-12 JSON Schemas |
-| `ablift example-input` | Print a starter JSON payload |
+| `ablift example-input` | Print a starter input for `analyze` (default), `duration`, `srm`, or `did` |
 | `ablift doctor` | Verify the installation (`--strict`, `--text`) |
 
 ## Documentation
