@@ -36,7 +36,7 @@ Other agents and contributors work here at the same time. If the issue has an as
 - `ablift/reporting.py`, `ablift/schemas.py` — Markdown report rendering and Draft 2020-12 JSON Schemas
 - `tests/` — Unit, property, reference-implementation (`scipy`/`statsmodels`), schema, and docs guardrail tests
 - `docs/` — Reference documentation and `docs/logo.svg`
-- `skills/` — Operational agent skill (`skills/ablift/SKILL.md`)
+- `skills/` — Operational agent skill (`skills/ablift/SKILL.md` and `skills/ablift/references/`)
 - `changes/` — Towncrier changelog fragments (see `changes/README.md`)
 
 <important if="you need to run commands to test, lint, render docs, or check the environment">
@@ -98,5 +98,6 @@ Always use `uv` for Python commands.
 3. Above the generated sections, write a short summary that lists only the behaviour changes users must act on when upgrading.
 4. Merge to `main`. The maintainer decides when to tag, then pushes a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 5. `.github/workflows/release.yml` checks the tag matches the version, tests, builds, smoke-tests the wheel, publishes to PyPI (trusted publishing, environment `pypi`), and creates the GitHub release from the changelog section.
-6. Pre-releases: use a PEP 440 version such as `0.5.0a1` or `1.0.0rc1` and tag `v0.5.0a1`. The workflow marks the GitHub release as a pre-release; `pip install ablift` ignores it unless `--pre` is passed. Keep pre-releases sparing during `0.x`.
+6. After tagging, skim `label:deferred` issues once and promote any ready work into the next milestone (removing `deferred`), keep genuinely parked ones as-is, or close stale ones.
+7. Pre-releases: use a PEP 440 version such as `0.5.0a1` or `1.0.0rc1` and tag `v0.5.0a1`. The workflow marks the GitHub release as a pre-release; `pip install ablift` ignores it unless `--pre` is passed. Keep pre-releases sparing during `0.x`.
 </important>

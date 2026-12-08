@@ -418,3 +418,34 @@ class TestContinuity:
         state.write_text(json.dumps(ledger), encoding="utf-8")
         with pytest.raises(StateError, match=f"{field} must be a string"):
             BayesianLookHistory.load(str(state))
+
+    @pytest.mark.parametrize(
+        ("method", "extra"),
+        [
+            ("bayesian", []),
+            ("sequential", []),
+            ("group-sequential", ["--max-n-total", "100000"]),
+        ],
+    )
+    def test_invalid_input_without_control_exits_cleanly_with_state(
+        self, method: str, extra: list[str], tmp_path: Path
+    ):
+        state = tmp_path / f"{method}.state.json"
+        first = _write(tmp_path, "first.json", _payload(20000))
+        res1 = CliRunner().invoke(
+            cli, ["analyze", str(first), "--method", method, "--state", str(state), *extra]
+        )
+        assert res1.exit_code == 0, res1.output
+        before = state.read_text(encoding="utf-8")
+
+        bad = _payload(25000)
+        for variant in bad["variants"]:
+            variant["is_control"] = False
+        second = _write(tmp_path, "bad.json", bad)
+        res2 = CliRunner().invoke(
+            cli, ["analyze", str(second), "--method", method, "--state", str(state), *extra]
+        )
+        assert res2.exit_code == 1, res2.output
+        assert "Exactly one variant must have is_control=true." in res2.output
+        assert res2.exception is None or isinstance(res2.exception, SystemExit)
+        assert state.read_text(encoding="utf-8") == before
