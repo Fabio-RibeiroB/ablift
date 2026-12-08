@@ -157,8 +157,9 @@ def _relabel(panel: Panel, labels: list[str]) -> Panel:
         [str(0.1 * t) for t in range(1, 11)],
         [f"2024-01-{d:02d}" for d in range(1, 29, 3)][:10] + ["2024-01-31"],
         [f"2024-03-{d:02d}T00:00:00" for d in range(1, 11)],
+        [f"1000000000.{d}" for d in range(10)],
     ],
-    ids=["tens", "tenths", "every-3-days", "daily-datetimes"],
+    ids=["tens", "tenths", "every-3-days", "daily-datetimes", "decimal-timestamps"],
 )
 def test_pre_trend_on_evenly_spaced_labels_is_unchanged(labels):
     """#307: the slope is per average pre-period step, so even spacing reads as before."""
@@ -217,6 +218,20 @@ def test_pre_trend_slope_uses_the_spacing_of_uneven_pre_periods(labels):
     df = (1 / n1 + 1 / n2) ** 2 / (1 / (n1 * n1 * (n1 - 1)) + 1 / (n2 * n2 * (n2 - 1)))
     expected = 2 * sps.t.sf(abs(slopes[z].mean() - slopes[~z].mean()) / se, df)
     assert report["slope_p_value"] == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "scaled",
+    [lambda v: f"{v}e-320", lambda v: f"{v - 6}e307"],
+    ids=["subnormal", "near-float-max"],
+)
+def test_pre_trend_on_extreme_period_labels_matches_their_rescaled_panel(scaled):
+    """Only the relative spacing matters, so extreme but finite labels give finite results."""
+    base = [0, 1, 2, 4, 7, 8, 9, 10, 11, 12]
+    panel = _geo(np.random.default_rng(2), trend=1.0)
+    expected = analyze_panel(_relabel(panel, [str(v) for v in base]))["pre_trend"]
+    assert analyze_panel(_relabel(panel, [scaled(v) for v in base]))["pre_trend"] == expected
+    assert math.isfinite(expected["slope_difference"])
 
 
 def test_noise_free_panel_reports_zero_variance_but_still_judges_the_trend():

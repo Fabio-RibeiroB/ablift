@@ -311,7 +311,8 @@ def resample_aa(
 
     rng = np.random.default_rng(seed)
     analysis_seeds = [
-        int(child.generate_state(1)[0]) for child in np.random.SeedSequence(seed).spawn(resamples)
+        int(child.generate_state(1, np.uint64)[0])
+        for child in np.random.SeedSequence(seed).spawn(resamples)
     ]
     control = next(v.name for v in inp.variants if v.is_control)
     treatments = [v.name for v in inp.variants if not v.is_control]

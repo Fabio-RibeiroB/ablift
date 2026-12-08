@@ -17,7 +17,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
@@ -89,18 +90,20 @@ def _pre_period_times(labels: Sequence[str]) -> np.ndarray:
     """Centered times of the pre-periods, in units of their average spacing.
 
     Evenly spaced periods get 0, 1, 2, ... (centered) as they always have; uneven ones keep
-    their real gaps, so a slope is per average pre-period step either way.
+    their real gaps, so a slope is per average pre-period step either way. The gaps are
+    exact decimals, so huge, tiny or long-decimal labels neither overflow nor look uneven.
     """
     keys = _period_keys(labels)
-    elapsed = np.array(
-        [(k - keys[0]).total_seconds() if isinstance(k, datetime) else k - keys[0] for k in keys],
-        dtype=float,
-    )
-    steps = np.diff(elapsed)
+    if isinstance(keys[0], datetime):
+        elapsed = [Decimal((k - keys[0]) // timedelta(microseconds=1)) for k in keys]
+    else:
+        elapsed = [Decimal(label.strip()) - Decimal(labels[0].strip()) for label in labels]
+    steps = [b - a for a, b in zip(elapsed, elapsed[1:], strict=False)]
     n = len(labels)
-    if np.allclose(steps, steps[0], rtol=1e-9, atol=0.0):
+    # Labels written from binary floats (0.30000000000000004) are evenly spaced too.
+    if max(steps) - min(steps) <= Decimal("1e-9") * max(abs(step) for step in steps):
         return np.arange(n) - (n - 1) / 2.0
-    time = elapsed * ((n - 1) / elapsed[-1])
+    time = np.array([float(e * (n - 1) / elapsed[-1]) for e in elapsed])
     return time - time.mean()
 
 
