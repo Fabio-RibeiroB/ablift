@@ -11,7 +11,7 @@
 
 **Rigorous A/B test statistics in one CLI, built for agents and pipelines. JSON in, JSON out.**
 
-Analyze A/B/n experiments (sequential mSPRT, group-sequential, fixed-horizon, Bayesian), catch broken randomization, apply CUPED/CUPAC, plan sample size and power, and run balanced-panel difference-in-differences (multi-region geo and multi-unit switchback designs) from CSV, XLSX, JSON, or stdin — no notebook glue, no `scipy`/`statsmodels` at runtime. Recommendations are opt-in (`--recommend`).
+Analyze A/B/n experiments (sequential mSPRT, group-sequential, fixed-horizon, Bayesian), catch broken randomization, apply CUPED/CUPAC, plan sample size and power, and run balanced-panel difference-in-differences (multi-region geo and multi-unit switchback designs) from CSV, XLSX, JSON, or stdin with no notebook glue and no `scipy`/`statsmodels` at runtime. Recommendations are opt-in (`--recommend`).
 
 ```bash
 ablift analyze examples/checkout_test.csv --method sequential
@@ -134,13 +134,13 @@ Runtime stays lean (`click` + `numpy`), while CI cross-checks estimators against
 
 ## Documentation
 
-- [Inputs](https://github.com/ablift/ablift/blob/main/docs/inputs.md) — metric models, formats, `--columns`, and config
-- [Reference SQL](https://github.com/ablift/ablift/blob/main/docs/sql.md) — ANSI SQL for aggregated CSV and CUPED JSON
-- [Statistical methods](https://github.com/ablift/ablift/blob/main/docs/methods.md) — estimators, guardrails, CUPED, and DiD
-- [Duration and power](https://github.com/ablift/ablift/blob/main/docs/duration.md) — sample size, schedules, power, MDE, and bounds
-- [Agents and automation](https://github.com/ablift/ablift/blob/main/docs/agents.md) — schemas, playbook, exit codes, and output contract
-- [Agent skill (`SKILL.md`)](https://github.com/ablift/ablift/blob/main/skills/ablift/SKILL.md) — operational guide for AI agents
-- [End-to-end pipeline example](https://github.com/ablift/ablift/blob/main/docs/pipeline-example.md) — dbt, S3, LangGraph, and `--state`
+- [Inputs](https://github.com/ablift/ablift/blob/main/docs/inputs.md): metric models, formats, `--columns`, and config
+- [Reference SQL](https://github.com/ablift/ablift/blob/main/docs/sql.md): ANSI SQL for aggregated CSV and CUPED JSON
+- [Statistical methods](https://github.com/ablift/ablift/blob/main/docs/methods.md): estimators, guardrails, CUPED, and DiD
+- [Duration and power](https://github.com/ablift/ablift/blob/main/docs/duration.md): sample size, schedules, power, MDE, and bounds
+- [Agents and automation](https://github.com/ablift/ablift/blob/main/docs/agents.md): schemas, playbook, exit codes, and output contract
+- [Agent skill (`SKILL.md`)](https://github.com/ablift/ablift/blob/main/skills/ablift/SKILL.md): operational guide for AI agents
+- [End-to-end pipeline example](https://github.com/ablift/ablift/blob/main/docs/pipeline-example.md): dbt, S3, LangGraph, and `--state`
 - [Changelog](https://github.com/ablift/ablift/blob/main/CHANGELOG.md)
 
 ## Limitations
