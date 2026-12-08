@@ -437,7 +437,7 @@ cli.add_command(power)
     "aa_resamples",
     type=int,
     default=None,
-    help="Random-reassignment count (>= 100) for row-level --aa calibration (uses --random-seed).",
+    help="Random reassignments (100 to 10,000) for row-level --aa calibration (uses --random-seed).",
 )
 @_option(
     ROBUST,
@@ -747,8 +747,8 @@ def analyze(
     if aa_resamples is not None:
         if not aa:
             raise click.UsageError("--aa-resamples requires --aa.")
-        if aa_resamples < 100:
-            raise click.ClickException("--aa-resamples must be an integer >= 100.")
+        if not 100 <= aa_resamples <= 10_000:
+            raise click.ClickException("--aa-resamples must be an integer from 100 to 10,000.")
         for flag, value in (
             ("--bootstrap-samples", bootstrap_samples),
             ("--stratum-column", stratum_column),
@@ -1057,6 +1057,9 @@ Examples:
 """
 
 
+_SRM_OUT_OF_MEMORY = "Ran out of memory. Pass fewer visitor counts or a smaller --input file."
+
+
 @cli.command(epilog=SRM_EPILOG)
 @click.option(
     "--visitors",
@@ -1116,6 +1119,8 @@ def srm(
         except ValueError as exc:  # includes json.JSONDecodeError
             source = "stdin" if input_path == "-" else input_path
             raise click.ClickException(f"Could not read {source}: {exc}") from exc
+        except MemoryError as exc:
+            raise click.ClickException(_SRM_OUT_OF_MEMORY) from exc
         counts = request["visitors"]
         if split is None:
             split = request["expected_split"]
@@ -1130,6 +1135,8 @@ def srm(
         result = evaluate_srm(arms, expected_split=split)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
+    except MemoryError as exc:
+        raise click.ClickException(_SRM_OUT_OF_MEMORY) from exc
     rendered = json.dumps({"schema_version": SCHEMA_VERSION, **asdict(result)}, indent=2)
     _write_text(output_path or "-", rendered + "\n")
 
@@ -1242,6 +1249,10 @@ def did(
     except (OSError, ValueError) as exc:
         source = "stdin" if input_path == "-" else input_path
         raise click.ClickException(f"Could not analyse {source}: {exc}") from exc
+    except MemoryError as exc:
+        raise click.ClickException(
+            "Ran out of memory. Pass a panel with fewer units or periods."
+        ) from exc
     writes = [(output_path or "-", json.dumps(result, indent=2, allow_nan=False) + "\n")]
     if report_path:
         writes.append((report_path, render_did_report(result)))

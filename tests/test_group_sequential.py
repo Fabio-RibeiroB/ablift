@@ -17,9 +17,11 @@ from click.testing import CliRunner, Result
 from scipy import stats
 from test_schema import validate_json_schema
 
+from ablift import group_sequential
 from ablift.cli import cli
 from ablift.frequentist import _frequentist_comparisons
 from ablift.group_sequential import (
+    MAX_LOOKS,
     alpha_spent,
     boundaries,
     crossing_probabilities,
@@ -401,6 +403,29 @@ def test_a_tampered_state_file_is_rejected(tmp_path: Path) -> None:
     state["looks"][0]["comparisons"]["new_checkout"]["information_fraction"] = 0.5
     path.write_text(json.dumps(state), encoding="utf-8")
     fails(run_look(tmp_path, DAYS[1]), 1, "must follow from the arms' visitors")
+
+
+def test_a_look_past_the_look_cap_points_to_sequential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(group_sequential, "MAX_LOOKS", 2)
+    ok(run_look(tmp_path, DAYS[0], "--max-n-total", "720000"))
+    ok(run_look(tmp_path, DAYS[1]))
+    fails(run_look(tmp_path, DAYS[2]), 1, "has had 2 looks", "--method sequential")
+
+
+def test_a_state_file_with_too_many_looks_is_rejected(tmp_path: Path) -> None:
+    ok(run_look(tmp_path, DAYS[0], "--max-n-total", "720000"))
+    path = tmp_path / "gs.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["looks"] *= MAX_LOOKS + 1
+    path.write_text(json.dumps(state), encoding="utf-8")
+    fails(run_look(tmp_path, DAYS[1]), 1, f"more than the {MAX_LOOKS} supported")
+
+
+def test_state_schema_caps_looks_at_max_looks() -> None:
+    looks = get_schema("group-sequential-state")["properties"]["looks"]
+    assert looks["maxItems"] == MAX_LOOKS
 
 
 # --- Planning -------------------------------------------------------------------------------
