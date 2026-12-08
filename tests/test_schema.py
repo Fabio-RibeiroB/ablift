@@ -141,6 +141,11 @@ def validate_json_schema(
         for req_key in schema.get("required", []):
             if req_key not in instance:
                 errors.append(f"{path}: missing required key {req_key!r}")
+        for key, needed in schema.get("dependentRequired", {}).items():
+            if key in instance:
+                for req_key in needed:
+                    if req_key not in instance:
+                        errors.append(f"{path}: {key!r} requires key {req_key!r}")
         props = schema.get("properties", {})
         addl = schema.get("additionalProperties", True)
         for key, val in instance.items():

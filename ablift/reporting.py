@@ -216,7 +216,7 @@ _ASSIGNMENT_FLAG_CAUSES = {
     "covariate_imbalance": "the pre-experiment covariate differs between arms",
     "covariate_leakage_suspected": "a CUPED covariate copies or nearly determines the outcome",
     "blank_outcome_imbalance": "the blank outcome rate differs across arms",
-    "state_mismatch": "a forced look compromised the sequential state history",
+    "state_mismatch": "a look was forced past a --state mismatch",
 }
 
 
@@ -233,7 +233,7 @@ def _data_quality_cause(flags: list[str]) -> str | None:
     return " and ".join(parts) if parts else None
 
 
-def _data_quality_next_step(flags: list[str]) -> str | None:
+def _data_quality_next_step(flags: list[str], method: str) -> str | None:
     """Audit advice for non-SRM gating flags when no decision policy is enabled."""
     actions: list[str] = []
     if _unit_flag_cause(flags) is not None:
@@ -246,7 +246,11 @@ def _data_quality_next_step(flags: list[str]) -> str | None:
         actions.append("confirm every CUPED covariate was measured before assignment (or drop it)")
     if "blank_outcome_imbalance" in flags:
         actions.append("audit outcome logging and differential missingness across arms")
-    if "state_mismatch" in flags:
+    if "state_mismatch" in flags and method == "bayesian":
+        actions.append(
+            "confirm a restatement (deduplication, bot filtering) explains the forced look"
+        )
+    elif "state_mismatch" in flags:
         actions.append(
             "audit the forced look in the state file and start a new state file with consistent "
             "cumulative data and settings"
@@ -674,7 +678,7 @@ def _exec_next_step_bullet(result: AnalysisResult) -> str:
             "- **Next step**: Audit traffic splitting, randomization, and event tracking "
             "before acting on these numbers."
         )
-    dq_next = _data_quality_next_step(result.risk_flags)
+    dq_next = _data_quality_next_step(result.risk_flags, result.method)
     if dq_next is not None:
         return f"- **Next step**: {dq_next}"
     if not result.guardrails_passed:

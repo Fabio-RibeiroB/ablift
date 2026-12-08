@@ -632,7 +632,10 @@ cli.add_command(power)
     "--force",
     "force",
     is_flag=True,
-    help="Override --state mismatch rejections (flags 'state_mismatch'; requires --state).",
+    help=(
+        "Record a look --state rejects (any sequential mismatch, or a Bayesian visitor "
+        "decrease), flagged 'state_mismatch'. Requires --state."
+    ),
 )
 @_option(
     BAYES,

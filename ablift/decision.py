@@ -1040,15 +1040,22 @@ def _recommend(
         imbalance.risk_flags.extend(guardrail_flags)
         return imbalance
     if state_compromised:
+        bayesian = inp.method == "bayesian"
         return Recommendation(
             action="investigate_data_quality",
             rationale=(
-                "The --state look history was compromised by a look forced past a mismatch "
+                "This look was forced past a visitor decrease in the --state ledger "
+                "(state_mismatch): its counts do not continue the earlier looks."
+                if bayesian
+                else "The --state look history was compromised by a look forced past a mismatch "
                 "(state_mismatch), so the sequential error bound no longer holds."
             ),
             evidence=DecisionEvidence("rule", None),
             next_best_action=(
-                "Audit the forced look in the state file and start a new state file with "
+                "Confirm a restatement (deduplication, bot filtering) explains the lower counts "
+                "before shipping; the next look is compared with this look's counts."
+                if bayesian
+                else "Audit the forced look in the state file and start a new state file with "
                 "consistent cumulative data and settings before shipping."
             ),
             risk_flags=["state_mismatch", *guardrail_flags],

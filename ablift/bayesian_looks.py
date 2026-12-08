@@ -9,6 +9,12 @@ payload (the same hash) is not a new look.
 
 The flag is a diagnostic: it never changes an estimate or a recommendation's action.
 
+A look with fewer visitors than an earlier one is rejected unless forced: restated counts
+(deduplication, bot filtering) are legitimate, so ``--force`` records the look with its
+``mismatches`` and flags it ``state_mismatch``. Unlike a sequential history, the ledger carries no
+statistical state forward, so only the forced look is flagged, and later looks are compared with
+its counts. A changed metric, control or set of arms is a different decision and cannot be forced.
+
 The module is light (standard library only) so ``ablift schema`` can import it.
 """
 
@@ -44,6 +50,8 @@ _LOOK_FIELDS = (
     "visitors",
     "recommendation_action",
 )
+# Recorded since #354, always together; a look written before records neither and was not forced.
+_FORCE_FIELDS = ("forced", "mismatches")
 _INPUT_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -61,6 +69,8 @@ class BayesianLookHistory(LookHistory):
         self._data = data
         self.mismatches: list[str] = []
         self.forced = False
+        # The recorded look this run re-runs (same input_hash), set by ``check``.
+        self._rerun: dict[str, Any] | None = None
 
     @staticmethod
     def _validate_data(data: Any, path: str) -> None:
@@ -68,15 +78,24 @@ class BayesianLookHistory(LookHistory):
 
     @property
     def compromised(self) -> bool:
-        """Never: a Bayesian look cannot be forced past a mismatch."""
-        return False
+        """Whether this look was forced past a visitor decrease, or re-runs one that was.
+
+        Only the forced look: the ledger carries no statistical state to later looks.
+        """
+        return self.forced or (self._rerun is not None and self._rerun.get("forced", False))
 
     def check(self, inp: AnalysisInput, *, correction: str = "none", force: bool = False) -> None:
-        """Raise ``StateError`` unless this look continues the experiment in the ledger."""
-        if force:
-            raise StateError("--force does not apply to a Bayesian state file.")
+        """Raise ``StateError`` unless this look continues the experiment in the ledger.
+
+        With ``force`` a visitor decrease is kept (``mismatches``, ``forced``) instead, to be
+        recorded with the look and flagged ``state_mismatch``. Every other mismatch still raises.
+        """
         if self._data is None:
             return
+        from .parsing import compute_input_hash
+
+        current = compute_input_hash(inp)
+        self._rerun = next((look for look in self.looks if look["input_hash"] == current), None)
         before = self._data["experiment_name"]
         if inp.experiment_name != before:
             raise StateError(
@@ -92,30 +111,33 @@ class BayesianLookHistory(LookHistory):
                 f"{changed}. Use one state file per experiment."
             )
         header = self._header_changes(inp)
-        decreases = self._visitor_decreases(inp)
-        if header or decreases:
+        decreases = [] if self._rerun is not None else self._visitor_decreases(inp)
+        if header or (decreases and not force):
             listed = "\n".join(f"  - {c}" for c in [*header.values(), *decreases])
             advice = [
                 "Every look must analyze the cumulative data of the same experiment, metric and "
                 "control."
             ]
-            if decreases:
-                n = len(self.looks)
+            if header:
+                if force:
+                    advice.append("--force cannot record a look with another metric or control.")
                 advice.append(
-                    "If the data was restated (deduplication, bot filtering), this file cannot "
-                    "record the look: analyze it with a new state file and report the "
-                    f"{n} look{'s' if n != 1 else ''} already recorded in {self.path} with the "
-                    "result."
+                    "Use one state file per experiment and primary metric."
+                    if "primary_metric" in header
+                    else "Use one state file per experiment."
                 )
-            advice.append(
-                "Use one state file per experiment and primary metric."
-                if "primary_metric" in header
-                else "Use one state file per experiment."
-            )
+            else:
+                advice.append(
+                    "If the data was restated (deduplication, bot filtering), pass --force to "
+                    "record the look anyway (flagged state_mismatch); later looks are compared "
+                    "with its counts."
+                )
             raise StateError(
                 f"This look does not continue the Bayesian experiment in {self.path}:\n{listed}\n"
                 + "\n".join(advice)
             )
+        self.mismatches = decreases
+        self.forced = bool(decreases)
 
     def _header_changes(self, inp: AnalysisInput) -> dict[str, str]:
         """How this look's metric and control differ from the ledger's, where it records them."""
@@ -131,16 +153,12 @@ class BayesianLookHistory(LookHistory):
         }
 
     def _visitor_decreases(self, inp: AnalysisInput) -> list[str]:
-        """Arms with fewer visitors than at an earlier look. A re-run of a recorded look is
-        exempt: it is not a new look."""
-        from .parsing import compute_input_hash
-
-        current = compute_input_hash(inp)
-        if any(look["input_hash"] == current for look in self.looks):
-            return []
+        """Arms with fewer visitors than at a look since the last forced one (that look
+        included): a forced look restated the counts, so later looks continue from it."""
+        start = max((i for i, look in enumerate(self.looks) if look.get("forced")), default=0)
         out = []
         for variant in inp.variants:
-            old = max((look["visitors"].get(variant.name, 0) for look in self.looks), default=0)
+            old = max(look["visitors"].get(variant.name, 0) for look in self.looks[start:])
             if variant.visitors < old:
                 out.append(
                     f"visitors for {variant.name} decreased from {old} to {variant.visitors} "
@@ -200,6 +218,8 @@ class BayesianLookHistory(LookHistory):
                     "recommendation_action": (
                         result.recommendation.action if result.recommendation is not None else None
                     ),
+                    "forced": self.forced,
+                    "mismatches": list(self.mismatches),
                 }
             )
         # Never write a file the loader (and the schema) would reject at the next look.
@@ -261,8 +281,18 @@ def _look_problem(look: Any, number: int) -> str | None:
     """What is wrong with one recorded look, or None."""
     if not isinstance(look, dict):
         return " must be an object."
-    if set(look) != set(_LOOK_FIELDS):
-        return f" must have exactly the fields {', '.join(_LOOK_FIELDS)}."
+    if set(look) not in (set(_LOOK_FIELDS), {*_LOOK_FIELDS, *_FORCE_FIELDS}):
+        return (
+            f" must have exactly the fields {', '.join(_LOOK_FIELDS)}, optionally with "
+            f"{' and '.join(_FORCE_FIELDS)} together."
+        )
+    if "forced" in look:
+        if not isinstance(look["forced"], bool):
+            return ".forced must be true or false."
+        if not _is_str_list(look["mismatches"]):
+            return ".mismatches must be a list of strings."
+        if look["forced"] != bool(look["mismatches"]):
+            return ".forced must be true exactly when mismatches is non-empty."
     if not _is_int(look["look_number"]) or look["look_number"] != number:
         return f".look_number must be {number}."
     if not isinstance(look["timestamp"], str):
