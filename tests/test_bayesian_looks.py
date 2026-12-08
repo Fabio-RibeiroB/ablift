@@ -671,5 +671,4 @@ class TestForceFieldsAreChecked:
         state.write_text(json.dumps(ledger), encoding="utf-8")
         with pytest.raises(StateError, match=re.escape(message)):
             BayesianLookHistory.load(str(state))
-        if len(fields) == 1:
-            assert validate_json_schema(ledger, get_schema("bayesian-state")) != []
+        assert validate_json_schema(ledger, get_schema("bayesian-state")) != []

@@ -3249,6 +3249,10 @@ def build_bayesian_state_schema() -> dict[str, Any]:
             "recommendation_action",
         ],
         "dependentRequired": {"forced": ["mismatches"], "mismatches": ["forced"]},
+        # A look is forced exactly when it records a mismatch.
+        "if": {"properties": {"forced": {"const": True}}, "required": ["forced"]},
+        "then": {"properties": {"mismatches": {"minItems": 1}}},
+        "else": {"properties": {"mismatches": {"maxItems": 0}}},
         "additionalProperties": False,
     }
     return {

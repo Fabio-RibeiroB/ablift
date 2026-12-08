@@ -72,6 +72,15 @@ def validate_json_schema(
         target = _resolve_ref(schema["$ref"], root_schema)
         errors.extend(validate_json_schema(instance, target, root=root_schema, path=path))
 
+    if "if" in schema:
+        branch = (
+            "then" if not validate_json_schema(instance, schema["if"], root=root_schema) else "else"
+        )
+        if branch in schema:
+            errors.extend(
+                validate_json_schema(instance, schema[branch], root=root_schema, path=path)
+            )
+
     if "anyOf" in schema:
         sub_results = [
             validate_json_schema(instance, sub, root=root_schema, path=path)
