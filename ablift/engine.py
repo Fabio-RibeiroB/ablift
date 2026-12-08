@@ -19,6 +19,7 @@ from .bayesian_looks import BayesianLookHistory
 from .comparison import attach_rope_status
 from .decision import (
     _run_metric_comparisons,
+    effective_expected_loss_threshold,
     evaluate_aa_check,
     evaluate_guardrails,
     evaluate_secondary_metrics,
@@ -492,6 +493,14 @@ def _analyze(
     sequential_taus = (
         history.sequential_taus() if history is not None and inp.method == "sequential" else None
     )
+    bayesian_draws: dict[str, np.ndarray] | None = (
+        {}
+        if inp.method == "bayesian"
+        and inp.decision_policy.enabled
+        and not aa_mode
+        and len(treatments) > 1
+        else None
+    )
     comparisons, bayesian_arms = _run_metric_comparisons(
         inp,
         control,
@@ -499,6 +508,7 @@ def _analyze(
         cuped_arms=cuped_arms,
         sequential_taus=sequential_taus,
         critical_values=group_sequential.critical_values if group_sequential else None,
+        bayesian_draws_out=bayesian_draws,
     )
     group_sequential_state: dict[str, Any] | None = None
     if group_sequential is not None:
@@ -532,6 +542,7 @@ def _analyze(
             stratified=stratified_result,
             cuped=cuped_diag,
             state_compromised=history is not None and history.compromised,
+            bayesian_draws=bayesian_draws,
         )
     )
 
@@ -675,12 +686,12 @@ def build_analysis_settings(
     thresholds_out: dict[str, Any] | None = None
     if thresholds is not None:
         control, _ = _split_arms(inp.variants)
-        relative = thresholds.max_relative_expected_loss
+        kind, value, _ = effective_expected_loss_threshold(inp)
         thresholds_out = {
             "bayes_prob_beats_control": thresholds.bayes_prob_beats_control,
-            "expected_loss_threshold": "absolute" if relative is None else "relative",
+            "expected_loss_threshold": kind,
             "max_expected_loss": expected_loss_cutoff(inp, control),
-            "max_relative_expected_loss": relative,
+            "max_relative_expected_loss": value if kind == "relative" else None,
         }
     policy = {
         "enabled": inp.decision_policy.enabled,

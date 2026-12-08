@@ -511,7 +511,9 @@ cli.add_command(power)
     default=None,
     help=(
         "Bayesian expected-loss limit, in metric units "
-        "(implies --recommend; not with --max-relative-expected-loss). [default: 0.001]"
+        "(implies --recommend; not with --max-relative-expected-loss). "
+        "Default: 0.001 for conversion_rate; arpu/ratio default to "
+        "--max-relative-expected-loss 0.01."
     ),
 )
 @_option(
@@ -521,7 +523,8 @@ cli.add_command(power)
     default=None,
     help=(
         "Bayesian expected-loss limit as fraction of |control|, e.g. 0.01 "
-        "(implies --recommend; not with --max-expected-loss)."
+        "(implies --recommend; not with --max-expected-loss). "
+        "Default: 0.01 for arpu and ratio."
     ),
 )
 @_option(

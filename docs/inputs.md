@@ -79,7 +79,7 @@ Bayesian defaults:
 
 Opt-in recommendations:
 - `--recommend` / `--no-recommend` enables or disables automated recommendation output (works with `bayesian`, `sequential`, and `fixed`).
-- In Bayesian mode, passing `--prob-threshold` (default `0.95`), `--max-expected-loss` (default `0.001`, in metric units) or `--max-relative-expected-loss` (a fraction of `|control value|`, e.g. `0.01`) also implies `--recommend`. Pass at most one of the two expected-loss flags (both exit `2`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds).
+- In Bayesian mode, passing `--prob-threshold` (default `0.95`), `--max-expected-loss` (in metric units; defaults to `0.001` for `conversion_rate`) or `--max-relative-expected-loss` (a fraction of `|control value|`; defaults to `0.01` for `arpu` and `ratio`) also implies `--recommend`. Pass at most one of the two expected-loss flags (both exit `2`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds).
 
 Sequential defaults:
 - `alpha` defaults to `0.05`
@@ -123,8 +123,8 @@ Top-level fields:
 - `decision_policy` (optional, opt-in across all methods):
   - `enabled` (bool, default `false` when omitted)
   - `bayes_prob_beats_control` (Bayesian mode only, default `0.95`)
-  - `max_expected_loss` (Bayesian mode only, default `0.001`, in metric units)
-  - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1%. Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
+  - `max_expected_loss` (Bayesian mode only, in metric units; defaults to `0.001` for `conversion_rate`)
+  - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1% (default `0.01` for `arpu` and `ratio`). Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
   - Any other field is rejected (exit `1`). Threshold fields sit directly in `decision_policy`, not under a nested `thresholds` object as in `analysis_settings.decision_policy` output
 - `samples` (default `50000`, at least `1000`, Bayesian mode only; rejected for `sequential` and `fixed`). Lower values, including zero and negative ones, are rejected (see [exit codes](agents.md#exit-codes)). More draws steady results near a decision threshold or at small `alpha`; see [Methods](methods.md)
 - `random_seed` (non-negative integer, default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI, `--cuped-folds` cross-fitting and `--aa-resamples` reassignments for any method.
@@ -179,7 +179,7 @@ Guardrails (`ablift example-input` prints a full multi-metric example). Statisti
 }
 ```
 
-  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation instead of passing. Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority conversion guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
+  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation (in `fixed` mode, excluding it so a guardrail-clean qualifying runner-up can ship). Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority conversion guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
 
 - **Statistical quantile guardrail** (`fixed` only): for a percentile such as p95 latency, give each arm's row-level `values` and the level in `quantile`. By default the guardrail fails only when the data show the p95 rose by more than the allowed change, so a noisy 5.1% rise measured on a few hundred users passes, while a 7% rise measured on a million users per arm fails. `"test": "non_inferiority"` works for quantiles too. Each arm needs at least 73 values for a p95 (the example below is cut short; [examples/latency_guardrail.json](../examples/latency_guardrail.json) has a full input):
 
