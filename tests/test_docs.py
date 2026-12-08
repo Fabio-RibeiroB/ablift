@@ -234,9 +234,9 @@ def test_readme_installs_every_skill_file() -> None:
     install = README.read_text(encoding="utf-8").split("### Give it to your agent", 1)[1]
     install = install.split("\n## ", 1)[0]
     missing = [
-        str(p.relative_to(SKILL_DIR))
+        p.relative_to(SKILL_DIR).as_posix()
         for p in SKILL_FILES
-        if str(p.relative_to(SKILL_DIR)) not in install
+        if p.relative_to(SKILL_DIR).as_posix() not in install
     ]
     assert not missing, f"README skill install does not fetch: {missing}"
 
