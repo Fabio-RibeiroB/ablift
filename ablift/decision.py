@@ -41,6 +41,7 @@ from .models import (
     VariantInput,
 )
 from .parsing import (
+    _blank_outcome_imbalance,
     _has_cuped,
     _resolve_submetric_variants,
     _split_arms,
@@ -101,6 +102,7 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
     unit_checks = inp.input_interpretation.get("unit_checks")
     unit_flags = _unit_risk_flags(inp.input_interpretation)
     unit_checks_passed: bool | None = (not unit_flags) if isinstance(unit_checks, dict) else None
+    blank_imbalance = _blank_outcome_imbalance(inp.input_interpretation)
     null_preserved = len(flagged_variants) == 0
     srm_failed_strata = _srm_failed_strata(result.stratified)
     covariate_leakage = isinstance(cuped, dict) and bool(cuped.get("covariate_leakage_suspected"))
@@ -111,6 +113,7 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
         and (covariate_balanced is not False)
         and not covariate_leakage
         and (unit_checks_passed is not False)
+        and blank_imbalance is None
     )
     if passed:
         if covariate_balanced is True:
@@ -146,6 +149,10 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
                 if flag in unit_flags
             ]
             failures.append(f"{' and '.join(unit_issues)} detected")
+        if blank_imbalance is not None:
+            p = blank_imbalance.get("p_value")
+            p_note = f" (p={p:.6g})" if isinstance(p, (int, float)) else ""
+            failures.append(f"differential blank outcomes across arms detected{p_note}")
         if not null_preserved:
             failures.append(
                 f"false-positive difference detected for variant(s): {', '.join(flagged_variants)}"
@@ -734,11 +741,13 @@ def evaluate_secondary_metrics(inp: AnalysisInput) -> list[SecondaryMetricResult
 
 
 def _assignment_imbalance(
-    stratified: StratifiedResult | None, cuped: dict[str, Any] | None
+    stratified: StratifiedResult | None,
+    cuped: dict[str, Any] | None,
+    interpretation: dict[str, Any] | None = None,
 ) -> Recommendation | None:
     """``investigate_data_quality`` when the arms hold different populations: a stratum fails
-    SRM, or the CUPED pre-experiment covariate is imbalanced. ``risk_flags`` holds the gating
-    flags only; the caller adds the guardrail flags."""
+    SRM, the CUPED pre-experiment covariate is imbalanced, or blank outcome rates differ across
+    arms. ``risk_flags`` holds the gating flags only; the caller adds the guardrail flags."""
     flags: list[str] = []
     reasons: list[str] = []
     audits: list[str] = []
@@ -757,6 +766,17 @@ def _assignment_imbalance(
             + (f" (p={p:.6g})" if isinstance(p, (int, float)) else "")
         )
         audits.append("audit randomization and confirm the covariate predates assignment")
+        if isinstance(p, (int, float)):
+            p_values.append(float(p))
+    blank_imbalance = _blank_outcome_imbalance(interpretation or {})
+    if blank_imbalance is not None:
+        p = blank_imbalance.get("p_value")
+        flags.append("blank_outcome_imbalance")
+        reasons.append(
+            "Blank outcome rate differs across arms"
+            + (f" (p={p:.6g})" if isinstance(p, (int, float)) else "")
+        )
+        audits.append("audit outcome logging and differential missingness across arms")
         if isinstance(p, (int, float)):
             p_values.append(float(p))
     if not flags:
@@ -877,12 +897,14 @@ def recommend(
     decision_e_values: dict[str, float] | None = None,
     stratified: StratifiedResult | None = None,
     cuped: dict[str, Any] | None = None,
+    state_compromised: bool = False,
 ) -> Recommendation | None:
     """``decision_e_values``: the e-values the sequential verdicts were decided on, when they
     are not each comparison's own (the running maxima of a ``--state`` history).
     ``stratified`` and ``cuped`` gate the decision on within-stratum SRM and CUPED covariate
     imbalance, which mean the arms differ in who they hold, and on a CUPED covariate that
-    copies or nearly determines the outcome."""
+    copies or nearly determines the outcome. ``state_compromised`` gates when a ``--state``
+    history has been compromised by a ``--force`` look."""
     rec = _recommend(
         inp,
         comparisons,
@@ -892,6 +914,7 @@ def recommend(
         decision_e_values=decision_e_values,
         stratified=stratified,
         cuped=cuped,
+        state_compromised=state_compromised,
     )
     return _hold_inconclusive_winner(inp, rec, guardrails)
 
@@ -906,6 +929,7 @@ def _recommend(
     decision_e_values: dict[str, float] | None = None,
     stratified: StratifiedResult | None = None,
     cuped: dict[str, Any] | None = None,
+    state_compromised: bool = False,
 ) -> Recommendation | None:
     if not inp.decision_policy.enabled:
         return None
@@ -945,10 +969,26 @@ def _recommend(
             ),
             risk_flags=unit_flags + guardrail_flags,
         )
-    imbalance = _covariate_leakage(cuped, _assignment_imbalance(stratified, cuped))
+    imbalance = _covariate_leakage(
+        cuped, _assignment_imbalance(stratified, cuped, inp.input_interpretation)
+    )
     if imbalance is not None:
         imbalance.risk_flags.extend(guardrail_flags)
         return imbalance
+    if state_compromised:
+        return Recommendation(
+            action="investigate_data_quality",
+            rationale=(
+                "The --state look history was compromised by a look forced past a mismatch "
+                "(state_mismatch), so the sequential error bound no longer holds."
+            ),
+            evidence=DecisionEvidence("rule", None),
+            next_best_action=(
+                "Audit the forced look in the state file and start a new state file with "
+                "consistent cumulative data and settings before shipping."
+            ),
+            risk_flags=["state_mismatch", *guardrail_flags],
+        )
 
     if guardrails is None:
         global_guardrail_failed = not guardrails_passed

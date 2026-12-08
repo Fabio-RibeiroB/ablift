@@ -215,6 +215,8 @@ _ASSIGNMENT_FLAG_CAUSES = {
     "stratum_srm_detected": "a stratum fails its sample ratio check",
     "covariate_imbalance": "the pre-experiment covariate differs between arms",
     "covariate_leakage_suspected": "a CUPED covariate copies or nearly determines the outcome",
+    "blank_outcome_imbalance": "the blank outcome rate differs across arms",
+    "state_mismatch": "a forced look compromised the sequential state history",
 }
 
 
@@ -242,6 +244,13 @@ def _data_quality_next_step(flags: list[str]) -> str | None:
         actions.append("audit randomization and confirm the covariate predates assignment")
     if "covariate_leakage_suspected" in flags:
         actions.append("confirm every CUPED covariate was measured before assignment (or drop it)")
+    if "blank_outcome_imbalance" in flags:
+        actions.append("audit outcome logging and differential missingness across arms")
+    if "state_mismatch" in flags:
+        actions.append(
+            "audit the forced look in the state file and start a new state file with consistent "
+            "cumulative data and settings"
+        )
     if not actions:
         return None
     joined = "; ".join(actions)
@@ -1272,6 +1281,19 @@ def build_markdown_report(result: AnalysisResult) -> str:
         total = sum(blank_outcomes.values())
         arms = ", ".join(f"{name} {n:,}" for name, n in blank_outcomes.items())
         lines.append(f"- Blank outcomes skipped: {total:,} row{'' if total == 1 else 's'} ({arms})")
+    blank_check = interp.get("blank_outcome_check")
+    if isinstance(blank_check, dict):
+        rates = blank_check.get("blank_rates") or {}
+        rate_summary = ", ".join(f"{name} {_fmt_pct(float(r))}" for name, r in rates.items())
+        p_text = _fmt_float(blank_check.get("p_value"), 6)
+        threshold = float(blank_check.get("threshold", 0.001))
+        if blank_check.get("passed") is False:
+            lines.append(
+                f"- Blank outcome balance: failed (`blank_outcome_imbalance`, p={p_text} < "
+                f"{threshold:g}; rates: {rate_summary})"
+            )
+        else:
+            lines.append(f"- Blank outcome balance: passed (p={p_text}; rates: {rate_summary})")
     winsor = interp.get("winsorization")
     if isinstance(winsor, dict):
         lines.append(

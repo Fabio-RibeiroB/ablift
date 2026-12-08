@@ -651,12 +651,21 @@ def _unit_risk_flags(interpretation: dict[str, Any]) -> list[str]:
     return flags
 
 
+def _blank_outcome_imbalance(interpretation: dict[str, Any]) -> dict[str, Any] | None:
+    """The blank-outcome balance check dict when it failed (``passed is False``), else None."""
+    check = interpretation.get("blank_outcome_check")
+    if isinstance(check, dict) and check.get("passed") is False:
+        return check
+    return None
+
+
 def _input_risk_flags(interpretation: dict[str, Any]) -> list[str]:
     """Risk flags about how the input was read: unit checks, skipped rows, a guessed control.
 
     ``blank_unit_ids`` warns that some rows could not be unit-checked, and ``blank_outcomes``
-    that rows with a blank outcome were skipped; unlike the ``_unit_risk_flags`` neither gates
-    a recommendation.
+    that rows with a blank outcome were skipped; neither gates a recommendation on its own,
+    whereas ``blank_outcome_imbalance`` (blank rate differs across arms at p < 0.001) gates
+    like ``_unit_risk_flags``.
     """
     flags = _unit_risk_flags(interpretation)
     checks = interpretation.get("unit_checks")
@@ -664,6 +673,8 @@ def _input_risk_flags(interpretation: dict[str, Any]) -> list[str]:
         flags.append("blank_unit_ids")
     if interpretation.get("blank_outcomes"):
         flags.append("blank_outcomes")
+    if _blank_outcome_imbalance(interpretation) is not None:
+        flags.append("blank_outcome_imbalance")
     if interpretation.get("control_source") == "first_variant":
         flags.append("control_inferred")
     return flags

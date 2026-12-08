@@ -1380,6 +1380,37 @@ def chi2_survival(x: float, df: int) -> float:
     return min(1.0, tail + sum(math.exp(t - half) for t in terms))
 
 
+def chi2_contingency_2xk(row_a: Sequence[int], row_b: Sequence[int]) -> tuple[float, float]:
+    """2xK Pearson chi-square test of independence (no Yates correction).
+
+    Matches ``scipy.stats.chi2_contingency([row_a, row_b], correction=False)`` and returns
+    ``(chi2_statistic, p_value)``. Returns ``(0.0, 1.0)`` when fewer than 2 columns exist or
+    either row sums to 0.
+    """
+    if len(row_a) != len(row_b):
+        raise ValueError("Contingency table rows must have equal length.")
+    k = len(row_a)
+    if k < 2:
+        return 0.0, 1.0
+    total_a = float(sum(row_a))
+    total_b = float(sum(row_b))
+    grand_total = total_a + total_b
+    if total_a <= 0.0 or total_b <= 0.0 or grand_total <= 0.0:
+        return 0.0, 1.0
+    chi2 = 0.0
+    for a, b in zip(row_a, row_b, strict=True):
+        col_total = float(a + b)
+        if col_total <= 0.0:
+            continue
+        exp_a = col_total * (total_a / grand_total)
+        exp_b = col_total * (total_b / grand_total)
+        if exp_a > 0.0:
+            chi2 += ((a - exp_a) ** 2) / exp_a
+        if exp_b > 0.0:
+            chi2 += ((b - exp_b) ** 2) / exp_b
+    return chi2, chi2_survival(chi2, k - 1)
+
+
 def _betacf(x: float, a: float, b: float) -> float:
     """Continued fraction for the regularized incomplete beta function (Lentz's method)."""
     max_iter = 200
