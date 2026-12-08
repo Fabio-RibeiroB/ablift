@@ -419,7 +419,7 @@ Add `--validate-only` to check the panel and its [pre-flight diagnostics](method
 
 ## Stdin input
 
-`ablift analyze` takes a positional `INPUT` path (or `--input` as an alias, not both). Pass `-` to read stdin; `ablift duration` and `ablift srm` use `--input -`. Stdin is never read unless you ask for it with `-`, so a caller whose stdin is an open pipe (common for agents and CI jobs) gets an immediate usage error instead of a hang:
+`ablift analyze` takes a positional `INPUT` path (or `--input` as an alias, not both). Pass `-` to read stdin; `ablift duration`, `ablift srm` and `ablift did` take the same positional `INPUT` or `-`. Stdin is never read unless you ask for it with `-`, so a caller whose stdin is an open pipe (common for agents and CI jobs) gets an immediate usage error instead of a hang:
 
 ```bash
 # Analyze a file using the positional INPUT argument
@@ -433,12 +433,15 @@ cat examples/conversion_multivariant.csv | ablift analyze -
 cat examples/conversion_multivariant.csv | ablift analyze --input - --input-format csv
 
 # Plan duration from piped JSON or CSV (auto-detected if --input-format is omitted)
-echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
-cat examples/duration_inputs.csv | ablift duration --input - --input-format csv
+echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration -
+cat examples/duration_inputs.csv | ablift duration - --input-format csv
+
+# Check a split from piped JSON
+echo '{"visitors": [50000, 48500]}' | ablift srm -
 
 # Starter inputs for the other commands (ablift example-input TARGET)
-ablift example-input duration | ablift duration --input -
-ablift example-input srm | ablift srm --input -
+ablift example-input duration | ablift duration -
+ablift example-input srm | ablift srm -
 ablift example-input did | ablift did -
 ```
 

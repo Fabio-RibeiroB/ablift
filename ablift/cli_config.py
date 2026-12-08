@@ -63,7 +63,40 @@ def _option(section: str, *param_decls: str, **attrs: Any):
     return click.option(*param_decls, cls=SectionedOption, help_section=section, **attrs)
 
 
-class SectionedCommand(click.Command):
+# Each command keeps one name for its metric flag; the other commands' name gets a pointer.
+_METRIC_FLAG_HINTS = {
+    ("analyze", "--metric"): "--primary-metric",
+    ("duration", "--primary-metric"): "--metric",
+    ("power", "--primary-metric"): "--metric",
+}
+
+
+def _metric_flag_hint(command: str, flag: str) -> str | None:
+    """The message for ``flag`` on ``command`` when it is another command's metric flag."""
+    canonical = _METRIC_FLAG_HINTS.get((command, flag))
+    if canonical is None:
+        return None
+    owners = " and ".join(f"'{name}'" for (name, _), k in _METRIC_FLAG_HINTS.items() if k == flag)
+    return (
+        f"No such option: {flag}. 'ablift {command}' sets its metric with {canonical}; "
+        f"{flag} is the flag for {owners}."
+    )
+
+
+class HintedCommand(click.Command):
+    """A command that points at the right metric flag when given another command's."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except click.NoSuchOption as exc:
+            message = _metric_flag_hint(self.name or "", exc.option_name)
+            if message is None:
+                raise
+            raise click.NoSuchOption(exc.option_name, message=message, ctx=ctx) from None
+
+
+class SectionedCommand(HintedCommand):
     """A command whose ``--help`` lists options under ``HELP_SECTIONS`` headings.
 
     Declare options with ``_option(SECTION, "--flag", ...)``; anything else, such as
@@ -615,15 +648,20 @@ def _drop_submetric_tau(entry: Any) -> Any:
     return entry
 
 
+def _resolve_input(input_arg: str | None, input_opt: str | None) -> str | None:
+    """Return the positional INPUT or its ``--input`` alias; both given is a usage error."""
+    if input_arg is not None and input_opt is not None:
+        raise click.UsageError("Specify input as a positional INPUT or --input, not both.")
+    return input_arg if input_arg is not None else input_opt
+
+
 def _resolve_analyze_input(input_arg: str | None, input_opt: str | None) -> str:
     """Return the input path for ``ablift analyze``; ``'-'`` means stdin.
 
     Stdin is read only when asked for with ``-``. Reading it implicitly would hang
     callers such as agents and CI jobs whose stdin is an open pipe that never closes.
     """
-    if input_arg is not None and input_opt is not None:
-        raise click.UsageError("Specify input as a positional INPUT or --input, not both.")
-    path = input_arg if input_arg is not None else input_opt
+    path = _resolve_input(input_arg, input_opt)
     if path is None:
         raise click.UsageError(
             "Missing input. Pass an INPUT path or --input FILE, "

@@ -1,7 +1,9 @@
 """`ablift srm`: the standalone sample ratio mismatch check from visitor counts."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from click.testing import CliRunner
 from scipy.stats import chisquare
@@ -105,12 +107,26 @@ class SrmCommandTests(unittest.TestCase):
         self.assert_usage_error(
             self.run_srm("--visitors", "1,2", "--expected-split", "0,1"), code=1
         )
-        self.assert_usage_error(self.run_srm(), "exactly one of --visitors or --input", code=2)
+        self.assert_usage_error(self.run_srm(), "exactly one of --visitors or INPUT", code=2)
         self.assert_usage_error(
             self.run_srm("--visitors", "1,2", "--input", "-", input='{"visitors": [1, 2]}'),
             "exactly one",
             code=2,
         )
+
+    def test_positional_input_reads_stdin_and_files(self):
+        payload = {"visitors": [50000, 48500]}
+        expected = self.srm_json("--visitors", "50000,48500")
+        self.assertEqual(self.srm_json("-", input=json.dumps(payload)), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "visits.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertEqual(self.srm_json(path), expected)
+            self.assertEqual(self.srm_json("--input", path), expected)
+            self.assert_usage_error(
+                self.run_srm(path, "--visitors", "1,2"), "exactly one of --visitors or INPUT"
+            )
+            self.assert_usage_error(self.run_srm(path, "--input", path), "not both")
 
     def test_bad_json_input_exits_1(self):
         cases = {
