@@ -17,7 +17,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
@@ -83,6 +84,27 @@ def _period_keys(labels: Sequence[str]) -> list[Any]:
         "Periods must all be numbers or all ISO 8601 dates (YYYY-MM-DD, optionally with a time "
         "and either all with or all without a UTC offset), so they can be put in order."
     )
+
+
+def _pre_period_times(labels: Sequence[str]) -> np.ndarray:
+    """Centered times of the pre-periods, in units of their average spacing.
+
+    Evenly spaced periods get 0, 1, 2, ... (centered) as they always have; uneven ones keep
+    their real gaps, so a slope is per average pre-period step either way. The gaps are
+    exact decimals, so huge, tiny or long-decimal labels neither overflow nor look uneven.
+    """
+    keys = _period_keys(labels)
+    if isinstance(keys[0], datetime):
+        elapsed = [Decimal((k - keys[0]) // timedelta(microseconds=1)) for k in keys]
+    else:
+        elapsed = [Decimal(label.strip()) - Decimal(labels[0].strip()) for label in labels]
+    steps = [b - a for a, b in zip(elapsed, elapsed[1:], strict=False)]
+    n = len(labels)
+    # Labels written from binary floats (0.30000000000000004) are evenly spaced too.
+    if max(steps) - min(steps) <= Decimal("1e-9") * max(abs(step) for step in steps):
+        return np.arange(n) - (n - 1) / 2.0
+    time = np.array([float(e * (n - 1) / elapsed[-1]) for e in elapsed])
+    return time - time.mean()
 
 
 def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -> Panel:
@@ -350,7 +372,7 @@ def _pre_trend(panel: Panel, alpha: float) -> dict[str, Any]:
     raw = panel.outcome[:, :start]
     y = raw - raw[:, :1]
     rounding = _EPS * (float(np.abs(raw).max()) + 64.0 * float(np.abs(y).max()))
-    time = np.arange(start) - (start - 1) / 2.0
+    time = _pre_period_times(panel.periods[:start])
     slopes = y @ time / float(time @ time)
     groups = [slopes[ever], slopes[~ever]]
     difference = float(groups[0].mean() - groups[1].mean())

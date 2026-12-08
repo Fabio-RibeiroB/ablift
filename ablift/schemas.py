@@ -3244,7 +3244,9 @@ def build_bayesian_state_schema() -> dict[str, Any]:
         "description": (
             "The file 'ablift analyze --method bayesian --state PATH' reads and rewrites: one "
             "entry per distinct look at the experiment. A run is flagged "
-            "'bayesian_repeated_looks' once it holds a look with another input_hash. Versioned "
+            "'bayesian_repeated_looks' once it holds a look with another input_hash. A look "
+            "with fewer visitors in an arm than an earlier look is rejected, unless it re-runs "
+            "a recorded payload. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
             "schema_version. "
             "Writing it leaves a hidden .<name>.lock file beside it."
@@ -3254,6 +3256,20 @@ def build_bayesian_state_schema() -> dict[str, Any]:
             "state_schema_version": sequential["state_schema_version"],
             "method": {"type": "string", "const": "bayesian"},
             "experiment_name": sequential["experiment_name"],
+            "primary_metric": {
+                "type": "string",
+                "description": (
+                    "The experiment's primary_metric; a look with another one is rejected. "
+                    "Absent in files written before ablift recorded it, which are not checked."
+                ),
+            },
+            "control_variant": {
+                "type": "string",
+                "description": (
+                    "The experiment's control arm; a look with another control is rejected. "
+                    "Absent in files written before ablift recorded it, which are not checked."
+                ),
+            },
             "created_at": sequential["created_at"],
             "looks": {"type": "array", "minItems": 1, "items": look},
         },
