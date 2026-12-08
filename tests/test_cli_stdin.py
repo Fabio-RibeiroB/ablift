@@ -80,15 +80,19 @@ class StdinCliTests(unittest.TestCase):
         self.assertEqual(json.loads(res_bom_json.stdout)["experiment_name"], "stdin_json_exp")
 
         res_csv = self.runner.invoke(
-            cli, ["analyze", "-", "--samples", "2000"], input="﻿" + CSV_AGGREGATED
+            cli,
+            ["analyze", "-", "--method", "bayesian", "--samples", "2000"],
+            input="\ufeff" + CSV_AGGREGATED,
         )
         self.assertEqual(res_csv.exit_code, 0, res_csv.output)
-        csv_data = self._without_run_at(res_csv.output)
+        csv_data = self._without_run_at(res_csv.stdout)
         self.assertEqual(csv_data["experiment_name"], "stdin")
         self.assertEqual(csv_data["analysis_settings"]["primary_metric"], "conversion_rate")
 
         res_dash_csv = self.runner.invoke(
-            cli, ["analyze", "-", "--samples", "2000"], input=CSV_ROW_LEVEL_CONVERSION
+            cli,
+            ["analyze", "-", "--method", "bayesian", "--samples", "2000"],
+            input=CSV_ROW_LEVEL_CONVERSION,
         )
         self.assertEqual(res_dash_csv.exit_code, 0, res_dash_csv.output)
         self.assertEqual(
@@ -99,10 +103,12 @@ class StdinCliTests(unittest.TestCase):
         )
 
         res_opt_dash_csv = self.runner.invoke(
-            cli, ["analyze", "--input", "-", "--samples", "2000"], input=CSV_AGGREGATED
+            cli,
+            ["analyze", "--input", "-", "--method", "bayesian", "--samples", "2000"],
+            input=CSV_AGGREGATED,
         )
         self.assertEqual(res_opt_dash_csv.exit_code, 0, res_opt_dash_csv.output)
-        self.assertEqual(self._without_run_at(res_opt_dash_csv.output), csv_data)
+        self.assertEqual(self._without_run_at(res_opt_dash_csv.stdout), csv_data)
 
     def test_duration_stdin_csv_and_json_match_file(self):
         with tempfile.TemporaryDirectory() as tmp:

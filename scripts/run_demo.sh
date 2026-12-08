@@ -9,17 +9,17 @@ mkdir -p "$OUT_DIR"
 
 run() { echo "+ ablift $*" >&2; uv run --project "$ROOT_DIR" ablift "$@"; }
 
-run analyze --input "$EX/conversion_multivariant.csv" \
+run analyze --input "$EX/conversion_multivariant.csv" --method bayesian --random-seed 7 \
   --recommend --prob-threshold 0.95 --max-expected-loss 0.001 \
   --output "$OUT_DIR/conversion_bayes_output.json" --report "$OUT_DIR/conversion_bayes_report.md"
 
 run analyze --input "$EX/conversion_multivariant.csv" --method sequential \
   --output "$OUT_DIR/conversion_seq_output.json" --report "$OUT_DIR/conversion_seq_report.md"
 
-run analyze --input "$EX/arpu_bayesian.csv" \
+run analyze --input "$EX/arpu_bayesian.csv" --method bayesian --random-seed 7 \
   --output "$OUT_DIR/arpu_bayes_output.json" --report "$OUT_DIR/arpu_bayes_report.md"
 
-run analyze --input "$EX/arpu_bayesian.xlsx" --sheet Sheet1 \
+run analyze --input "$EX/arpu_bayesian.xlsx" --sheet Sheet1 --method bayesian --random-seed 7 \
   --output "$OUT_DIR/arpu_bayes_xlsx_output.json" --report "$OUT_DIR/arpu_bayes_xlsx_report.md"
 
 run analyze --input "$EX/arpu_sequential.csv" --method sequential \
@@ -42,7 +42,7 @@ run analyze "$EX/latency_rows.csv" --method fixed --primary-metric quantile --qu
 run analyze "$EX/latency_guardrail.json" \
   --output "$OUT_DIR/latency_guardrail_output.json" --report "$OUT_DIR/latency_guardrail_report.md"
 
-run analyze --input "$EX/warehouse_export.csv" \
+run analyze --input "$EX/warehouse_export.csv" --method sequential \
   --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control \
   --output "$OUT_DIR/warehouse_export_output.json" --report "$OUT_DIR/warehouse_export_report.md"
 
