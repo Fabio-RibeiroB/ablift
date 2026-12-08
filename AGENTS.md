@@ -1,6 +1,6 @@
 # Agent Notes
 
-`ablift` is a statistical analysis and planning CLI (Python 3.11+, Click, NumPy) for Bayesian, sequential (mSPRT), and fixed-horizon A/B/n experiments, designed to be called by humans, pipelines, and AI agents.
+`ablift` is a statistical analysis and planning CLI (Python 3.11+, Click, NumPy) for sequential (mSPRT), group-sequential, fixed-horizon, and Bayesian A/B/n experiments plus geo/switchback difference-in-differences (`did`), designed to be called by humans, pipelines, and AI agents.
 
 ## Scope & Product Philosophy
 
@@ -21,13 +21,14 @@
 - `ablift/engine.py` — Analysis orchestration (`analyze`, `validate_analysis_input`, CUPED, settings); re-exports the public names of the modules below
 - `ablift/parsing.py` — Payload parsing and input validation (`parse_payload`, `validate_input`, `compute_input_hash`, `effective_correction`)
 - `ablift/comparison.py`, `ablift/frequentist.py`, `ablift/bayesian.py` — Shared comparison-row helpers (relative lift, zero control); sequential mSPRT, fixed-horizon, SRM, and corrections; Bayesian posteriors and draw summaries
-- `ablift/stratified.py`, `ablift/decision.py` — Stratified subgroup analysis and interaction tests; metric comparisons, guardrails, secondary metrics, A/A checks, and opt-in recommendations
+- `ablift/group_sequential.py` — Lan-DeMets alpha-spending group-sequential boundaries, repeated p-values, and `--state` look history
+- `ablift/stratified.py`, `ablift/decision.py`, `ablift/aa_resampling.py` — Stratified subgroup analysis and interaction tests; metric comparisons, guardrails, secondary metrics, A/A checks, opt-in recommendations, and `--aa-resamples` calibration
 - `ablift/planning.py`, `ablift/power.py` — Sample size, duration, achieved power, and minimum detectable effect planning
 - `ablift/stats.py`, `ablift/models.py` — Statistical primitives, multiple-comparison corrections, and typed data models
 - `ablift/state.py` — Sequential `--state` look tracking, monotonicity/config checks, and running confidence intervals
 - `ablift/bayesian_looks.py` — Bayesian `--state` look ledger behind the `bayesian_repeated_looks` flag
 - `ablift/did.py`, `ablift/did_schema.py` — `ablift did`: difference-in-differences on balanced geo and switchback panels
-- `ablift/connectors.py`, `ablift/table.py` — JSON/CSV/XLSX/stdin ingestion, `--columns` mapping, and row-level aggregation
+- `ablift/connectors.py`, `ablift/table.py`, `ablift/jsonio.py` — JSON/CSV/XLSX/stdin ingestion, `--columns` mapping, row-level aggregation, and strict JSON parsing
 - `ablift/reporting.py`, `ablift/schemas.py` — Markdown report rendering and Draft 2020-12 JSON Schemas
 - `tests/` — Unit, property, reference-implementation (`scipy`/`statsmodels`), schema, and docs guardrail tests
 - `docs/` — Reference documentation and `docs/logo.svg`
@@ -63,7 +64,7 @@ Always use `uv` for Python commands.
 </important>
 
 <important if="you change CLI commands, options, output fields, examples, or the package version">
-- Update `README.md`, `docs/`, and `ablift/schemas.py` in the same change.
+- Update `README.md`, `docs/`, `skills/ablift/`, and `ablift/schemas.py` in the same change.
 - Prove the change on the real CLI, before and after, with `.agents/skills/verify-ablift/SKILL.md`.
 - `tests/test_docs.py` (also a pre-commit hook) fails on undocumented options, documented commands that no longer run, broken links, a stale install line, or drifted README demo output.
 </important>
