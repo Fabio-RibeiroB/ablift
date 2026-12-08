@@ -59,6 +59,10 @@ _METHODS = {"bayesian", "sequential", "fixed", "group-sequential"}
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
 # per array; the default of 50,000 samples is far below this.
 MAX_POSTERIOR_DRAWS = 20_000_000
+# Stratified analysis reports every stratum pair per treatment, so output and run time grow with
+# strata squared. 316 strata and one treatment stay under this, and with the posterior-draw cap
+# above the slowest Bayesian run it allows takes under a minute.
+MAX_INTERACTION_CONTRASTS = 50_000
 # Largest prior pseudo-count (Beta alpha/beta, NIG kappa0/alpha0). A stronger prior swamps any
 # realistic experiment; a symmetric Beta(1e29, 1e29) already ties 4% of its posterior draws.
 MAX_PRIOR_PSEUDO_COUNT = 1e15
@@ -1393,6 +1397,15 @@ def validate_input(inp: AnalysisInput) -> None:
             f"{len(inp.strata)} strata exceeds the {MAX_POSTERIOR_DRAWS:,} posterior-draw "
             f"memory limit; use at most {limit:,}."
         )
+    if inp.strata:
+        n_strata, n_treatments = len(inp.strata), len(inp.variants) - 1
+        contrasts = n_strata * (n_strata - 1) // 2 * n_treatments
+        if contrasts > MAX_INTERACTION_CONTRASTS:
+            raise ValueError(
+                f"{n_strata:,} strata and {n_treatments} treatment(s) give {contrasts:,} pairwise "
+                f"interaction contrasts, over the limit of {MAX_INTERACTION_CONTRASTS:,}. Merge "
+                "strata into fewer, broader groups; a --stratum-column needs few distinct values."
+            )
 
     if inp.method not in _METHODS:
         raise ValueError("method must be 'bayesian', 'sequential', 'fixed', or 'group-sequential'.")

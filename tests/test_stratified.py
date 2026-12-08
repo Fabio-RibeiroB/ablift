@@ -1070,5 +1070,16 @@ class ZeroVarianceStratumContrastTests(unittest.TestCase):
         self.assertIn("'bot'", contrast["null_reason"])
 
 
+def test_too_many_interaction_contrasts_is_a_clean_error():
+    # 317 strata x 1 treatment give 50,086 pairwise contrasts, just over the limit.
+    spec = [(f"s{i}", 1000, 50, 1000, 55) for i in range(317)]
+    for method in ("fixed", "sequential", "bayesian"):
+        payload = _conv_strata_payload(method=method, strata_spec=spec, samples=1000)
+        res = CliRunner().invoke(cli, ["analyze", "-"], input=json.dumps(payload))
+        assert res.exit_code == 1, (method, res.output)
+        assert "50,086 pairwise interaction contrasts" in res.output
+        assert "over the limit of 50,000" in res.output
+
+
 if __name__ == "__main__":
     unittest.main()

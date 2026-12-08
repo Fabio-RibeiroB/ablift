@@ -10,6 +10,7 @@ import numpy as np
 
 from .bayesian import sample_mean_posterior_from_moments
 from .models import DEFAULT_MAX_EXPECTED_LOSS, DEFAULT_MAX_RELATIVE_EXPECTED_LOSS
+from .parsing import MAX_POSTERIOR_DRAWS
 from .stats import check_alpha_floor, default_sequential_tau, normal_sf
 
 
@@ -358,7 +359,9 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
 MAX_PLAN_DAYS = 36_500
 
 
-def _validate_bayesian_targets(prob_threshold: float, assurance_target: float, max_days: int):
+def _validate_bayesian_targets(
+    prob_threshold: float, assurance_target: float, max_days: int, sims: int, posterior_draws: int
+):
     """Reject Bayesian plan knobs no plan can honour, with ``analyze``'s message and exit code."""
     for name, value in (("prob_threshold", prob_threshold), ("assurance_target", assurance_target)):
         if isinstance(value, bool) or not math.isfinite(value) or not 0 < value < 1:
@@ -367,6 +370,13 @@ def _validate_bayesian_targets(prob_threshold: float, assurance_target: float, m
         raise ValueError("max_days must be at least 1.")
     if max_days > MAX_PLAN_DAYS:
         raise ValueError(f"max_days must be at most {MAX_PLAN_DAYS:,} (100 years), got {max_days}.")
+    # Each simulated day holds two (sims, posterior_draws) float64 arrays at once.
+    if sims * posterior_draws > MAX_POSTERIOR_DRAWS:
+        raise ValueError(
+            f"sims x posterior_draws = {sims * posterior_draws:,} is over the limit of "
+            f"{MAX_POSTERIOR_DRAWS:,} simulated posterior draws; lower sims or posterior_draws "
+            "(the defaults, 300 and 2,000, use 600,000)."
+        )
 
 
 def _validate_cuped_r_squared(cuped_r_squared: float) -> float:
@@ -828,7 +838,7 @@ def bayesian_duration_conversion(
     absolute_mde: float | None = None,
     cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
-    _validate_bayesian_targets(prob_threshold, assurance_target, max_days)
+    _validate_bayesian_targets(prob_threshold, assurance_target, max_days, sims, posterior_draws)
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     vf, scaled = _variance_factor(r2, cluster_design)
@@ -1171,7 +1181,7 @@ def bayesian_duration_arpu(
     cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Simulation-based Bayesian assurance for ARPU using the Normal-Inverse-Gamma posterior."""
-    _validate_bayesian_targets(prob_threshold, assurance_target, max_days)
+    _validate_bayesian_targets(prob_threshold, assurance_target, max_days, sims, posterior_draws)
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     mu_control, mu_treatment, _, sd = _arpu_effect(
