@@ -117,12 +117,30 @@ def test_day_search_matches_linear_scan_with_few_evaluations(target_day):
     days = list(range(1, 366))
     calls = []
 
-    def assurance(day: int) -> float:
+    def ships(day: int) -> int:
         calls.append(day)
-        return 0.9 if day >= target_day else 0.1
+        return 90 if day >= target_day else 10
 
-    assert _first_day_reaching(0.8, days, assurance) == (target_day, 0.9)
-    assert len(calls) <= 2 * 9 + 2  # O(log2 365), not 365
+    found = _first_day_reaching(0.8, days, ships, 100)
+    assert found is not None
+    assert (found[0], found[1].estimate) == (target_day, 0.9)
+    assert len(set(calls)) <= 2 * 9 + 2  # O(log2 365) days, not 365
+
+
+def test_day_search_refines_a_near_tie_instead_of_trusting_one_batch():
+    # Issue #286: day 4 sits just under the target. One batch of 300 sims (SE ~0.023) puts
+    # it over the target about 30% of the time; the refined search must not stop there.
+    truth = {3: 0.60, 4: 0.785, 5: 0.87}
+    picked = []
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        found = _first_day_reaching(
+            0.8, [3, 4, 5], lambda day, rng=rng: int(rng.binomial(300, truth[day])), 300
+        )
+        assert found is not None
+        picked.append(found[0])
+        assert found[1].estimate - 3 * found[1].mc_se >= 0.8 or found[1].mc_se < 0.005
+    assert set(picked) == {5}
 
 
 def test_vectorised_nig_draws_match_scalar_distribution():

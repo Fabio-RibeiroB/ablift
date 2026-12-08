@@ -49,7 +49,7 @@ Methods (there is no default: pass `--method` or a `method` input field, otherwi
 - `sequential`: smallest sample size at which the always-valid mSPRT test reaches the target power for every treatment arm. This is a conservative upper bound, since the test may stop earlier if the true effect exceeds the MDE. Diagnostics include `fixed_horizon_n_per_variant` and `sequential_inflation` (typically about 2x).
 - `fixed`: classic fixed-horizon sample size (two-proportion z test for `conversion_rate`, two-sample z test for `arpu`). Only valid if you analyze once. The output reports `"method": "fixed_horizon"`.
 - `group-sequential`: the maximum sample size of a group-sequential test with `--looks` equally spaced looks (default 5) and a `--spending` function (`obrien-fleming`, the default, or `pocock`): solved for the power of the statistic `analyze` uses. For `arpu` that is the fixed-horizon size times the inflation factor `R` of Jennison & Turnbull (2000, chapter 2), the ratio of the squared drifts at which the boundaries and a single look reach the target power. For `conversion_rate` the analysis standard error is the larger of the pooled null and the unpooled one, so the size is solved for that statistic directly (as the `sequential` plan is): with a skewed split or a large lift, the two-proportion plan scaled by `R` would fall short of the power asked for. Pass the plan's `n_total` to `analyze --method group-sequential --max-n-total`. Diagnostics include `fixed_horizon_n_per_variant`, `fixed_horizon_n_total`, `group_sequential_inflation` (`n_total` over the fixed-horizon `n_total`: 1.025 for five O'Brien-Fleming looks, 1.21 for Pocock, at `alpha` 0.05 and 80% power with an equal split), the `critical_values` of the equally spaced looks, and `expected_n_total_at_mde`, the visitors used on average when the true effect is the MDE, since the test stops at the first crossing. See [Group-sequential tests](methods.md#group-sequential-tests).
-- `bayesian`: simulation-based assurance, the probability of reaching the Bayesian decision thresholds within `--max-days`. Simulations are vectorised and the earliest qualifying day is found by doubling then bisecting, so even a 365-day horizon plans in about a second (Beta-Binomial for unadjusted `conversion_rate`, Normal-Inverse-Gamma for `arpu` and for `conversion_rate` when `--cuped-r-squared > 0` or the plan is [cluster-randomized](#cluster-randomized-plans)).
+- `bayesian`: simulation-based assurance, the probability of reaching the Bayesian decision thresholds within `--max-days`. Simulations are vectorised and the earliest qualifying day is found by doubling then bisecting, so a plan takes a few seconds even over a 365-day horizon; see [Monte Carlo error](#monte-carlo-error-of-bayesian-assurance) (Beta-Binomial for unadjusted `conversion_rate`, Normal-Inverse-Gamma for `arpu` and for `conversion_rate` when `--cuped-r-squared > 0` or the plan is [cluster-randomized](#cluster-randomized-plans)).
 
 `sequential`, `fixed` and `group-sequential` apply a Bonferroni correction across `n_variants - 1` comparisons.
 
@@ -81,7 +81,18 @@ metric,method,baseline_mean,baseline_sd,relative_mde,daily_traffic,n_variants,al
 arpu,sequential,12.5,25.0,0.05,50000,2,0.05,0.8
 ```
 
-### Whole weeks
+### Monte Carlo error of Bayesian assurance
+
+A Bayesian plan estimates assurance by simulating experiments, so each estimate carries Monte Carlo error. `duration` simulates 300 experiments for each day the search checks. When that estimate is within 3 standard errors of `--assurance-target`, it simulates more experiments, doubling the total each time, until the estimate is 3 standard errors clear of the target or 9,600 experiments have run. Days far from the target cost one batch. Only days near the target cost more, so most plans take about a second and a plan whose boundary falls between two days can take a few seconds.
+
+The output reports the selected day's precision next to `diagnostics.assurance_at_selected_day`:
+
+- `diagnostics.assurance_mc_se` is the Monte Carlo standard error of that estimate, $\sqrt{a(1-a)/n}$.
+- `diagnostics.assurance_sims_at_selected_day` is $n$, the number of simulated experiments behind it.
+
+Both are `null` when no day within `--max-days` reaches the target. The selected day either clears the target by at least 3 standard errors or ran 9,600 experiments. At 9,600 experiments the standard error is at most about 0.004 for a target near 0.8. A day whose true assurance is that close to the target can land on either side of it, so read the plan as meeting the target within about $\pm 2$ `assurance_mc_se`.
+
+## Whole weeks
 
 Traffic and conversion usually differ by day of the week. A 31-day test samples three weekdays five times and the other four only four times, which tilts the estimate toward those three days, so the usual practice is to run complete weeks, and at least one (Kohavi, Longbotham, Sommerfield & Henne 2009; Kohavi, Tang & Xu 2020, ch. 2). Beside the exact `estimated_days`, which is unchanged, `duration` reports `recommended_weeks` (`estimated_days` rounded up to whole weeks, at least 1) and `recommended_days` (`7 * recommended_weeks`); both are `null` when a Bayesian plan finds no day within `--max-days`. When `estimated_days` is under 7, `diagnostics.weekly_cycle_note` says the sample size is reached before a full weekly cycle.
 
