@@ -1316,8 +1316,8 @@ def did(
 EXAMPLE_INPUT_EPILOG = """\b
 Examples:
   ablift example-input | ablift analyze -
-  ablift example-input duration | ablift duration --input -
-  ablift example-input srm | ablift srm --input -
+  ablift example-input duration | ablift duration -
+  ablift example-input srm | ablift srm -
   ablift example-input did | ablift did -
 """
 
