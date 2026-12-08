@@ -734,6 +734,22 @@ def analyze(
         raise click.UsageError("--validate-only cannot be combined with --aa.")
     if validate_only and report_path is not None:
         raise click.UsageError("--validate-only cannot be combined with --report.")
+    if validate_only:
+        wants_recommendation = [
+            flag
+            for flag, given in (
+                ("--recommend", recommend is True),
+                ("--prob-threshold", prob_threshold is not None),
+                ("--max-expected-loss", max_expected_loss is not None),
+                ("--max-relative-expected-loss", max_relative_expected_loss is not None),
+            )
+            if given
+        ]
+        if wants_recommendation:
+            raise click.UsageError(
+                f"--validate-only cannot be combined with {', '.join(wants_recommendation)}: "
+                "it runs no inference, so it makes no recommendation."
+            )
     if aa:
         aa_conflicts: list[str] = []
         if state_path is not None:

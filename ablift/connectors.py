@@ -661,6 +661,34 @@ def _repeated_names(table: Table, variant_col: str | None = None) -> list[str]:
     return sorted(name for name, count in zip(names, counts.tolist(), strict=True) if count > 1)
 
 
+def _reject_trimmed_label_clashes(table: Table, cols: Sequence[str | None]) -> None:
+    """Raise when distinct labels in ``cols`` differ only by surrounding whitespace.
+
+    Labels are trimmed, so ``'control'`` and ``'control '`` repeat one label; without this the
+    repeat is blamed on the table's layout.
+    """
+    clashes: list[str] = []
+    for col in cols:
+        column = None if col is None else table.columns[col]
+        if not isinstance(column, Factor):
+            continue
+        raw_by_label: dict[str, dict[str, None]] = {}
+        for value in column.distinct:
+            if value is not None:
+                raw_by_label.setdefault(variant_name(value), {})[str(value)] = None
+        clashes += [
+            f"{', '.join(map(repr, raw))} in column {col!r}"
+            for label, raw in raw_by_label.items()
+            if label and len(raw) > 1
+        ]
+    if clashes:
+        raise ValueError(
+            f"Labels {'; '.join(clashes)} differ only by surrounding whitespace, which ablift "
+            "trims, so they repeat one variant or stratum. Rename them if they are different "
+            "groups, or combine their rows if they are the same."
+        )
+
+
 def _repeated_stratum_variant_pairs(
     table: Table, stratum_col: str, variant_col: str
 ) -> list[tuple[str, str]]:
@@ -733,6 +761,7 @@ def detect_input_shape(
         data_cols = [c for c in other_cols if c != control_col]
         if len(data_cols) == 3:
             return "row_level"
+        _reject_trimmed_label_clashes(table, [variant_col, stratum_col])
         if stratum_col is not None:
             pairs = _repeated_stratum_variant_pairs(table, stratum_col, variant_col)
             pair_desc = ", ".join(f"({s}, {v})" for s, v in pairs)
@@ -769,6 +798,7 @@ def detect_input_shape(
     data_cols = [c for c in other_cols if c != control_col and c not in cov_set]
     if len(data_cols) <= 2:
         return "row_level"
+    _reject_trimmed_label_clashes(table, [variant_col, stratum_col])
     if stratum_col is not None:
         pairs = _repeated_stratum_variant_pairs(table, stratum_col, variant_col)
         pair_desc = ", ".join(f"({s}, {v})" for s, v in pairs)
@@ -2271,6 +2301,7 @@ def _build_payload_from_mapped(
         payload["input_interpretation"]["unit_checks"] = checks
         return payload
     stratum_col = mapping.roles.get("stratum")
+    _reject_trimmed_label_clashes(table, [mapping.roles["variant"], stratum_col])
     if stratum_col is not None:
         repeated_pairs = _repeated_stratum_variant_pairs(
             table, stratum_col, mapping.roles["variant"]

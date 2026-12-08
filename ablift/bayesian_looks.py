@@ -155,11 +155,21 @@ def _validate(data: Any, path: str) -> None:
 
     if not isinstance(data, dict):
         raise fail("it must hold a JSON object.")
-    if data.get("method") != BAYESIAN:
-        raise fail(
-            "it records a sequential or group-sequential test; analyze it with that method, or "
-            "start a new state file."
-        )
+    method = data.get("method")
+    if method != BAYESIAN:
+        if method is None and "treatments" in data:
+            method = "sequential"  # sequential state files carry no method field
+        if method in ("sequential", "group-sequential"):
+            raise fail(
+                f"it records a {method} test; analyze it with --method {method}, or start a "
+                "new state file."
+            )
+        if "method" not in data:
+            raise fail(
+                'it has no "method" field. A Bayesian state file records "method": '
+                '"bayesian"; restore that field, or start a new state file.'
+            )
+        raise fail(f'"method" is {method!r}, not "bayesian"; start a new state file.')
     version = data.get("state_schema_version")
     if version != STATE_SCHEMA_VERSION:
         raise fail(

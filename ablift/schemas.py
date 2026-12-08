@@ -1089,8 +1089,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "(without CUPED)."
                 ),
                 "properties": {
-                    "alpha_prior": {"type": "number", "exclusiveMinimum": 0},
-                    "beta_prior": {"type": "number", "exclusiveMinimum": 0},
+                    "alpha_prior": {"type": "number", "exclusiveMinimum": 0, "maximum": 1e15},
+                    "beta_prior": {"type": "number", "exclusiveMinimum": 0, "maximum": 1e15},
                 },
                 "required": ["alpha_prior", "beta_prior"],
                 "additionalProperties": False,
@@ -1103,8 +1103,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
                 "properties": {
                     "mu0": {"type": "number"},
-                    "kappa0": {"type": "number", "exclusiveMinimum": 0},
-                    "alpha0": {"type": "number", "exclusiveMinimum": 0},
+                    "kappa0": {"type": "number", "exclusiveMinimum": 0, "maximum": 1e15},
+                    "alpha0": {"type": "number", "exclusiveMinimum": 0, "maximum": 1e15},
                     "beta0": {"type": "number", "exclusiveMinimum": 0},
                 },
                 "required": ["mu0", "kappa0", "alpha0", "beta0"],
@@ -1186,7 +1186,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
             "quantile": _QUANTILE_LEVEL_INPUT,
             "alpha": {
                 "type": ["number", "null"],
-                "exclusiveMinimum": 0,
+                "minimum": 1e-10,
                 "exclusiveMaximum": 1,
                 "default": 0.05,
                 "description": (
@@ -2717,7 +2717,7 @@ def build_duration_input_schema() -> dict[str, Any]:
             },
             "alpha": {
                 "type": "number",
-                "exclusiveMinimum": 0,
+                "minimum": 1e-10,
                 "exclusiveMaximum": 1,
                 "default": 0.05,
                 "description": (
