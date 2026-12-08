@@ -85,6 +85,25 @@ def _period_keys(labels: Sequence[str]) -> list[Any]:
     )
 
 
+def _pre_period_times(labels: Sequence[str]) -> np.ndarray:
+    """Centered times of the pre-periods, in units of their average spacing.
+
+    Evenly spaced periods get 0, 1, 2, ... (centered) as they always have; uneven ones keep
+    their real gaps, so a slope is per average pre-period step either way.
+    """
+    keys = _period_keys(labels)
+    elapsed = np.array(
+        [(k - keys[0]).total_seconds() if isinstance(k, datetime) else k - keys[0] for k in keys],
+        dtype=float,
+    )
+    steps = np.diff(elapsed)
+    n = len(labels)
+    if np.allclose(steps, steps[0], rtol=1e-9, atol=0.0):
+        return np.arange(n) - (n - 1) / 2.0
+    time = elapsed * ((n - 1) / elapsed[-1])
+    return time - time.mean()
+
+
 def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -> Panel:
     """Validate long-format rows (one per unit and period) into a balanced ``Panel``."""
     if not rows:
@@ -342,7 +361,7 @@ def _pre_trend(panel: Panel, alpha: float) -> dict[str, Any]:
     raw = panel.outcome[:, :start]
     y = raw - raw[:, :1]
     rounding = _EPS * (float(np.abs(raw).max()) + 64.0 * float(np.abs(y).max()))
-    time = np.arange(start) - (start - 1) / 2.0
+    time = _pre_period_times(panel.periods[:start])
     slopes = y @ time / float(time @ time)
     groups = [slopes[ever], slopes[~ever]]
     difference = float(groups[0].mean() - groups[1].mean())

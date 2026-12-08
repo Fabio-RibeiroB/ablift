@@ -168,8 +168,9 @@ def test_miscalibrated_analysis_is_caught(tmp_path):
     """An analysis that understates its standard error by a third flags far more than alpha."""
     inp, rows, build, seed = _load(_conversion_csv(tmp_path))
 
-    def overconfident(table):
-        result = analyze(parse_payload(split_resample_seed(build(table))[0]), aa_mode=True)
+    def overconfident(table, seed):
+        payload = split_resample_seed({**build(table), "random_seed": seed})[0]
+        result = analyze(parse_payload(payload), aa_mode=True)
         comps = []
         for c in result.comparisons:
             assert c.test_statistic is not None

@@ -93,12 +93,14 @@ def evaluate_aa_check(result: AnalysisResult, inp: AnalysisInput) -> dict[str, A
     covariate_balanced: bool | None = (
         not bool(cuped.get("covariate_imbalanced")) if isinstance(cuped, dict) else None
     )
-    if inp.method in {"fixed", "sequential"}:
+    if inp.method in {"fixed", "sequential", "group-sequential"}:
         flagged_variants = [c.treatment for c in result.comparisons if c.significant]
-    else:
+    elif inp.method == "bayesian":
         flagged_variants = [
             c.treatment for c in result.comparisons if _is_bayesian_aa_flagged(c, inp.alpha)
         ]
+    else:
+        raise ValueError(f"No A/A check is defined for method {inp.method!r}.")
     unit_checks = inp.input_interpretation.get("unit_checks")
     unit_flags = _unit_risk_flags(inp.input_interpretation)
     unit_checks_passed: bool | None = (not unit_flags) if isinstance(unit_checks, dict) else None

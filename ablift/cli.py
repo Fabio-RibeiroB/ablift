@@ -996,8 +996,11 @@ def analyze(
                     result,
                     inp,
                     rows,
-                    lambda table: run_analysis(
-                        parse_payload(split_resample_seed(build(table))[0]), aa_mode=True
+                    lambda table, seed: run_analysis(
+                        parse_payload(
+                            split_resample_seed({**build(table), "random_seed": seed})[0]
+                        ),
+                        aa_mode=True,
                     ),
                     resamples=aa_resamples,
                     seed=aa_seed,

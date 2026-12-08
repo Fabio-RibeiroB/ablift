@@ -256,7 +256,7 @@ def _reason(comparisons: list[dict[str, Any]], resamples: int, alpha: float, met
 
 def resample_aa(
     rows: Rows,
-    analyze_rows: Callable[[Rows], AnalysisResult],
+    analyze_rows: Callable[[Rows, int], AnalysisResult],
     inp: AnalysisInput,
     *,
     resamples: int,
@@ -268,7 +268,10 @@ def resample_aa(
     rows into arms of fixed sizes from the expected split (complete randomization). The arm
     labels stay in place, in the original arm order, and the outcome rows move, so every arm
     keeps its name, order and control flag, and a control inferred from that order stays the
-    control. ``analyze_rows`` must run the configured analysis with ``aa_mode`` on.
+    control. ``analyze_rows(rows, seed)`` must run the configured analysis with ``aa_mode``
+    on, seeding its own draws (posterior samples, bootstrap, CUPED folds) with ``seed``: each
+    resample gets a distinct seed derived from ``seed``, so their Monte Carlo draws are
+    independent.
     """
     check_resample_input(inp)
     table = Table.from_rows(rows)
@@ -307,6 +310,9 @@ def resample_aa(
     arm_columns = {key: table.columns[key].subset(labels) for key in arm_cols}
 
     rng = np.random.default_rng(seed)
+    analysis_seeds = [
+        int(child.generate_state(1)[0]) for child in np.random.SeedSequence(seed).spawn(resamples)
+    ]
     control = next(v.name for v in inp.variants if v.is_control)
     treatments = [v.name for v in inp.variants if not v.is_control]
     p_values = np.empty((resamples, len(treatments)))
@@ -317,7 +323,9 @@ def resample_aa(
             key: arm_columns[key] if key in arm_columns else col.subset(order)
             for key, col in table.columns.items()
         }
-        result = analyze_rows(Table(columns, table.n_rows, table.roles, table.row_numbers))
+        result = analyze_rows(
+            Table(columns, table.n_rows, table.roles, table.row_numbers), analysis_seeds[i]
+        )
         by_treatment = {c.treatment: c for c in result.comparisons}
         p_values[i] = [null_p_value(by_treatment[t]) for t in treatments]
         assert result.aa_check is not None
@@ -355,7 +363,7 @@ def attach_aa_resampling(
     result: AnalysisResult,
     inp: AnalysisInput,
     rows: Rows,
-    analyze_rows: Callable[[Rows], AnalysisResult],
+    analyze_rows: Callable[[Rows, int], AnalysisResult],
     *,
     resamples: int,
     seed: int,
