@@ -2770,10 +2770,10 @@ def build_duration_input_schema() -> dict[str, Any]:
             "max_expected_loss": {
                 "type": "number",
                 "minimum": 0,
-                "default": 0.001,
                 "description": (
                     "Bayesian absolute expected-loss threshold in metric units (bayesian "
-                    "method only; not with max_relative_expected_loss)."
+                    "method only; not with max_relative_expected_loss; defaults to 0.001 for "
+                    "unclustered conversion_rate when neither expected-loss field is set)."
                 ),
             },
             "max_relative_expected_loss": {
@@ -2781,7 +2781,8 @@ def build_duration_input_schema() -> dict[str, Any]:
                 "minimum": 0,
                 "description": (
                     "Bayesian expected-loss threshold as a fraction of |baseline| (bayesian "
-                    "method only; not with max_expected_loss)."
+                    "method only; not with max_expected_loss; defaults to 0.01 for arpu and "
+                    "clustered ratio plans when neither expected-loss field is set)."
                 ),
             },
             "assurance_target": {

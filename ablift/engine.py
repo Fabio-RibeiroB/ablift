@@ -493,6 +493,14 @@ def _analyze(
     sequential_taus = (
         history.sequential_taus() if history is not None and inp.method == "sequential" else None
     )
+    bayesian_draws: dict[str, np.ndarray] | None = (
+        {}
+        if inp.method == "bayesian"
+        and inp.decision_policy.enabled
+        and not aa_mode
+        and len(treatments) > 1
+        else None
+    )
     comparisons, bayesian_arms = _run_metric_comparisons(
         inp,
         control,
@@ -500,6 +508,7 @@ def _analyze(
         cuped_arms=cuped_arms,
         sequential_taus=sequential_taus,
         critical_values=group_sequential.critical_values if group_sequential else None,
+        bayesian_draws_out=bayesian_draws,
     )
     group_sequential_state: dict[str, Any] | None = None
     if group_sequential is not None:
@@ -533,6 +542,7 @@ def _analyze(
             stratified=stratified_result,
             cuped=cuped_diag,
             state_compromised=history is not None and history.compromised,
+            bayesian_draws=bayesian_draws,
         )
     )
 

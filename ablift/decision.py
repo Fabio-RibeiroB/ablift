@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .bayesian import _draw_bayesian_samples, _summarize_bayesian_draws
+from .bayesian import (
+    _draw_bayesian_samples,
+    _subset_multi_arm_expected_loss,
+    _summarize_bayesian_draws,
+)
 from .comparison import (
     _control_mean_is_zero,
     _ratio_mean_and_var,
@@ -181,6 +185,7 @@ def _run_metric_comparisons(
     sequential_taus: TauPins | None = None,
     default_tau: DefaultTau = default_sequential_tau,
     critical_values: dict[str, float] | None = None,
+    bayesian_draws_out: dict[str, np.ndarray] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary] | None]:
     if inp.method == "bayesian":
         rates, draws, control_denom_draws = _draw_bayesian_samples(
@@ -197,6 +202,7 @@ def _run_metric_comparisons(
             control_denom_draws=control_denom_draws,
             rope=inp.rope,
             relative_rope=inp.relative_rope,
+            snapped_draws_out=bayesian_draws_out,
         )
     return (
         _frequentist_comparisons(
@@ -944,6 +950,7 @@ def recommend(
     stratified: StratifiedResult | None = None,
     cuped: dict[str, Any] | None = None,
     state_compromised: bool = False,
+    bayesian_draws: dict[str, np.ndarray] | None = None,
 ) -> Recommendation | None:
     """``decision_e_values``: the e-values the sequential verdicts were decided on, when they
     are not each comparison's own (the running maxima of a ``--state`` history).
@@ -961,6 +968,7 @@ def recommend(
         stratified=stratified,
         cuped=cuped,
         state_compromised=state_compromised,
+        bayesian_draws=bayesian_draws,
     )
     if rec is not None and inp.variants:
         control_arm, _ = _split_arms(inp.variants)
@@ -983,6 +991,7 @@ def _recommend(
     stratified: StratifiedResult | None = None,
     cuped: dict[str, Any] | None = None,
     state_compromised: bool = False,
+    bayesian_draws: dict[str, np.ndarray] | None = None,
 ) -> Recommendation | None:
     if not inp.decision_policy.enabled:
         return None
@@ -1177,12 +1186,39 @@ def _recommend(
             and loss_threshold is not None
             and c.expected_loss <= loss_threshold
         ]
+        # Measure multi-arm regret only against arms that themselves pass the pairwise bar
+        # (plus control), so a tiny noisy arm cannot block a clear winner (#305). For a single
+        # pairwise winner (including all 2-arm A/B tests), regret against {control, candidate}
+        # is identically its pairwise expected_loss.
+        candidate_losses: dict[str, float | None] = {}
+        if len(pairwise_winners) == 1:
+            only = pairwise_winners[0]
+            candidate_losses[only.treatment] = only.expected_loss
+        elif len(pairwise_winners) == len(comparisons):
+            for c in pairwise_winners:
+                candidate_losses[c.treatment] = c.multi_arm_expected_loss
+        elif len(pairwise_winners) >= 2:
+            if (
+                bayesian_draws is not None
+                and control_arm.name in bayesian_draws
+                and all(c.treatment in bayesian_draws for c in pairwise_winners)
+            ):
+                candidate_losses.update(
+                    _subset_multi_arm_expected_loss(
+                        bayesian_draws,
+                        control_arm.name,
+                        [c.treatment for c in pairwise_winners],
+                    )
+                )
+            else:
+                for c in pairwise_winners:
+                    candidate_losses[c.treatment] = c.multi_arm_expected_loss
+
         stat_winners = [
             c
             for c in pairwise_winners
-            if len(eligible) <= 1
-            or c.multi_arm_expected_loss is None
-            or (loss_threshold is not None and c.multi_arm_expected_loss <= loss_threshold)
+            if (loss := candidate_losses.get(c.treatment)) is None
+            or (loss_threshold is not None and loss <= loss_threshold)
         ]
         if rope_ctx is None:
             qualifying_winners = stat_winners
@@ -1198,9 +1234,13 @@ def _recommend(
             ordered_winners = sorted(
                 qualifying_winners,
                 key=lambda x: (
-                    x.multi_arm_expected_loss
-                    if x.multi_arm_expected_loss is not None
-                    else (x.expected_loss if x.expected_loss is not None else float("inf")),
+                    candidate_losses[x.treatment]
+                    if candidate_losses.get(x.treatment) is not None
+                    else (
+                        x.multi_arm_expected_loss
+                        if x.multi_arm_expected_loss is not None
+                        else (x.expected_loss if x.expected_loss is not None else float("inf"))
+                    ),
                     -(x.probability_beats_control or 0.0),
                     -x.absolute_lift,
                 ),
