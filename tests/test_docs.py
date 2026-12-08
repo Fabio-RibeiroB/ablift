@@ -25,6 +25,10 @@ from ablift.cli import cli
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 DOC_FILES = [README, *sorted((ROOT / "docs").glob("*.md"))]
+SKILL_DIR = ROOT / "skills" / "ablift"
+SKILL = SKILL_DIR / "SKILL.md"
+SKILL_FILES = [SKILL, *sorted((SKILL_DIR / "references").glob("*.md"))]
+SKILL_CORE_MAX_WORDS = 1_500
 SKIP_MARKER = "<!-- docs-test: skip -->"
 
 
@@ -147,12 +151,15 @@ def test_duration_planning_bounds_are_documented_for_users_and_agents() -> None:
     from ablift.planning import MAX_PLAN_DAYS
 
     cap = f"{MAX_PLAN_DAYS:,}"
-    for path in [ROOT / "skills" / "ablift" / "SKILL.md", ROOT / "docs" / "duration.md"]:
-        text = path.read_text(encoding="utf-8")
+    for name, paths in [
+        ("skills/ablift", SKILL_FILES),
+        ("docs/duration.md", [ROOT / "docs" / "duration.md"]),
+    ]:
+        text = "\n".join(p.read_text(encoding="utf-8") for p in paths)
         for fact in ("--prob-threshold", "--assurance-target", "(0, 1)", "2 visitors per arm"):
-            assert fact in text, f"{path.relative_to(ROOT)} does not state {fact!r}"
+            assert fact in text, f"{name} does not state {fact!r}"
         assert cap in text or str(MAX_PLAN_DAYS) in text, (
-            f"{path.relative_to(ROOT)} does not state the {cap}-day --max-days cap"
+            f"{name} does not state the {cap}-day --max-days cap"
         )
 
 
@@ -183,7 +190,7 @@ def test_readme_links_work_on_pypi() -> None:
 
 def test_links_and_anchors_resolve() -> None:
     broken = []
-    for path in [*DOC_FILES, ROOT / "skills" / "ablift" / "SKILL.md"]:
+    for path in [*DOC_FILES, *SKILL_FILES]:
         for target in re.findall(r"\]\(([^)\s]+)\)", path.read_text(encoding="utf-8")):
             local = REPO_URL.match(target)
             if not local and re.match(r"https?://|mailto:", target):
@@ -201,6 +208,37 @@ def test_links_and_anchors_resolve() -> None:
                 if anchor not in {_slug(h) for h in headings}:
                     broken.append(f"{path.relative_to(ROOT)}: {target} (missing heading)")
     assert not broken, "Broken links:\n" + "\n".join(broken)
+
+
+def test_skill_is_lean_and_works_offline() -> None:
+    """SKILL.md routes to local references, so an installed copy needs no network and no main."""
+    core = SKILL.read_text(encoding="utf-8")
+    words = len(core.split())
+    assert words <= SKILL_CORE_MAX_WORDS, (
+        f"SKILL.md is {words} words; move branch-specific guidance into references/ and route to it"
+    )
+    linked = set(re.findall(r"\]\((references/[^)#\s]+)\)", core))
+    unrouted = [p.name for p in SKILL_FILES[1:] if f"references/{p.name}" not in linked]
+    assert not unrouted, f"SKILL.md never routes to these references: {unrouted}"
+    remote = [
+        f"{p.relative_to(ROOT)}: {url}"
+        for p in SKILL_FILES
+        for url in re.findall(r"https?://\S+", p.read_text(encoding="utf-8"))
+    ]
+    assert not remote, "The skill must work offline; use a local reference instead:\n" + "\n".join(
+        remote
+    )
+
+
+def test_readme_installs_every_skill_file() -> None:
+    install = README.read_text(encoding="utf-8").split("### Give it to your agent", 1)[1]
+    install = install.split("\n## ", 1)[0]
+    missing = [
+        str(p.relative_to(SKILL_DIR))
+        for p in SKILL_FILES
+        if str(p.relative_to(SKILL_DIR)) not in install
+    ]
+    assert not missing, f"README skill install does not fetch: {missing}"
 
 
 def test_every_docs_page_is_linked_from_readme() -> None:
@@ -303,9 +341,6 @@ def test_release_pins_readme_links_to_the_tag() -> None:
     assert pin_step < workflow.index("uv build"), "pin the README before building"
 
 
-SKILL = ROOT / "skills" / "ablift" / "SKILL.md"
-
-
 def test_state_lock_file_is_on_every_agent_surface() -> None:
     """`--state` leaves a hidden file behind, so agents must be told it is expected."""
     from ablift.schemas import (
@@ -314,8 +349,9 @@ def test_state_lock_file_is_on_every_agent_surface() -> None:
         build_sequential_state_schema,
     )
 
-    for path in [ROOT / "docs" / "agents.md", ROOT / "docs" / "methods.md", SKILL]:
+    for path in [ROOT / "docs" / "agents.md", ROOT / "docs" / "methods.md"]:
         assert ".<name>.lock" in path.read_text(encoding="utf-8"), path.name
+    assert any(".<name>.lock" in p.read_text(encoding="utf-8") for p in SKILL_FILES)
     for build in (
         build_sequential_state_schema,
         build_group_sequential_state_schema,
