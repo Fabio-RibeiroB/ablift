@@ -378,7 +378,6 @@ class RopeBehaviorTests(unittest.TestCase):
         for rope, expected in (
             ((-0.1, 0.1), (0.0, 1.0, 0.0)),
             ((0.0, 0.1), (0.0, 1.0, 0.0)),
-            ((0.1, 0.2), (1.0, 0.0, 0.0)),
         ):
             comp = analyze(
                 AnalysisInput(
@@ -386,6 +385,47 @@ class RopeBehaviorTests(unittest.TestCase):
                     method="bayesian",
                     primary_metric="arpu",
                     variants=zero_var,
+                    rope=rope,
+                    samples=2000,
+                    random_seed=7,
+                )
+            ).comparisons[0]
+            self.assertEqual(
+                (
+                    comp.probability_below_rope,
+                    comp.probability_in_rope,
+                    comp.probability_above_rope,
+                ),
+                expected,
+            )
+
+        # Zero-variance negative lift (diff == -1.0): below ROPE and inclusive lower endpoint
+        zero_var_neg = [
+            VariantInput(
+                name="control",
+                visitors=50,
+                revenue_sum=50.0,
+                revenue_sum_squares=50.0,
+                is_control=True,
+            ),
+            VariantInput(
+                name="t",
+                visitors=50,
+                revenue_sum=0.0,
+                revenue_sum_squares=0.0,
+                is_control=False,
+            ),
+        ]
+        for rope, expected in (
+            ((-0.5, 0.5), (1.0, 0.0, 0.0)),
+            ((-1.0, 0.5), (0.0, 1.0, 0.0)),
+        ):
+            comp = analyze(
+                AnalysisInput(
+                    experiment_name="rope_zero_neg",
+                    method="bayesian",
+                    primary_metric="arpu",
+                    variants=zero_var_neg,
                     rope=rope,
                     samples=2000,
                     random_seed=7,
@@ -625,15 +665,39 @@ class ValidationAndHashTests(unittest.TestCase):
                     )
                 )
 
-        for bad_rope in ((0.02, 0.01), (float("nan"), 0.1)):
-            with self.assertRaises(ValueError):
+        for bad_rope in (
+            (0.02, 0.01),
+            (float("nan"), 0.1),
+            (-0.05, -0.01),
+            (-0.05, 0.0),
+            (0.01, 0.05),
+        ):
+            for rope_val, rel_rope_val in ((bad_rope, None), (None, bad_rope)):
+                with self.assertRaises(
+                    ValueError,
+                    msg=f"Expected rejection for rope={rope_val}, relative_rope={rel_rope_val}",
+                ):
+                    validate_input(
+                        AnalysisInput(
+                            experiment_name="r",
+                            method="bayesian",
+                            primary_metric="conversion_rate",
+                            variants=_conv_variants(),
+                            rope=rope_val,
+                            relative_rope=rel_rope_val,
+                        )
+                    )
+
+        for good_rope in ((-0.05, 0.05), (0.0, 0.05)):
+            for rope_val, rel_rope_val in ((good_rope, None), (None, good_rope)):
                 validate_input(
                     AnalysisInput(
                         experiment_name="r",
                         method="bayesian",
                         primary_metric="conversion_rate",
                         variants=_conv_variants(),
-                        rope=bad_rope,  # type: ignore[arg-type]
+                        rope=rope_val,
+                        relative_rope=rel_rope_val,
                     )
                 )
 
@@ -652,6 +716,12 @@ class ValidationAndHashTests(unittest.TestCase):
             {"priors": {"beta": {"alpha_prior": 1.0}}},
             {"priors": {"nig": {"mu0": 0.0, "kappa0": 1.0, "alpha0": 1.0}}},
             {"rope": [0.01]},
+            {"rope": [-0.05, -0.01]},
+            {"rope": [-0.05, 0.0]},
+            {"rope": [0.01, 0.05]},
+            {"relative_rope": [-0.05, -0.01]},
+            {"relative_rope": [-0.05, 0.0]},
+            {"relative_rope": [0.01, 0.05]},
         ):
             with self.assertRaises(ValueError, msg=f"Expected rejection for {patch!r}"):
                 _parse_payload({**base_payload, **patch})

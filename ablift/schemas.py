@@ -1346,11 +1346,12 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ],
                 "default": None,
                 "description": (
-                    "Optional Region of Practical Equivalence [low, high] (low < high) on "
+                    "Optional Region of Practical Equivalence [low, high] (low <= 0 < high) on "
                     "absolute lift, in metric units. Every method reports rope_status; with "
-                    "the recommendation on, a ship also needs the lift to clear high, and an "
-                    "interval that rules out lifts above high gives do_not_ship. Not with "
-                    "relative_rope."
+                    "the recommendation on, a ship also needs the point estimate >= high "
+                    "(or P(above ROPE) >= 0.5 for Bayesian, which can fire when rope_status is "
+                    "'inconclusive'), and an interval that rules out lifts above high gives "
+                    "do_not_ship. Not with relative_rope."
                 ),
             },
             "relative_rope": {
@@ -1365,8 +1366,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ],
                 "default": None,
                 "description": (
-                    "Optional ROPE [low, high] (low < high) on relative lift, as a fraction of "
-                    "the control (e.g. [-0.02, 0.02]); high is the minimum meaningful lift. "
+                    "Optional ROPE [low, high] (low <= 0 < high) on relative lift, as a fraction "
+                    "of the control (e.g. [-0.02, 0.02]); high is the minimum meaningful lift. "
                     "Gates the recommendation like rope. Not with rope, method='group-sequential', "
                     "or strata outside method='bayesian'."
                 ),

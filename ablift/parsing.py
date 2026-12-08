@@ -422,11 +422,16 @@ def _parse_rope(raw: object, *, field_name: str = "rope") -> tuple[float, float]
     if raw is None:
         return None
     if not isinstance(raw, (list, tuple)) or len(raw) != 2:
-        raise ValueError(f"'{field_name}' must be a 2-element list [low, high] with low < high.")
+        raise ValueError(
+            f"'{field_name}' must be a 2-element list [low, high] with low <= 0 < high."
+        )
     low = _require_finite_float(raw[0], f"{field_name}[0]")
     high = _require_finite_float(raw[1], f"{field_name}[1]")
-    if low >= high:
-        raise ValueError(f"'{field_name}' requires low < high, got [{low}, {high}].")
+    if not (low <= 0.0 < high):
+        raise ValueError(
+            f"'{field_name}' requires low <= 0 < high (practical equivalence around 0 with a "
+            f"positive minimum meaningful lift), got [{low}, {high}]."
+        )
     return (low, high)
 
 
@@ -1152,12 +1157,15 @@ def _validate_rope(inp: AnalysisInput) -> None:
             continue
         if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
             raise ValueError(
-                f"'{field_name}' must be a 2-element (low, high) pair with low < high."
+                f"'{field_name}' must be a 2-element (low, high) pair with low <= 0 < high."
             )
         low = _require_finite_float(bounds[0], f"{field_name}[0]")
         high = _require_finite_float(bounds[1], f"{field_name}[1]")
-        if low >= high:
-            raise ValueError(f"'{field_name}' requires low < high, got [{low}, {high}].")
+        if not (low <= 0.0 < high):
+            raise ValueError(
+                f"'{field_name}' requires low <= 0 < high (practical equivalence around 0 with a "
+                f"positive minimum meaningful lift), got [{low}, {high}]."
+            )
     if inp.relative_rope is not None and inp.method == "group-sequential":
         raise ValueError(
             "relative_rope requires relative confidence intervals, which 'group-sequential' "
