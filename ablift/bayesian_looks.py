@@ -91,27 +91,44 @@ class BayesianLookHistory(LookHistory):
                 f"This look does not continue the Bayesian experiment in {self.path}: "
                 f"{changed}. Use one state file per experiment."
             )
-        changes = self._header_changes(inp) + self._visitor_decreases(inp)
-        if changes:
-            listed = "\n".join(f"  - {c}" for c in changes)
+        header = self._header_changes(inp)
+        decreases = self._visitor_decreases(inp)
+        if header or decreases:
+            listed = "\n".join(f"  - {c}" for c in [*header.values(), *decreases])
+            advice = [
+                "Every look must analyze the cumulative data of the same experiment, metric and "
+                "control."
+            ]
+            if decreases:
+                n = len(self.looks)
+                advice.append(
+                    "If the data was restated (deduplication, bot filtering), this file cannot "
+                    "record the look: analyze it with a new state file and report the "
+                    f"{n} look{'s' if n != 1 else ''} already recorded in {self.path} with the "
+                    "result."
+                )
+            advice.append(
+                "Use one state file per experiment and primary metric."
+                if "primary_metric" in header
+                else "Use one state file per experiment."
+            )
             raise StateError(
                 f"This look does not continue the Bayesian experiment in {self.path}:\n{listed}\n"
-                "Every look must analyze the cumulative data of the same experiment, metric and "
-                "control. Use one state file per experiment."
+                + "\n".join(advice)
             )
 
-    def _header_changes(self, inp: AnalysisInput) -> list[str]:
+    def _header_changes(self, inp: AnalysisInput) -> dict[str, str]:
         """How this look's metric and control differ from the ledger's, where it records them."""
         assert self._data is not None
         now = {
             "primary_metric": inp.primary_metric,
             "control_variant": next(v.name for v in inp.variants if v.is_control),
         }
-        return [
-            f"{field}: {self._data[field]!r} in the state file, {now[field]!r} now"
+        return {
+            field: f"{field}: {self._data[field]!r} in the state file, {now[field]!r} now"
             for field in _OPTIONAL
             if field in self._data and self._data[field] != now[field]
-        ]
+        }
 
     def _visitor_decreases(self, inp: AnalysisInput) -> list[str]:
         """Arms with fewer visitors than at an earlier look. A re-run of a recorded look is

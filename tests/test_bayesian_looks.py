@@ -199,6 +199,7 @@ class TestStateNeedsAChosenMethod:
         result = _run(_write(tmp_path, "exp.json", _payload()), "--state", state, "--force")
         assert result.exit_code == 2, result.output
         assert "--force does not apply to --method bayesian" in result.output
+        assert "checks cannot be overridden" in result.output
 
 
 class TestStateFilesDoNotCross:
@@ -365,7 +366,10 @@ class TestContinuity:
         for v in arpu["variants"]:
             v.update(revenue_sum=float(v["visitors"]), revenue_sum_squares=3.0 * v["visitors"])
         self._rejected(
-            tmp_path, arpu, "primary_metric: 'conversion_rate' in the state file, 'arpu' now"
+            tmp_path,
+            arpu,
+            "primary_metric: 'conversion_rate' in the state file, 'arpu' now",
+            "Use one state file per experiment and primary metric.",
         )
 
     def test_decreasing_visitors_are_rejected(self, tmp_path: Path):
@@ -374,6 +378,9 @@ class TestContinuity:
             _payload(19000),
             "visitors for control decreased from 20000 to 19000",
             "cumulative",
+            "If the data was restated (deduplication, bot filtering), this file cannot record "
+            "the look: analyze it with a new state file and report the 1 look already recorded "
+            "in ",
         )
 
     def test_validate_only_rejects_a_discontinuous_look(self, tmp_path: Path):
