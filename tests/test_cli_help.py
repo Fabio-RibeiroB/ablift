@@ -6,7 +6,7 @@ import unittest
 import click
 from click.testing import CliRunner
 
-from ablift.cli import SectionedCommand, SectionedOption, cli
+from ablift.cli import ANALYZE_EPILOG, SCHEMA_NAMES, SectionedCommand, SectionedOption, cli
 
 SECTIONED_COMMANDS = ("analyze", "duration")
 
@@ -44,6 +44,58 @@ class SectionedHelpTests(unittest.TestCase):
                         continue
                     self.assertIsInstance(param, SectionedOption, param.opts)
                     self.assertEqual(listed.count(param.opts[0]), 1, param.opts)
+
+
+class HelpHygieneTests(unittest.TestCase):
+    def test_analyze_epilog_examples_pass_explicit_method(self):
+        method_param = next(p for p in cli.commands["analyze"].params if p.name == "method")
+        assert isinstance(method_param.type, click.Choice)
+        valid_methods = set(method_param.type.choices)
+
+        analyze_examples = [
+            line.strip()
+            for line in ANALYZE_EPILOG.splitlines()
+            if re.search(r"(^|\|\s*)ablift analyze\b", line.strip())
+        ]
+        self.assertTrue(analyze_examples, "expected analyze examples in ANALYZE_EPILOG")
+        missing: list[str] = []
+        invalid: list[str] = []
+        for cmd in analyze_examples:
+            match = re.search(r"--method(?:=|\s+)([\w-]+)", cmd)
+            if match is None:
+                missing.append(cmd)
+            elif match.group(1) not in valid_methods:
+                invalid.append(cmd)
+        self.assertEqual(
+            missing,
+            [],
+            "ANALYZE_EPILOG examples must pass an explicit --method:\n" + "\n".join(missing),
+        )
+        self.assertEqual(invalid, [], "ANALYZE_EPILOG examples use unknown --method")
+
+    def test_analyze_method_help_marks_implicit_fallback_deprecated(self):
+        method_param = next(p for p in cli.commands["analyze"].params if p.name == "method")
+        assert isinstance(method_param, click.Option)
+        help_text = (method_param.help or "").lower()
+        self.assertIn("deprecated", help_text)
+        self.assertIn("1.0", help_text)
+
+    def test_did_report_help_states_output_requirement(self):
+        result = CliRunner().invoke(cli, ["did", "--help"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        normalized = " ".join(result.output.split())
+        self.assertIn("(requires --output FILE for the JSON)", normalized)
+
+    def test_schema_epilog_matches_schema_names(self):
+        result = CliRunner().invoke(cli, ["schema", "--help"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        examples = result.output.split("Examples:", 1)[1]
+        listed = [
+            match.group(1)
+            for line in examples.splitlines()
+            if (match := re.fullmatch(r"\s*ablift schema ([a-z][a-z-]*)\s*", line))
+        ]
+        self.assertEqual(listed, list(SCHEMA_NAMES))
 
 
 if __name__ == "__main__":
