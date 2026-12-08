@@ -77,7 +77,7 @@ Details:
 
 ## Relative-lift intervals
 
-`relative_ci_low`/`relative_ci_high` bound `relative_lift`, the absolute lift divided by `|control mean|`, under every method. Bayesian runs take the equal-tailed `(1 - alpha)` quantiles of the posterior draws of that ratio. Sequential runs, and fixed runs for every metric except `conversion_rate` without CUPED, report the Fieller (1954) interval: with `D` the difference in means and `C` the control mean, every ratio `r` for which `|D - r C| <= q * SE(D - r C)`, where `Var(D - r C) = Var(D) - 2 r Cov(D, C) + r^2 Var(C)` (without CUPED, `Cov(D, C) = -Var(C)`). A negative control mean flips the interval, as it does `relative_lift`.
+`relative_ci_low`/`relative_ci_high` bound `relative_lift`, the absolute lift divided by `|control mean|`, under `bayesian`, `fixed`, and `sequential` (`group-sequential` and stratified `fixed`/`sequential` do not compute relative intervals yet). Bayesian runs take the equal-tailed `(1 - alpha)` quantiles of the posterior draws of that ratio. Sequential runs, and fixed runs for every metric except `conversion_rate` without CUPED, report the Fieller (1954) interval: with `D` the difference in means and `C` the control mean, every ratio `r` for which `|D - r C| <= q * SE(D - r C)`, where `Var(D - r C) = Var(D) - 2 r Cov(D, C) + r^2 Var(C)` (without CUPED, `Cov(D, C) = -Var(C)`). A negative control mean flips the interval, as it does `relative_lift`.
 
 
 - **Fixed conversion rates:** without CUPED, a fixed run reports the Koopman (1984) score interval for the rate ratio `p_t / p_c`, minus 1: every ratio `k` with `|p_t - k p_c| <= z * SE_k`, where `SE_k` uses the rates on `p_t = k p_c` that fit the data best (Miettinen & Nurminen 1985, without their `N / (N - 1)` factor). It is statsmodels' `confint_proportions_2indep(compare="ratio", method="score", correction=False)`. A ratio cannot be negative, so the interval never goes below `-1`, and it is `0` at the lower end when the treatment has no conversions. At `k = 1` the fitted rates pool and the test is the two-proportion z-test the method reports, so the relative interval excludes 0 exactly when that test is significant. It is bounded whenever the control has a conversion. Fieller with Agresti-Caffo variances, used before, could fall below `-1` and exclude 0 at `p = 1` (1 of 1 against 0 of 1 gave `[-1.63, -0.37]`).
@@ -217,7 +217,7 @@ Bayesian analyses support custom conjugate priors and an optional Region of Prac
 
 ## Minimum meaningful lift (ROPE gating)
 
-A lift can be certain and still too small to be worth shipping: on 1,000,000 visitors per arm, 3.0% against 3.1% is significant under every method. A Region of Practical Equivalence says which lifts count as no change, and its upper bound is the minimum meaningful lift. Set one with `--rope` / `rope` on the absolute lift (metric units) or `--relative-rope` / `relative_rope` on the relative lift (a fraction of the control, e.g. `--relative-rope 0.02` for +/-2%), not both. Either works with every method and can come from `[tool.ablift]`. `group-sequential` reports `rope_status` but has no recommendation to gate yet.
+A lift can be certain and still too small to be worth shipping: on 1,000,000 visitors per arm, 3.0% against 3.1% is significant under every method. A Region of Practical Equivalence says which lifts count as no change, and its upper bound is the minimum meaningful lift. Set one with `--rope` / `rope` on the absolute lift (metric units) or `--relative-rope` / `relative_rope` on the relative lift (a fraction of the control, e.g. `--relative-rope 0.02` for +/-2%), not both. Both can come from `[tool.ablift]`. Absolute `--rope` works with every method (`group-sequential` reports `rope_status` but has no recommendation to gate yet); `--relative-rope` requires relative intervals, so `group-sequential` and stratified `fixed`/`sequential` reject it (use `--rope` instead).
 
 Each comparison reports `rope_status`, which compares its interval (`ci_low`/`ci_high`, or `relative_ci_low`/`relative_ci_high` under `relative_rope`) with `[low, high]`:
 
@@ -237,7 +237,7 @@ With `--recommend`, a ROPE changes the decision as follows. Guardrails, SRM and 
 - **Held** when a treatment beat control but has not cleared `high` while its interval still reaches above it: `continue_collecting_data` (`sequential`, `bayesian`), or `do_not_ship` for `fixed`, which has had its one look.
 - **Relative ROPE with no relative interval** (a control of 0): `continue_collecting_data` (`do_not_ship` for `fixed`) with `relative_rope_undefined` in `risk_flags`. Use an absolute `--rope` instead.
 
-`relative_rope` with strata needs `--method bayesian`, since stratified `fixed` and `sequential` runs do not compute relative intervals yet. Without `--recommend`, `rope_status` is reported and nothing is decided.
+Without `--recommend`, `rope_status` is reported and nothing is decided.
 
 ## Standalone SRM check
 

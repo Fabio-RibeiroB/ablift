@@ -117,3 +117,137 @@ def test_relative_rope_with_strata_needs_bayesian() -> None:
     result = run(csv, "--method", "fixed", "--stratum-column", "stratum", "--relative-rope", "0.05")
     assert result.exit_code == 1
     assert "relative_rope" in result.output
+
+
+def test_group_sequential_rejects_relative_rope_and_accepts_absolute_rope(tmp_path: Path) -> None:
+    state_rel = tmp_path / "gs_rel.json"
+    res_rel = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            "-",
+            "--no-config",
+            "--method",
+            "group-sequential",
+            "--state",
+            str(state_rel),
+            "--max-n-total",
+            "200000",
+            "--relative-rope",
+            "0.05",
+        ],
+        input=LARGE,
+    )
+    assert res_rel.exit_code == 1
+    assert "group-sequential" in res_rel.output
+    assert "relative_rope" in res_rel.output
+    assert not state_rel.exists()
+
+    state_abs = tmp_path / "gs_abs.json"
+    res_abs = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            "-",
+            "--no-config",
+            "--method",
+            "group-sequential",
+            "--state",
+            str(state_abs),
+            "--max-n-total",
+            "200000",
+            "--rope",
+            "0.001",
+        ],
+        input=LARGE,
+    )
+    data = payload(res_abs)
+    assert data["comparisons"][0]["rope_status"] in {
+        "above_rope",
+        "inconclusive",
+        "equivalent",
+        "futile",
+        "below_rope",
+    }
+
+
+@pytest.mark.parametrize("flag,value", [("--rope", "0.002"), ("--relative-rope", "0.05")])
+def test_stratified_bayesian_populates_rope_status_and_overall_probabilities(
+    flag: str, value: str
+) -> None:
+    csv = "variant,stratum,visitors,conversions\n" + "".join(
+        f"{v},{s},10000,{c}\n"
+        for s in ("a", "b")
+        for v, c in (("control", 300), ("treatment", 330))
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            "-",
+            "--no-config",
+            "--method",
+            "bayesian",
+            "--samples",
+            "2000",
+            "--random-seed",
+            "7",
+            "--stratum-column",
+            "stratum",
+            flag,
+            value,
+        ],
+        input=csv,
+    )
+    data = payload(result)
+    strat = data["stratified"]
+    for stratum in strat["strata"]:
+        comp = stratum["comparisons"][0]
+        assert comp["rope_status"] is not None
+        assert comp["rope_status"] != "undefined"
+        probs = (
+            comp["probability_below_rope"],
+            comp["probability_in_rope"],
+            comp["probability_above_rope"],
+        )
+        assert all(p is not None for p in probs)
+        assert sum(probs) == pytest.approx(1.0, abs=1e-6)
+    overall = strat["overall"][0]
+    assert overall["rope_status"] is not None
+    assert overall["rope_status"] != "undefined"
+    overall_probs = (
+        overall["probability_below_rope"],
+        overall["probability_in_rope"],
+        overall["probability_above_rope"],
+    )
+    assert all(p is not None for p in overall_probs)
+    assert sum(overall_probs) == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("method", ["fixed", "sequential"])
+def test_stratified_frequentist_populates_overall_rope_status(method: str) -> None:
+    csv = "variant,stratum,visitors,conversions\n" + "".join(
+        f"{v},{s},10000,{c}\n"
+        for s in ("a", "b")
+        for v, c in (("control", 300), ("treatment", 330))
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "analyze",
+            "-",
+            "--no-config",
+            "--method",
+            method,
+            "--stratum-column",
+            "stratum",
+            "--rope",
+            "0.002",
+        ],
+        input=csv,
+    )
+    data = payload(result)
+    strat = data["stratified"]
+    for stratum in strat["strata"]:
+        assert stratum["comparisons"][0]["rope_status"] is not None
+    assert strat["overall"][0]["rope_status"] is not None

@@ -1367,8 +1367,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "description": (
                     "Optional ROPE [low, high] (low < high) on relative lift, as a fraction of "
                     "the control (e.g. [-0.02, 0.02]); high is the minimum meaningful lift. "
-                    "Gates the recommendation like rope. Not with rope, and not with strata "
-                    "outside method='bayesian'."
+                    "Gates the recommendation like rope. Not with rope, method='group-sequential', "
+                    "or strata outside method='bayesian'."
                 ),
             },
             "covariate_names": {

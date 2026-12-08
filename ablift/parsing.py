@@ -1158,6 +1158,11 @@ def _validate_rope(inp: AnalysisInput) -> None:
         high = _require_finite_float(bounds[1], f"{field_name}[1]")
         if low >= high:
             raise ValueError(f"'{field_name}' requires low < high, got [{low}, {high}].")
+    if inp.relative_rope is not None and inp.method == "group-sequential":
+        raise ValueError(
+            "relative_rope requires relative confidence intervals, which 'group-sequential' "
+            "analysis does not compute yet; use absolute 'rope'."
+        )
     if inp.relative_rope is not None and inp.strata and inp.method != "bayesian":
         raise ValueError(
             "relative_rope requires relative confidence intervals, which stratified "
