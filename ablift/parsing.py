@@ -59,6 +59,10 @@ _METHODS = {"bayesian", "sequential", "fixed", "group-sequential"}
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
 # per array; the default of 50,000 samples is far below this.
 MAX_POSTERIOR_DRAWS = 20_000_000
+# Stratified analysis reports every stratum pair per treatment, so output and run time grow with
+# strata squared. 316 strata and one treatment stay under this, and with the posterior-draw cap
+# above the slowest Bayesian run it allows takes under a minute.
+MAX_INTERACTION_CONTRASTS = 50_000
 # Largest prior pseudo-count (Beta alpha/beta, NIG kappa0/alpha0). A stronger prior swamps any
 # realistic experiment; a symmetric Beta(1e29, 1e29) already ties 4% of its posterior draws.
 MAX_PRIOR_PSEUDO_COUNT = 1e15
@@ -1375,6 +1379,15 @@ def validate_input(inp: AnalysisInput) -> None:
         raise ValueError("samples must be positive.")
     if not _is_integer(inp.random_seed) or inp.random_seed < 0:
         raise ValueError(f"random_seed must be a non-negative integer, got {inp.random_seed!r}.")
+    if inp.strata:
+        n_strata, n_treatments = len(inp.strata), len(inp.variants) - 1
+        contrasts = n_strata * (n_strata - 1) // 2 * n_treatments
+        if contrasts > MAX_INTERACTION_CONTRASTS:
+            raise ValueError(
+                f"{n_strata:,} strata and {n_treatments} treatment(s) give {contrasts:,} pairwise "
+                f"interaction contrasts, over the limit of {MAX_INTERACTION_CONTRASTS:,}. Merge "
+                "strata into fewer, broader segments such as platform or country."
+            )
     if inp.method == "bayesian" and inp.samples * len(inp.variants) > MAX_POSTERIOR_DRAWS:
         limit = MAX_POSTERIOR_DRAWS // len(inp.variants)
         raise ValueError(
@@ -1649,12 +1662,17 @@ def effective_correction(inp: AnalysisInput) -> str:
     return "none" if inp.method == "bayesian" else "bonferroni"
 
 
-def _validate_weight(value: object, label: str) -> float:
+class ExpectedSplitError(ValueError):
+    """An ``expected_split`` that does not fit the variants, so callers can say where it came
+    from (such as ``[tool.ablift]`` in ``pyproject.toml``)."""
+
+
+def _validate_weight(value: object, label: str, error: type[ValueError] = ValueError) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} must be a positive number, got {value!r}.")
+        raise error(f"{label} must be a positive number, got {value!r}.")
     weight = float(value)
     if not math.isfinite(weight) or weight <= 0:
-        raise ValueError(f"{label} must be a finite positive number, got {value!r}.")
+        raise error(f"{label} must be a finite positive number, got {value!r}.")
     return weight
 
 
@@ -1688,36 +1706,41 @@ def resolve_expected_proportions(
     elif expected_split is not None:
         if isinstance(expected_split, list):
             if len(expected_split) != len(variants):
-                raise ValueError(
+                raise ExpectedSplitError(
                     f"expected_split length ({len(expected_split)}) must match "
                     f"number of variants ({len(variants)})."
                 )
             weights = [
-                _validate_weight(w, f"expected_split[{i}]") for i, w in enumerate(expected_split)
+                _validate_weight(w, f"expected_split[{i}]", ExpectedSplitError)
+                for i, w in enumerate(expected_split)
             ]
         elif isinstance(expected_split, dict):
             variant_names = [v.name for v in variants]
             if len(set(variant_names)) != len(variant_names):
-                raise ValueError(
+                raise ExpectedSplitError(
                     "expected_split mapping cannot be used when variant names are not unique."
                 )
             variant_set = set(variant_names)
             expected_keys = set(expected_split.keys())
             unknown = sorted(str(k) for k in expected_keys - variant_set)
             if unknown:
-                raise ValueError(
+                raise ExpectedSplitError(
                     f"expected_split contains unknown variant name(s): {', '.join(unknown)}. "
                     f"Expected: {', '.join(variant_names)}."
                 )
             missing = [name for name in variant_names if name not in expected_split]
             if missing:
-                raise ValueError(f"expected_split is missing variant(s): {', '.join(missing)}.")
+                raise ExpectedSplitError(
+                    f"expected_split is missing variant(s): {', '.join(missing)}."
+                )
             weights = [
-                _validate_weight(expected_split[v.name], f"expected_split[{v.name!r}]")
+                _validate_weight(
+                    expected_split[v.name], f"expected_split[{v.name!r}]", ExpectedSplitError
+                )
                 for v in variants
             ]
         else:
-            raise ValueError(
+            raise ExpectedSplitError(
                 "expected_split must be a list of positive weights or a mapping of "
                 "variant names to positive weights."
             )

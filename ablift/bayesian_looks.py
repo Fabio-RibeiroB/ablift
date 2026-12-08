@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 BAYESIAN = "bayesian"
 
 _REQUIRED = ("state_schema_version", "method", "experiment_name", "created_at", "looks")
+# Recorded since #307; a ledger written before records neither, and is not checked on them.
+_OPTIONAL = ("primary_metric", "control_variant")
 _LOOK_FIELDS = (
     "look_number",
     "timestamp",
@@ -70,7 +72,7 @@ class BayesianLookHistory(LookHistory):
         return False
 
     def check(self, inp: AnalysisInput, *, correction: str = "none", force: bool = False) -> None:
-        """Raise ``StateError`` when this look belongs to another experiment than the ledger."""
+        """Raise ``StateError`` unless this look continues the experiment in the ledger."""
         if force:
             raise StateError("--force does not apply to a Bayesian state file.")
         if self._data is None:
@@ -89,6 +91,62 @@ class BayesianLookHistory(LookHistory):
                 f"This look does not continue the Bayesian experiment in {self.path}: "
                 f"{changed}. Use one state file per experiment."
             )
+        header = self._header_changes(inp)
+        decreases = self._visitor_decreases(inp)
+        if header or decreases:
+            listed = "\n".join(f"  - {c}" for c in [*header.values(), *decreases])
+            advice = [
+                "Every look must analyze the cumulative data of the same experiment, metric and "
+                "control."
+            ]
+            if decreases:
+                n = len(self.looks)
+                advice.append(
+                    "If the data was restated (deduplication, bot filtering), this file cannot "
+                    "record the look: analyze it with a new state file and report the "
+                    f"{n} look{'s' if n != 1 else ''} already recorded in {self.path} with the "
+                    "result."
+                )
+            advice.append(
+                "Use one state file per experiment and primary metric."
+                if "primary_metric" in header
+                else "Use one state file per experiment."
+            )
+            raise StateError(
+                f"This look does not continue the Bayesian experiment in {self.path}:\n{listed}\n"
+                + "\n".join(advice)
+            )
+
+    def _header_changes(self, inp: AnalysisInput) -> dict[str, str]:
+        """How this look's metric and control differ from the ledger's, where it records them."""
+        assert self._data is not None
+        now = {
+            "primary_metric": inp.primary_metric,
+            "control_variant": next(v.name for v in inp.variants if v.is_control),
+        }
+        return {
+            field: f"{field}: {self._data[field]!r} in the state file, {now[field]!r} now"
+            for field in _OPTIONAL
+            if field in self._data and self._data[field] != now[field]
+        }
+
+    def _visitor_decreases(self, inp: AnalysisInput) -> list[str]:
+        """Arms with fewer visitors than at an earlier look. A re-run of a recorded look is
+        exempt: it is not a new look."""
+        from .parsing import compute_input_hash
+
+        current = compute_input_hash(inp)
+        if any(look["input_hash"] == current for look in self.looks):
+            return []
+        out = []
+        for variant in inp.variants:
+            old = max((look["visitors"].get(variant.name, 0) for look in self.looks), default=0)
+            if variant.visitors < old:
+                out.append(
+                    f"visitors for {variant.name} decreased from {old} to {variant.visitors} "
+                    "(looks must use cumulative totals, not one period's data)"
+                )
+        return out
 
     def _arm_changes(self, inp: AnalysisInput) -> str | None:
         """How this look's arms differ from the first recorded look's, or None."""
@@ -124,6 +182,8 @@ class BayesianLookHistory(LookHistory):
                 "state_schema_version": STATE_SCHEMA_VERSION,
                 "method": BAYESIAN,
                 "experiment_name": inp.experiment_name,
+                "primary_metric": inp.primary_metric,
+                "control_variant": next(v.name for v in inp.variants if v.is_control),
                 "created_at": stamp,
                 "looks": [],
             }
@@ -179,10 +239,10 @@ def _validate(data: Any, path: str) -> None:
     missing = [k for k in _REQUIRED if k not in data]
     if missing:
         raise fail(f"missing field(s) {', '.join(missing)}.")
-    extra = sorted(set(data) - set(_REQUIRED))
+    extra = sorted(set(data) - set(_REQUIRED) - set(_OPTIONAL))
     if extra:
         raise fail(f"unknown field(s) {', '.join(extra)}.")
-    for key in ("experiment_name", "created_at"):
+    for key in ("experiment_name", "created_at", *(k for k in _OPTIONAL if k in data)):
         if not isinstance(data[key], str):
             raise fail(f"{key} must be a string.")
     looks: Any = data["looks"]

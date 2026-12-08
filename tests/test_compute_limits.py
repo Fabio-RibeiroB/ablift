@@ -117,12 +117,30 @@ def test_day_search_matches_linear_scan_with_few_evaluations(target_day):
     days = list(range(1, 366))
     calls = []
 
-    def assurance(day: int) -> float:
+    def ships(day: int) -> int:
         calls.append(day)
-        return 0.9 if day >= target_day else 0.1
+        return 90 if day >= target_day else 10
 
-    assert _first_day_reaching(0.8, days, assurance) == (target_day, 0.9)
-    assert len(calls) <= 2 * 9 + 2  # O(log2 365), not 365
+    found = _first_day_reaching(0.8, days, ships, 100)
+    assert found is not None
+    assert (found[0], found[1].estimate) == (target_day, 0.9)
+    assert len(set(calls)) <= 2 * 9 + 2  # O(log2 365) days, not 365
+
+
+def test_day_search_passes_over_a_day_just_under_the_target():
+    # Issue #286: day 4 has true assurance 0.7956, just under the 0.8 target (the reference
+    # value at 120,000 per arm in the issue). One batch of 300 sims puts it at or above the target
+    # about 46% of the time, and even 4,800 sims about 23% of the time.
+    truth = {3: 0.60, 4: 0.7956, 5: 0.87}
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        found = _first_day_reaching(
+            0.8, [3, 4, 5], lambda day, rng=rng: int(rng.binomial(300, truth[day])), 300
+        )
+        assert found is not None
+        day, assurance = found
+        assert day == 5
+        assert assurance.estimate - 0.8 >= 3 * (0.8 * 0.2 / assurance.sims) ** 0.5
 
 
 def test_vectorised_nig_draws_match_scalar_distribution():

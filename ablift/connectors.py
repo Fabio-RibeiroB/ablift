@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import re
+import shlex
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -197,6 +198,7 @@ def read_table(
 
     if suffix in {".xlsx", ".xlsm"}:
         rows = _read_sheet_rows(path, sheet)
+        _check_header_row(rows, positional=roles is None)
         if len(rows) < 2:
             return []
         if roles is None:
@@ -212,7 +214,9 @@ def read_table(
             for key, i in index.items()
         }
         # Sheet rows are read from row 1, empty rows included, so body row i is sheet row i + 2.
-        return drop_blank_rows(Table(columns, len(body), roles), variants=variants)
+        return drop_blank_rows(
+            Table(columns, len(body), roles), variants=variants, hint=_MERGED_NAME_HINT
+        )
 
     raise ValueError("Unsupported file type. Use .csv or .xlsx/.xlsm")
 
@@ -280,7 +284,79 @@ def _read_sheet_rows(path: str, sheet: str | None) -> list[tuple[Any, ...]]:
             f"Workbook has {len(sheets)} sheets with data: "
             f"{', '.join(ws.title for ws in sheets)}. Pass --sheet to choose one."
         )
+    # A formula saved without its result reads as an empty cell, so look for one behind gaps.
+    if any(None in row and not all(map(is_blank, row)) for row in rows):
+        _reject_uncached_formulas(path, sheets[0].title, rows)
     return rows
+
+
+def _reject_uncached_formulas(path: str, title: str, rows: list[tuple[Any, ...]]) -> None:
+    """Raise if an empty cell in a row with data is a formula with no saved result."""
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+
+    found = None
+    with open(path, "rb") as f, _workbook_errors(path):
+        wb = load_workbook(filename=f, read_only=True, data_only=False)
+        try:
+            for r, (values, cells) in enumerate(zip(rows, wb[title].iter_rows(), strict=False)):
+                if None not in values or all(map(is_blank, values)):
+                    continue
+                for c, (value, cell) in enumerate(zip(values, cells, strict=False)):
+                    if value is None and cell.data_type == "f":
+                        found = f"{get_column_letter(c + 1)}{r + 1}", cell.value
+                        break
+                if found:
+                    break
+        finally:
+            wb.close()
+    if found:
+        ref, formula = found
+        raise ValueError(
+            f"Cell {ref} holds the formula {getattr(formula, 'text', formula)!s} but the workbook "
+            "has no saved result for it, so its value cannot be read. The file was probably "
+            "written by a script rather than saved from Excel: open it in Excel or LibreOffice "
+            "and save it, or paste the formulas as values."
+        )
+
+
+_MERGED_NAME_HINT = (
+    " If the name is in a merged cell, unmerge it and fill the name into every row: a merged "
+    "cell keeps its value in its first row only."
+)
+
+
+def _check_header_row(rows: list[tuple[Any, ...]], *, positional: bool) -> None:
+    """Reject a sheet whose headers are not all on row 1, before columns are matched up.
+
+    Without ``--columns`` (``positional``), a column with data but no header would be dropped
+    and the columns after it read in the wrong roles.
+    """
+    first = next((r for r, row in enumerate(rows) if not all(map(is_blank, row))), 0)
+    if first > 0:
+        raise ValueError(
+            f"Row 1 of the sheet is empty, but the headers must be on row 1 (the first row with "
+            f"data is row {first + 1}). Delete the empty rows above the headers."
+        )
+    if not positional or not rows:
+        return
+    header = rows[0]
+    width = max(map(len, rows))
+    unnamed = [c for c in range(width) if c >= len(header) or is_blank(header[c])]
+    if not unnamed:
+        return
+    from openpyxl.utils import get_column_letter
+
+    for r in range(1, len(rows)):
+        for c in unnamed:
+            if c < len(rows[r]) and not is_blank(rows[r][c]):
+                letter = get_column_letter(c + 1)
+                raise ValueError(
+                    f"Cell {letter}{r + 1} holds {rows[r][c]!r}, but column {letter} has no "
+                    "header in row 1. Headers must be on row 1, one per column: delete any title "
+                    "rows above them, unmerge a header that spans several columns and name each "
+                    "column, or delete the stray cell."
+                )
 
 
 def _has_data(ws: Any) -> bool:
@@ -299,10 +375,55 @@ def _workbook_errors(path: str) -> Iterator[None]:
         # openpyxl has no error type of its own for a damaged file: BadZipFile, KeyError (a
         # missing archive member), OSError (no workbook part), zlib.error, EOFError, XML
         # ParseError, TypeError and others all escape it.
+        not_workbook = _not_a_workbook(path)
+        if not_workbook:
+            raise ValueError(not_workbook) from exc
         detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         raise ValueError(
             f"Could not read Excel workbook '{path}': {str(detail) or type(exc).__name__}"
         ) from exc
+
+
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _not_a_workbook(path: str) -> str | None:
+    """Why the file at ``path`` cannot be an .xlsx workbook at all, or None if it might be one."""
+    import zipfile
+
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                if "[Content_Types].xml" in z.namelist():
+                    return None
+            return (
+                "This file is a zip archive but not an Excel workbook. Save the sheet from Excel "
+                "as .xlsx, or export it as CSV."
+            )
+    except (OSError, zipfile.BadZipFile):
+        return None
+    if not head:
+        return "This file is empty, not an Excel workbook."
+    if head.startswith(_OLE2_MAGIC):
+        return (
+            "This file is a password-protected workbook or an old binary .xls file, which "
+            "cannot be read. Remove the password (Excel: File > Info > Protect Workbook) and "
+            "save it as .xlsx, or export the sheet as CSV."
+        )
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as err:
+        if err.start < len(head) - 3:  # not just a character cut off at the end of the sample
+            return (
+                "This file is not an Excel workbook (an .xlsx file is a zip archive). Save it "
+                "from Excel as .xlsx, or export the sheet as CSV."
+            )
+    return (
+        "This file holds text, not an Excel workbook (an .xlsx file is a zip archive). If it "
+        "is CSV, rename it to .csv."
+    )
 
 
 def _read_csv_lines(
@@ -378,6 +499,16 @@ _POSITIONAL_HINT = (
 )
 
 
+class _NotANumberCell(ValueError):
+    """A table cell that holds no number, in the column headed ``column``."""
+
+    def __init__(self, column: str, value: Any, row: int | None) -> None:
+        super().__init__(not_a_number(column, value, row))
+        self.column = column
+        self.value = value
+        self.row = row
+
+
 def _is_blank_row(row: dict[str, Any]) -> bool:
     return all(is_blank(v) for v in row.values())
 
@@ -386,7 +517,10 @@ def _to_int(value: Any, field_name: str, row: int | None = None) -> int:
     if value is None or value == "":
         if row is None:
             raise ValueError(f"Missing required integer field '{field_name}'.")
-        raise ValueError(f"Row {row} has a blank '{field_name}' cell: fill in a whole number.")
+        raise ValueError(
+            f"Row {row} has a blank '{field_name}' cell: fill in a whole number, or delete the "
+            "row if it is a note or total."
+        )
     number = _to_float_or_none(value, field_name, row)
     assert number is not None
     if number != int(number):
@@ -401,8 +535,9 @@ def _to_float_or_none(value: Any, field_name: str, row: int | None = None) -> fl
     number = parse_number(value)
     if number is None:
         # A huge JSON integer is a number in the right column, so the layout hint would mislead.
-        hint = "" if type(value) is int else _POSITIONAL_HINT
-        raise ValueError(not_a_number(field_name, value, row) + hint)
+        if type(value) is int:
+            raise ValueError(not_a_number(field_name, value, row))
+        raise _NotANumberCell(field_name, value, row)
     return number
 
 
@@ -708,6 +843,17 @@ def _repeated_stratum_variant_pairs(
     return repeated
 
 
+def _numeric_names_hint(names: Sequence[str], variant_col: str) -> str:
+    """A lead-in for a layout error when every variant name is a number, as when the columns
+    are in another order, so the first column holds counts rather than names."""
+    if not all(parse_number(name) is not None for name in names):
+        return ""
+    return (
+        f"The first column, {variant_col!r}, holds only numbers but is read as the variant "
+        f"names.{_POSITIONAL_HINT}\n"
+    )
+
+
 def detect_input_shape(
     rows: Sequence[dict[str, Any]],
     primary_metric: str | None = None,
@@ -773,7 +919,8 @@ def detect_input_shape(
                 + AGGREGATED_LAYOUT_HELP
             )
         raise ValueError(
-            f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
+            _numeric_names_hint(names, variant_col)
+            + f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
             f"but the table has {len(data_cols) - 1} value columns. Row-level ratio input must "
             "be exactly: name, numerator, denominator [, is_control]. For aggregated ratio input, "
             "combine rows so each variant appears once.\n" + AGGREGATED_LAYOUT_HELP
@@ -808,16 +955,19 @@ def detect_input_shape(
             "name, outcome [, is_control] plus stratum column. For aggregated input, combine rows "
             "so each (stratum, variant) appears once.\n" + AGGREGATED_LAYOUT_HELP
         )
-    stray = _stray_columns(table, data_cols[2:])
+    hint = _numeric_names_hint(names, variant_col)
+    # Numeric names mean the columns are out of order, so a text column is not the stray one.
+    stray = [] if hint else _stray_columns(table, data_cols[2:])
     if stray:
         raise ValueError(
             f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
             "so this is row-level input (name, outcome [, is_control]), but "
             f"{' and '.join(stray)}, which is neither an outcome nor is_control. Delete the "
-            "column." + _POSITIONAL_HINT
+            "column." + _mapping_hint(list(table.columns))
         )
     raise ValueError(
-        f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, but "
+        hint
+        + f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, but "
         f"the table has {len(data_cols) - 1} value columns. Row-level input must be exactly: "
         "name, outcome [, is_control]. For aggregated input, combine rows so each variant "
         "appears once.\n" + AGGREGATED_LAYOUT_HELP
@@ -2343,9 +2493,68 @@ def build_payload_from_rows(
         covariate_column=covariate_column,
         stratum_column=stratum_column,
     )
-    if shape == "row_level":
-        return _build_payload_from_row_level(table, defaults)
-    return _build_payload_from_aggregated(table, defaults)
+    try:
+        if shape == "row_level":
+            return _build_payload_from_row_level(table, defaults)
+        return _build_payload_from_aggregated(table, defaults)
+    except _NotANumberCell as exc:
+        raise ValueError(_positional_number_error(list(table.columns), exc)) from exc
+
+
+# Common row-level export headers, compared with case, spaces, hyphens and underscores removed.
+# (An aggregated export with named headers is caught by _check_positional_arpu_headers.)
+_SUGGESTED_ROLES: dict[str, str] = {
+    **dict.fromkeys(
+        ("unit", "unitid", "user", "userid", "visitorid", "customerid", "accountid", "sessionid"),
+        "unit",
+    ),
+    **dict.fromkeys(("variant", "variation", "arm", "group", "bucket", "name"), "variant"),
+    **dict.fromkeys(
+        ("outcome", "converted", "conversion", "revenue", "purchased", "clicked", "value"),
+        "outcome",
+    ),
+}
+_SUGGESTED_LAYOUTS = ({"variant", "outcome"}, {"unit", "variant", "outcome"})
+
+
+def _suggested_role(header: str) -> str | None:
+    return _SUGGESTED_ROLES.get(re.sub(r"[\s_\-]+", "", header.lower()))
+
+
+def _suggested_columns(headers: Sequence[str]) -> str | None:
+    """A ``--columns`` value mapping ``headers`` by name, if they name one whole layout."""
+    pairs = []
+    for header in headers:
+        role = _suggested_role(header)
+        if role is not None:
+            pairs.append((role, header))
+    roles = [role for role, _ in pairs]
+    if len(set(roles)) != len(roles) or set(roles) not in _SUGGESTED_LAYOUTS:
+        return None
+    return shlex.quote(",".join(f"{role}={header}" for role, header in pairs))
+
+
+def _mapping_hint(headers: Sequence[str]) -> str:
+    """The --columns mapping the header names, else the general positional hint."""
+    columns = _suggested_columns(headers)
+    if columns is None:
+        return _POSITIONAL_HINT
+    return f" Or map the columns by header:\n  --columns {columns}"
+
+
+def _positional_number_error(headers: Sequence[str], exc: _NotANumberCell) -> str:
+    """A positional read's not-a-number error, led by the --columns fix when the header says so."""
+    if _suggested_role(exc.column) not in {"unit", "variant"}:
+        return f"{exc}{_POSITIONAL_HINT}"
+    where = "" if exc.row is None else f" and row {exc.row} holds {exc.value!r}"
+    lead = (
+        f"Columns without --columns are read by position, so column '{exc.column}' was read "
+        f"as a number{where}."
+    )
+    columns = _suggested_columns(headers)
+    if columns is None:
+        return f"{lead} Map the columns by header with --columns role=header,... (see --help)."
+    return f"{lead} Map the columns by header instead:\n  --columns {columns}"
 
 
 _DURATION_FIELDS: dict[str, type] = {

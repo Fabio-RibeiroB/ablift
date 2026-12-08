@@ -121,6 +121,9 @@ def _write_outputs(
     to_stdout: list[str] = []
     try:
         for path, content in writes:
+            # A lone surrogate (from a JSON "\ud800" escape) is not valid UTF-8: write it as the
+            # same escape the JSON output shows, rather than failing on it.
+            content = content.encode("utf-8", "backslashreplace").decode("utf-8")
             if path == "-":
                 to_stdout.append(content)
                 continue
@@ -352,7 +355,8 @@ def run_doctor() -> dict:
 def cli() -> None:
     """The A/B testing maths toolkit for agents: analysis, power, sample size and data-quality checks.
 
-    Bayesian, sequential (mSPRT) and fixed-horizon methods, with JSON in and JSON out.
+    Sequential (mSPRT), group-sequential, fixed-horizon and Bayesian methods, with JSON in and
+    JSON out.
     """
 
 
@@ -746,6 +750,7 @@ def analyze(
     from .connectors import UsageOptionError
     from .engine import analyze as run_analysis
     from .engine import parse_payload
+    from .parsing import ExpectedSplitError
 
     if look_id is not None:
         stripped_look_id = look_id.strip()
@@ -1039,8 +1044,11 @@ def analyze(
                     result,
                     inp,
                     rows,
-                    lambda table: run_analysis(
-                        parse_payload(split_resample_seed(build(table))[0]), aa_mode=True
+                    lambda table, seed: run_analysis(
+                        parse_payload(
+                            split_resample_seed({**build(table), "random_seed": seed})[0]
+                        ),
+                        aa_mode=True,
                     ),
                     resamples=aa_resamples,
                     seed=aa_seed,
@@ -1057,6 +1065,14 @@ def analyze(
         _emit_analysis(result, output_path, report_path, history, state_json, text=text)
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
+    except ExpectedSplitError as exc:
+        split = input_payload.get("expected_split")
+        if parsed_expected_split is None and split == config_payload.get("expected_split"):
+            raise click.ClickException(
+                f"{exc} This expected_split is set in [tool.ablift] in {config_source}: fix it "
+                "there, override it with --expected-split, or pass --no-config."
+            ) from exc
+        raise click.ClickException(str(exc)) from exc
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     except MemoryError as exc:
@@ -1070,7 +1086,7 @@ def analyze(
     "--json-output", "json_output", is_flag=True, hidden=True
 )  # deprecated no-op; remove next release
 def doctor(strict: bool, text: bool, json_output: bool) -> None:
-    """Run environment and dependency checks for agents/CI (JSON by default)."""
+    """Check the environment and dependencies (JSON by default)."""
     if json_output:
         if text:
             raise click.UsageError("--json-output and --text conflict; drop --json-output.")
@@ -1145,7 +1161,10 @@ def srm(
     input_path: str | None,
     output_path: str | None,
 ) -> None:
-    """Check visitor counts for a sample ratio mismatch (the SRM check in analyze)."""
+    """Check visitor counts for a sample ratio mismatch (SRM).
+
+    This is the same SRM check that analyze runs.
+    """
     from .connectors import build_srm_request_from_dict, parse_visitor_counts
     from .engine import evaluate_srm
 
@@ -1259,7 +1278,10 @@ def did(
     report_path: str | None,
     text: bool,
 ) -> None:
-    """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
+    """Difference-in-differences for geo and switchback panels.
+
+    The input has one row per unit and period.
+    """
     _default_to_one_blas_thread()
     from .connectors import ColumnMapping, parse_column_mapping, read_csv_text, read_table
     from .did import PANEL_ROLES, analyze_panel, build_panel, validate_panel
@@ -1326,9 +1348,9 @@ Examples:
     "target", required=False, default="analyze", type=click.Choice(list(EXAMPLE_INPUTS))
 )
 def example_input(target: str) -> None:
-    """Print a starter input for TARGET (default: analyze), ready to pipe into it.
+    """Print a starter input for TARGET, ready to pipe into it.
 
-    JSON for analyze, duration and srm, and a CSV panel for did.
+    TARGET defaults to analyze. JSON for analyze, duration and srm, and a CSV panel for did.
     """
     click.echo(EXAMPLE_INPUTS[target])
 
@@ -1357,7 +1379,7 @@ SCHEMA_EPILOG = (
     help="Path to write JSON Schema output. If omitted or '-', writes to stdout.",
 )
 def schema(target: str | None, show_all: bool, output_path: str | None) -> None:
-    """Print JSON Schema (Draft 2020-12) for ablift input and output contracts."""
+    """Print JSON Schema (Draft 2020-12) for inputs and outputs."""
     if show_all and target is not None:
         raise click.UsageError("Specify either a schema target or --all, not both.")
     if not show_all and target is None:

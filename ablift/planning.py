@@ -10,6 +10,7 @@ import numpy as np
 
 from .bayesian import sample_mean_posterior_from_moments
 from .models import DEFAULT_MAX_EXPECTED_LOSS, DEFAULT_MAX_RELATIVE_EXPECTED_LOSS
+from .parsing import MAX_POSTERIOR_DRAWS
 from .stats import check_alpha_floor, default_sequential_tau, normal_sf
 
 
@@ -358,7 +359,9 @@ def _validate_common(daily_total_traffic: int, n_variants: int, alpha: float, po
 MAX_PLAN_DAYS = 36_500
 
 
-def _validate_bayesian_targets(prob_threshold: float, assurance_target: float, max_days: int):
+def _validate_bayesian_targets(
+    prob_threshold: float, assurance_target: float, max_days: int, sims: int, posterior_draws: int
+):
     """Reject Bayesian plan knobs no plan can honour, with ``analyze``'s message and exit code."""
     for name, value in (("prob_threshold", prob_threshold), ("assurance_target", assurance_target)):
         if isinstance(value, bool) or not math.isfinite(value) or not 0 < value < 1:
@@ -367,6 +370,13 @@ def _validate_bayesian_targets(prob_threshold: float, assurance_target: float, m
         raise ValueError("max_days must be at least 1.")
     if max_days > MAX_PLAN_DAYS:
         raise ValueError(f"max_days must be at most {MAX_PLAN_DAYS:,} (100 years), got {max_days}.")
+    # Each simulated day holds two (sims, posterior_draws) float64 arrays at once.
+    if sims * posterior_draws > MAX_POSTERIOR_DRAWS:
+        raise ValueError(
+            f"sims x posterior_draws = {sims * posterior_draws:,} is over the limit of "
+            f"{MAX_POSTERIOR_DRAWS:,} simulated posterior draws; lower sims or posterior_draws "
+            "(the defaults, 300 and 2,000, use 600,000)."
+        )
 
 
 def _validate_cuped_r_squared(cuped_r_squared: float) -> float:
@@ -707,49 +717,106 @@ def sequential_duration_conversion(
     )
 
 
-def _first_day_reaching(
-    target: float, days: list[int], assurance_at: Callable[[int], float]
-) -> tuple[int, float] | None:
-    """Earliest day whose simulated assurance reaches ``target``, or None within ``days``.
+_ASSURANCE_Z = 3.0
+_MAX_ASSURANCE_BATCHES = 16
 
-    Assurance rises with sample size, so this doubles the index until the target is met and
-    then bisects, needing O(log len(days)) simulations instead of one per day.
+
+@dataclass(frozen=True)
+class _Assurance:
+    """A simulated assurance: ``ships`` of ``sims`` simulated experiments met the thresholds.
+
+    ``clears_target`` is True when the estimate is at least ``_ASSURANCE_Z`` standard errors,
+    taken at the target, above the target.
     """
-    cache: dict[int, float] = {}
 
-    def at(i: int) -> float:
+    ships: int
+    sims: int
+    clears_target: bool
+
+    @property
+    def estimate(self) -> float:
+        return self.ships / self.sims
+
+    @property
+    def mc_se(self) -> float:
+        a = self.estimate
+        return math.sqrt(a * (1.0 - a) / self.sims)
+
+
+def _assurance_diagnostics(selected: _Assurance | None) -> dict[str, Any]:
+    return {
+        "assurance_at_selected_day": selected.estimate if selected else None,
+        "assurance_mc_se": selected.mc_se if selected else None,
+        "assurance_sims_at_selected_day": selected.sims if selected else None,
+    }
+
+
+def _estimate_assurance(target: float, ships_in_batch: Callable[[], int], sims: int) -> _Assurance:
+    """Simulate batches of ``sims`` experiments until the estimate is clear of ``target``.
+
+    The total doubles after each look until the estimate sits ``_ASSURANCE_Z`` standard errors
+    (taken at ``target``) from the target, or ``_MAX_ASSURANCE_BATCHES`` batches have run. Days
+    far from the target stop after one batch; only days near the boundary pay for more. A day
+    still within that margin after the last batch does not clear the target, so the search favors later days.
+    """
+    ships, batches = 0, 0
+    while True:
+        for _ in range(max(batches, 1)):
+            ships += ships_in_batch()
+        batches = max(2 * batches, 1)
+        n = batches * sims
+        margin = ships / n - target
+        z_se = _ASSURANCE_Z * math.sqrt(target * (1.0 - target) / n)
+        if abs(margin) >= z_se or batches >= _MAX_ASSURANCE_BATCHES:
+            return _Assurance(ships, n, clears_target=margin >= z_se)
+
+
+def _first_day_reaching(
+    target: float, days: list[int], ships_on: Callable[[int], int], sims: int
+) -> tuple[int, _Assurance] | None:
+    """Earliest day whose simulated assurance clears ``target``, or None within ``days``.
+
+    ``ships_on(day)`` simulates ``sims`` experiments of that day's size and counts how many
+    ship. Assurance rises with sample size, so this doubles the index until the target is
+    cleared and then bisects, needing O(log len(days)) days instead of one per day.
+    """
+    cache: dict[int, _Assurance] = {}
+
+    def clears(i: int) -> bool:
         if i not in cache:
-            cache[i] = assurance_at(days[i])
-        return cache[i]
+            cache[i] = _estimate_assurance(target, lambda: ships_on(days[i]), sims)
+        return cache[i].clears_target
 
     if not days:
         return None
     lo, hi = -1, 0
-    while at(hi) < target:
+    while not clears(hi):
         if hi == len(days) - 1:
             return None
         lo, hi = hi, min(2 * hi + 1, len(days) - 1)
     while hi - lo > 1:
         mid = (lo + hi) // 2
-        if at(mid) >= target:
+        if clears(mid):
             hi = mid
         else:
             lo = mid
-    return days[hi], at(hi)
+    return days[hi], cache[hi]
 
 
-def _decision_rate(
+def _ships(
     c_draws: np.ndarray,
     t_draws: np.ndarray,
     t_beats_c: np.ndarray,
     prob_threshold: float,
     max_expected_loss: float,
-) -> float:
-    """Share of simulated experiments (rows) that meet the Bayesian ship thresholds."""
+) -> int:
+    """Number of simulated experiments (rows) that meet the Bayesian ship thresholds."""
     p_win = (t_draws > c_draws).mean(axis=1)
     expected_loss = np.maximum(c_draws - t_draws, 0.0).mean(axis=1)
-    return float(
-        np.mean((p_win >= prob_threshold) & (expected_loss <= max_expected_loss) & t_beats_c)
+    return int(
+        np.count_nonzero(
+            (p_win >= prob_threshold) & (expected_loss <= max_expected_loss) & t_beats_c
+        )
     )
 
 
@@ -828,7 +895,7 @@ def bayesian_duration_conversion(
     absolute_mde: float | None = None,
     cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
-    _validate_bayesian_targets(prob_threshold, assurance_target, max_days)
+    _validate_bayesian_targets(prob_threshold, assurance_target, max_days, sims, posterior_draws)
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     vf, scaled = _variance_factor(r2, cluster_design)
@@ -857,7 +924,7 @@ def bayesian_duration_conversion(
 
     if not scaled:
 
-        def assurance_at(day: int) -> float:
+        def ships_on(day: int) -> int:
             ns = n_by_variant_on(day)
             n_c = ns[0]
             n_t = min(ns[1:])
@@ -866,22 +933,22 @@ def bayesian_duration_conversion(
             c_draws = rng.beta(1 + c, 1 + (n_c - c), size=(sims, posterior_draws))
             t_draws = rng.beta(1 + t, 1 + (n_t - t), size=(sims, posterior_draws))
             t_beats_c = (t > c)[:, 0] if n_c == n_t else ((t / n_t) > (c / n_c))[:, 0]
-            rate = _decision_rate(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
+            ships = _ships(c_draws, t_draws, t_beats_c, prob_threshold, loss_cutoff)
             # Like the other planners, a day with under 2 per arm cannot be the plan. The draws
             # above still run so the random stream, and every plan of 2 or more, is unchanged.
-            return 0.0 if n_c < 2 or n_t < 2 else rate
+            return 0 if n_c < 2 or n_t < 2 else ships
     else:
         var_c = p_control * (1.0 - p_control) * vf
         var_t = p_treatment * (1.0 - p_treatment) * vf
         sd_c = math.sqrt(var_c)
         sd_t = math.sqrt(var_t)
 
-        def assurance_at(day: int) -> float:
+        def ships_on(day: int) -> int:
             ns = n_by_variant_on(day)
             n_c = ns[0]
             n_t = min(ns[1:])
             if n_c < 2 or n_t < 2:
-                return 0.0
+                return 0
             c_mean = rng.normal(p_control, sd_c / math.sqrt(n_c), size=(sims, 1))
             t_mean = rng.normal(p_treatment, sd_t / math.sqrt(n_t), size=(sims, 1))
             c_ss = var_c * rng.chisquare(n_c - 1, size=(sims, 1))
@@ -889,11 +956,9 @@ def bayesian_duration_conversion(
             shape = (sims, posterior_draws)
             c_draws = sample_mean_posterior_from_moments(n_c, c_mean, c_ss, shape, rng)
             t_draws = sample_mean_posterior_from_moments(n_t, t_mean, t_ss, shape, rng)
-            return _decision_rate(
-                c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff
-            )
+            return _ships(c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff)
 
-    found = _first_day_reaching(assurance_target, candidates, assurance_at)
+    found = _first_day_reaching(assurance_target, candidates, ships_on, sims)
     selected_day = float(found[0]) if found else None
     selected_assurance = found[1] if found else None
     selected_by_variant = n_by_variant_on(found[0]) if found else None
@@ -928,7 +993,7 @@ def bayesian_duration_conversion(
         assumptions=assumptions,
         clustering=_clustering(cluster_design, selected_by_variant),
         diagnostics={
-            "assurance_at_selected_day": selected_assurance,
+            **_assurance_diagnostics(selected_assurance),
             "p_control": p_control,
             "p_treatment": p_treatment,
         },
@@ -1171,7 +1236,7 @@ def bayesian_duration_arpu(
     cluster_design: ClusterDesign | None = None,
 ) -> DurationPlan:
     """Simulation-based Bayesian assurance for ARPU using the Normal-Inverse-Gamma posterior."""
-    _validate_bayesian_targets(prob_threshold, assurance_target, max_days)
+    _validate_bayesian_targets(prob_threshold, assurance_target, max_days, sims, posterior_draws)
     rng = np.random.default_rng(seed)
     r2 = _validate_cuped_r_squared(cuped_r_squared)
     mu_control, mu_treatment, _, sd = _arpu_effect(
@@ -1203,12 +1268,12 @@ def bayesian_duration_arpu(
             return [n] * n_variants
         return [int(max(1, round(day * daily_total_traffic * p))) for p in proportions]
 
-    def assurance_at(day: int) -> float:
+    def ships_on(day: int) -> int:
         ns = n_by_variant_on(day)
         n_c = ns[0]
         n_t = min(ns[1:])
         if n_c < 2 or n_t < 2:
-            return 0.0
+            return 0
         # Exact sufficient statistics for normal data in O(1) regardless of n:
         # x_bar ~ N(mu, sd^2 / n) independently of centered SS ~ sd^2 * chi2(n - 1).
         c_mean = rng.normal(mu_control, sd_eff / math.sqrt(n_c), size=(sims, 1))
@@ -1218,11 +1283,9 @@ def bayesian_duration_arpu(
         shape = (sims, posterior_draws)
         c_draws = sample_mean_posterior_from_moments(n_c, c_mean, c_ss, shape, rng)
         t_draws = sample_mean_posterior_from_moments(n_t, t_mean, t_ss, shape, rng)
-        return _decision_rate(
-            c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff
-        )
+        return _ships(c_draws, t_draws, (t_mean > c_mean)[:, 0], prob_threshold, loss_cutoff)
 
-    found = _first_day_reaching(assurance_target, candidates, assurance_at)
+    found = _first_day_reaching(assurance_target, candidates, ships_on, sims)
     selected_day = float(found[0]) if found else None
     selected_assurance = found[1] if found else None
     selected_by_variant = n_by_variant_on(found[0]) if found else None
@@ -1260,7 +1323,7 @@ def bayesian_duration_arpu(
         assumptions=assumptions,
         clustering=_clustering(cluster_design, selected_by_variant),
         diagnostics={
-            "assurance_at_selected_day": selected_assurance,
+            **_assurance_diagnostics(selected_assurance),
             "mean_control": mu_control,
             "mean_treatment": mu_treatment,
             "baseline_sd": sd,

@@ -17,7 +17,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
@@ -35,6 +36,10 @@ _FEW_UNITS = 5
 _FEW_DF = 4.0
 # Small randomized switchbacks often reach a few percent by chance; flag only more than that.
 _NEGATIVE_WEIGHT_SHARE = 0.05
+# Leave-one-out refits a (units - 1) x periods panel for every unit, so its work grows with
+# units^2 x periods whatever the schedule. 3,200 units over 100 periods reach 1e9: about a minute
+# for a random switchback, which also rebuilds the design per schedule, and less for a geo panel.
+MAX_LEAVE_ONE_OUT_CELLS = 1_000_000_000
 _TREATED_WORDS = {"1": True, "true": True, "yes": True, "y": True}
 _UNTREATED_WORDS = {"0": False, "false": False, "no": False, "n": False}
 
@@ -83,6 +88,27 @@ def _period_keys(labels: Sequence[str]) -> list[Any]:
         "Periods must all be numbers or all ISO 8601 dates (YYYY-MM-DD, optionally with a time "
         "and either all with or all without a UTC offset), so they can be put in order."
     )
+
+
+def _pre_period_times(labels: Sequence[str]) -> np.ndarray:
+    """Centered times of the pre-periods, in units of their average spacing.
+
+    Evenly spaced periods get 0, 1, 2, ... (centered) as they always have; uneven ones keep
+    their real gaps, so a slope is per average pre-period step either way. The gaps are
+    exact decimals, so huge, tiny or long-decimal labels neither overflow nor look uneven.
+    """
+    keys = _period_keys(labels)
+    if isinstance(keys[0], datetime):
+        elapsed = [Decimal((k - keys[0]) // timedelta(microseconds=1)) for k in keys]
+    else:
+        elapsed = [Decimal(label.strip()) - Decimal(labels[0].strip()) for label in labels]
+    steps = [b - a for a, b in zip(elapsed, elapsed[1:], strict=False)]
+    n = len(labels)
+    # Labels written from binary floats (0.30000000000000004) are evenly spaced too.
+    if max(steps) - min(steps) <= Decimal("1e-9") * max(abs(step) for step in steps):
+        return np.arange(n) - (n - 1) / 2.0
+    time = np.array([float(e * (n - 1) / elapsed[-1]) for e in elapsed])
+    return time - time.mean()
 
 
 def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -> Panel:
@@ -160,6 +186,18 @@ def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -
     return Panel(unit_names, [label_of[key] for key in ordered], y, d)
 
 
+def _check_leave_one_out_size(panel: Panel) -> None:
+    n_units, n_periods = panel.treated.shape
+    cells = n_units * n_units * n_periods
+    if cells > MAX_LEAVE_ONE_OUT_CELLS:
+        raise ValueError(
+            f"The leave-one-out check would refit the panel once per unit: {n_units:,} refits "
+            f"of {n_units - 1:,} units x {n_periods:,} periods ({cells:,} cells in all), over the "
+            f"limit of {MAX_LEAVE_ONE_OUT_CELLS:,}. Aggregate units into fewer, larger clusters "
+            "or periods into coarser ones (for example hours into days)."
+        )
+
+
 def _demean(a: np.ndarray) -> np.ndarray:
     """Remove unit and period means from a balanced (units, periods) array."""
     a = a - a.mean(axis=1, keepdims=True)
@@ -182,9 +220,10 @@ def _design(panel: Panel) -> str:
         raise ValueError("No row is treated: 'treated' is 0 everywhere.")
     if (d == d[:, :1]).all():
         raise ValueError(
-            "'treated' never changes within a unit, so there is no before/after contrast. Mark "
-            "'treated' 1 only in the periods where the unit actually received treatment, not "
-            "for every period of a treated-group unit."
+            "'treated' never changes within a unit, so there is no before/after contrast. If "
+            "the test started in the first period, add periods from before launch, with "
+            "'treated' 0 for every unit. If 'treated' marks the treated group, mark it 1 only "
+            "from launch onward."
         )
     if (d == d[:1, :]).all():
         raise ValueError(
@@ -248,7 +287,14 @@ def _design_weights(panel: Panel) -> _Weights:
     informative = leverage > 1e-12 * s
     denom = 1.0 - 1.0 / n_units - leverage / s
     if np.any(informative & (denom <= 1e-9)):
-        lone = panel.units[int(np.argmax(informative & (denom <= 1e-9)))]
+        i = int(np.argmax(informative & (denom <= 1e-9)))
+        lone = panel.units[i]
+        if not panel.treated[i].any():
+            raise ValueError(
+                f"Unit {lone!r} is the only never-treated unit, so it alone sets the comparison "
+                "and no cluster-robust standard error exists. DiD needs at least two treated and "
+                "two untreated units: add more untreated units as controls."
+            )
         raise ValueError(
             f"Unit {lone!r} alone determines the effect, so no cluster-robust standard error "
             "exists. DiD needs at least two treated and two untreated units. With a single "
@@ -342,7 +388,7 @@ def _pre_trend(panel: Panel, alpha: float) -> dict[str, Any]:
     raw = panel.outcome[:, :start]
     y = raw - raw[:, :1]
     rounding = _EPS * (float(np.abs(raw).max()) + 64.0 * float(np.abs(y).max()))
-    time = np.arange(start) - (start - 1) / 2.0
+    time = _pre_period_times(panel.periods[:start])
     slopes = y @ time / float(time @ time)
     groups = [slopes[ever], slopes[~ever]]
     difference = float(groups[0].mean() - groups[1].mean())
@@ -473,6 +519,7 @@ def validate_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     ``zero_variance`` is raised here only when all units move identically over time;
     ``analyze_panel`` also raises it when the model fits the panel exactly with the treatment.
     """
+    _check_leave_one_out_size(panel)
     panel, scale = _normalise(panel, alpha)
     design = _design(panel)
     weights = _design_weights(panel)
@@ -606,6 +653,7 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
 
 def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     """The ``ablift did`` result for a validated panel (``ablift schema did-output``)."""
+    _check_leave_one_out_size(panel)
     raw = panel
     panel, scale = _normalise(panel, alpha)
     design = _design(panel)
