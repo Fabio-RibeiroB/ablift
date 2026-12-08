@@ -146,6 +146,79 @@ def test_pre_trend_needs_two_periods():
     assert "pre_trend_untested" in result["risk_flags"]
 
 
+def _relabel(panel: Panel, labels: list[str]) -> Panel:
+    return Panel(panel.units, labels, panel.outcome, panel.treated)
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        [str(10 * t) for t in range(1, 11)],
+        [str(0.1 * t) for t in range(1, 11)],
+        [f"2024-01-{d:02d}" for d in range(1, 29, 3)][:10] + ["2024-01-31"],
+        [f"2024-03-{d:02d}T00:00:00" for d in range(1, 11)],
+    ],
+    ids=["tens", "tenths", "every-3-days", "daily-datetimes"],
+)
+def test_pre_trend_on_evenly_spaced_labels_is_unchanged(labels):
+    """#307: the slope is per average pre-period step, so even spacing reads as before."""
+    panel = _geo(np.random.default_rng(2), trend=1.0)
+    relabeled = _relabel(panel, labels[:10])
+    assert analyze_panel(relabeled)["pre_trend"] == analyze_panel(panel)["pre_trend"]
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ["1", "2", "5", "6", "9", "13", "14", "15", "16", "17"],
+        [
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-08",
+            "2024-01-09",
+            "2024-01-20",
+            "2024-01-21",
+            "2024-01-22",
+            "2024-01-23",
+            "2024-01-24",
+            "2024-01-25",
+        ],
+    ],
+    ids=["numbers", "dates"],
+)
+def test_pre_trend_slope_uses_the_spacing_of_uneven_pre_periods(labels):
+    """#307: each unit's slope is the OLS slope on elapsed time, in average pre-period steps."""
+    from datetime import date
+
+    def elapsed(label: str) -> float:
+        if "-" in label:
+            return float((date.fromisoformat(label) - date.fromisoformat(labels[0])).days)
+        return float(label) - float(labels[0])
+
+    times = np.array([elapsed(label) for label in labels])
+    pre = 6
+    rng = np.random.default_rng(8)
+    n_treated, n_control = 6, 8
+    z = np.arange(n_treated + n_control) < n_treated
+    d = np.outer(z, np.arange(10) >= pre)
+    y = rng.normal(100, 20, (z.size, 1)) + 3.0 * d + rng.standard_normal((z.size, 10))
+    y = y + 0.5 * np.outer(z, times)  # a trend in elapsed time, not in period index
+    report = analyze_panel(Panel([f"u{i}" for i in range(z.size)], labels, y, d))["pre_trend"]
+
+    step = times[pre - 1] / (pre - 1)
+    slopes = np.array([np.polyfit(times[:pre] / step, row[:pre], 1)[0] for row in y])
+    assert report["slope_difference"] == pytest.approx(
+        slopes[z].mean() - slopes[~z].mean(), rel=1e-9
+    )
+    assert report["slope_difference"] == pytest.approx(0.5 * step, abs=0.3)
+    welch = sps.ttest_ind(slopes[z], slopes[~z], equal_var=False)
+    se = abs((slopes[z].mean() - slopes[~z].mean()) / welch.statistic)
+    n1, n2 = n_treated, n_control
+    df = (1 / n1 + 1 / n2) ** 2 / (1 / (n1 * n1 * (n1 - 1)) + 1 / (n2 * n2 * (n2 - 1)))
+    expected = 2 * sps.t.sf(abs(slopes[z].mean() - slopes[~z].mean()) / se, df)
+    assert report["slope_p_value"] == pytest.approx(expected, rel=1e-9)
+
+
 def test_noise_free_panel_reports_zero_variance_but_still_judges_the_trend():
     flat = analyze_panel(_geo(np.random.default_rng(0), noise=0.0))
     assert flat["effect"]["estimate"] == pytest.approx(3.0)

@@ -380,3 +380,38 @@ def test_project_config_seed_seeds_fixed_resampling(tmp_path, monkeypatch):
     )
     assert res.exit_code == 0, res.output
     assert json.loads(res.stdout)["aa_check"]["resampling"]["random_seed"] == 123
+
+
+def test_each_resample_analysis_draws_with_its_own_seed(tmp_path, monkeypatch):
+    """#307: one shared seed would couple the posterior draws of every resample."""
+    import ablift.engine as engine
+
+    real = engine.analyze
+
+    def seeds(*args: str) -> list[int]:
+        seen: list[int] = []
+
+        def recording(inp, **kwargs):
+            seen.append(inp.random_seed)
+            return real(inp, **kwargs)
+
+        monkeypatch.setattr(engine, "analyze", recording)
+        _run(
+            [
+                _conversion_csv(tmp_path),
+                "--method",
+                "bayesian",
+                "--aa",
+                "--aa-resamples",
+                "100",
+                *args,
+            ]
+        )
+        monkeypatch.setattr(engine, "analyze", real)
+        return seen
+
+    first = seeds("--samples", "1000", "--random-seed", "11")
+    assert first[0] == 11  # the real assignment keeps the seed it was given
+    assert len(first) == 101 and len(set(first[1:])) == 100
+    assert seeds("--samples", "1000", "--random-seed", "11") == first
+    assert seeds("--samples", "1000", "--random-seed", "12")[1:] != first[1:]
