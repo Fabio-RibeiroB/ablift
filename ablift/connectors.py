@@ -913,7 +913,9 @@ def detect_input_shape(
             "name, outcome [, is_control] plus stratum column. For aggregated input, combine rows "
             "so each (stratum, variant) appears once.\n" + AGGREGATED_LAYOUT_HELP
         )
-    stray = _stray_columns(table, data_cols[2:])
+    hint = _numeric_names_hint(names, variant_col)
+    # Numeric names mean the columns are out of order, so a text column is not the stray one.
+    stray = [] if hint else _stray_columns(table, data_cols[2:])
     if stray:
         raise ValueError(
             f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
@@ -922,7 +924,7 @@ def detect_input_shape(
             "column." + _POSITIONAL_HINT
         )
     raise ValueError(
-        _numeric_names_hint(names, variant_col)
+        hint
         + f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, but "
         f"the table has {len(data_cols) - 1} value columns. Row-level input must be exactly: "
         "name, outcome [, is_control]. For aggregated input, combine rows so each variant "
