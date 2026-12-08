@@ -248,11 +248,11 @@ Without `--recommend`, `rope_status` is reported and nothing is decided.
 ablift srm --visitors 50000,48500
 ablift srm --visitors 90400,9600 --expected-split 90,10
 ablift srm --visitors control=50000,treatment=48500 --expected-split control=1,treatment=1
-echo '{"visitors": [50000, 48500], "expected_split": [1, 1]}' | ablift srm --input -
+echo '{"visitors": [50000, 48500], "expected_split": [1, 1]}' | ablift srm -
 ```
 
 - `--visitors` takes counts in assignment order (`50000,48500`) or `name=count` pairs. `--expected-split` is parsed like `analyze --expected-split`; `name=weight` pairs need named counts. Omit it for an equal split.
-- `--input FILE` (or `-` for stdin) reads a JSON object with `visitors` (a list of counts or an object of `name: count`) and an optional `expected_split`. A `--expected-split` flag overrides the file's. Pass either `--visitors` or `--input`, not both.
+- `INPUT` (a file path, or `-` for stdin; `--input` is an alias) reads a JSON object with `visitors` (a list of counts or an object of `name: count`) and an optional `expected_split`. A `--expected-split` flag overrides the file's. Pass either `--visitors` or `INPUT`, not both.
 - The output is the `srm` object from `analyze` (`passed`, `p_value`, `observed`, `expected`, `expected_proportions`, `reason`) plus `schema_version`, and is identical to it for the same counts and split. Its schema is `ablift schema srm-output`. `--output FILE` writes it to a file.
 - `passed` is `false` when `p < 0.001`; the command still exits `0`, so check `passed`. Fewer than 2 arms, counts that are not integers `>= 0`, all-zero counts, or a split that doesn't match the arms exit `1`, whether they come from flags or an input file.
 

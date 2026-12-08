@@ -42,6 +42,7 @@ from .cli_config import (
     _parse_rope_option,
     _read_stdin,
     _resolve_analyze_input,
+    _resolve_input,
     _validate_analyze_method_flags,
     _validate_sheet_option,
 )
@@ -1115,7 +1116,7 @@ Examples:
   ablift srm --visitors 50000,48500
   ablift srm --visitors 90400,9600 --expected-split 90,10
   ablift srm --visitors control=50000,treatment=48500
-  echo '{"visitors": [50000, 48500]}' | ablift srm --input -
+  echo '{"visitors": [50000, 48500]}' | ablift srm -
 """
 
 
@@ -1123,6 +1124,12 @@ _SRM_OUT_OF_MEMORY = "Ran out of memory. Pass fewer visitor counts or a smaller 
 
 
 @cli.command(epilog=SRM_EPILOG)
+@click.argument(
+    "input_arg",
+    metavar="[INPUT]",
+    required=False,
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True),
+)
 @click.option(
     "--visitors",
     type=str,
@@ -1143,10 +1150,11 @@ _SRM_OUT_OF_MEMORY = "Ran out of memory. Pass fewer visitor counts or a smaller 
 )
 @click.option(
     "--input",
-    "input_path",
+    "input_opt",
     type=click.Path(exists=True, dir_okay=False, allow_dash=True),
     default=None,
-    help="JSON file or '-' for stdin with 'visitors' and optional 'expected_split' fields.",
+    help="JSON file or '-' for stdin with 'visitors' and optional 'expected_split' fields "
+    "(alias for INPUT).",
 )
 @click.option(
     "--output",
@@ -1156,9 +1164,10 @@ _SRM_OUT_OF_MEMORY = "Ran out of memory. Pass fewer visitor counts or a smaller 
     help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
 def srm(
+    input_arg: str | None,
     visitors: str | None,
     expected_split: str | None,
-    input_path: str | None,
+    input_opt: str | None,
     output_path: str | None,
 ) -> None:
     """Check visitor counts for a sample ratio mismatch (SRM).
@@ -1168,9 +1177,10 @@ def srm(
     from .connectors import build_srm_request_from_dict, parse_visitor_counts
     from .engine import evaluate_srm
 
+    input_path = _resolve_input(input_arg, input_opt)
     if (visitors is None) == (input_path is None):
-        raise click.UsageError("Give exactly one of --visitors or --input.")
-    _reject_path_clashes([("--input", input_path), ("--output", output_path)], reads_config=False)
+        raise click.UsageError("Give exactly one of --visitors or INPUT (or --input).")
+    _reject_path_clashes([("INPUT", input_path), ("--output", output_path)], reads_config=False)
     try:
         split = _parse_expected_split_option(expected_split) if expected_split is not None else None
         if visitors is not None:
@@ -1337,8 +1347,8 @@ def did(
 EXAMPLE_INPUT_EPILOG = """\b
 Examples:
   ablift example-input | ablift analyze -
-  ablift example-input duration | ablift duration --input -
-  ablift example-input srm | ablift srm --input -
+  ablift example-input duration | ablift duration -
+  ablift example-input srm | ablift srm -
   ablift example-input did | ablift did -
 """
 
