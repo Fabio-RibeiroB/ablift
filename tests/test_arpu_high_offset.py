@@ -181,6 +181,72 @@ def test_bayesian_cuped_default_prior_is_shift_invariant() -> None:
     _assert_same(moved["comparisons"][0], base["comparisons"][0])
 
 
+def test_bayesian_arpu_zero_variance_rounding_tie_does_not_ship() -> None:
+    """1000 x 0.70 vs 999 x 0.70 differ by 1 ulp from float summation and must stay a tie."""
+    rows = [{"arm": "control", "revenue": "0.70"} for _ in range(1000)] + [
+        {"arm": "treatment", "revenue": "0.70"} for _ in range(999)
+    ]
+    res = _run(rows, "bayesian", samples=5_000, random_seed=7, decision_policy={"enabled": True})
+    comp = res["comparisons"][0]
+    assert comp["probability_beats_control"] == 0.0
+    assert comp["expected_loss"] == 0.0
+    assert comp["ci_low"] == 0.0
+    assert comp["ci_high"] == 0.0
+    assert res["recommendation"]["action"] == "continue_collecting_data"
+
+
+def test_bayesian_arpu_zero_variance_real_lift_is_preserved() -> None:
+    """Two constant arms with a real difference (0.70 vs 0.80) are not snapped to a tie."""
+    rows = [{"arm": "control", "revenue": "0.70"} for _ in range(100)] + [
+        {"arm": "treatment", "revenue": "0.80"} for _ in range(100)
+    ]
+    res = _run(rows, "bayesian", samples=5_000, random_seed=7)
+    comp = res["comparisons"][0]
+    assert comp["probability_beats_control"] == 1.0
+    assert comp["ci_low"] == pytest.approx(0.10)
+    assert comp["ci_high"] == pytest.approx(0.10)
+
+
+def test_bayesian_arpu_zero_variance_rescaling_tie_stays_invariant() -> None:
+    """Scaling tied zero-variance arms by 10 must not flip probability_beats_control via 1 ulp."""
+    payload: dict[str, Any] = {
+        "method": "bayesian",
+        "primary_metric": "arpu",
+        "alpha": 0.05,
+        "samples": 4_000,
+        "random_seed": 1,
+        "variants": [
+            {
+                "name": "arm0",
+                "is_control": True,
+                "visitors": 65538,
+                "revenue_sum": 3.055377766605228e-251,
+                "revenue_sum_squares": 0.0,
+            },
+            {
+                "name": "arm1",
+                "is_control": False,
+                "visitors": 2,
+                "revenue_sum": 9.323988423831145e-256,
+                "revenue_sum_squares": 0.0,
+            },
+        ],
+    }
+    scaled = dict(
+        payload,
+        variants=[
+            dict(v, revenue_sum=float(v["revenue_sum"]) * 10.0, revenue_sum_squares=0.0)
+            for v in payload["variants"]
+        ],
+    )
+    orig = analyze(parse_payload(payload)).comparisons[0]
+    moved = analyze(parse_payload(scaled)).comparisons[0]
+    assert orig.probability_beats_control == 0.0
+    assert moved.probability_beats_control == 0.0
+    assert orig.expected_loss == 0.0
+    assert moved.expected_loss == 0.0
+
+
 def _nig(mu0: float) -> dict[str, Any]:
     return {"nig": {"mu0": mu0, "kappa0": 1e-6, "alpha0": 1e-6, "beta0": 1e-7}}
 

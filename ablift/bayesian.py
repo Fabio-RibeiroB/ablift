@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from .comparison import (
+    _EPS,
     _comparison,
     _control_mean_is_zero,
     _ratio_mean_and_var,
@@ -33,6 +34,43 @@ def _finite_or_none(values: np.ndarray) -> list[float | None]:
     return [float(v) if math.isfinite(v) else None for v in values]
 
 
+def _snap_zero_variance_ties(
+    ordered_variants: list[VariantInput],
+    draws: list[np.ndarray],
+) -> list[np.ndarray]:
+    """Align zero-variance arm draws whose means agree within float summation rounding.
+
+    Under the exact reference prior (or zero-variance ratio draws), an arm where every user
+    has the same value produces a constant posterior draw array. Two arms with the same
+    constant value and different sizes (e.g. 1000 x 0.70 vs 999 x 0.70, or equal means
+    rescaled by a non-power-of-two currency factor) can differ by a few ulps, turning a tie
+    into ``probability_beats_control = 1.0``. Matches ``frequentist._mean_rounding_error``.
+    """
+    const_vals: list[float | None] = [
+        float(d[0])
+        if d.size > 0 and (d.size == 1 or d[0] == d[1]) and bool(np.all(d == d[0]))
+        else None
+        for d in draws
+    ]
+    const_indices = [i for i, v in enumerate(const_vals) if v is not None]
+    if len(const_indices) < 2:
+        return draws
+    snapped = list(draws)
+    for pos, idx in enumerate(const_indices[1:], start=1):
+        val = const_vals[idx]
+        assert val is not None
+        n_j = ordered_variants[idx].visitors
+        for earlier in const_indices[:pos]:
+            ref = const_vals[earlier]
+            assert ref is not None
+            n_i = ordered_variants[earlier].visitors
+            tol = (n_i + n_j) * _EPS * max(abs(ref), abs(val))
+            if abs(val - ref) <= tol:
+                snapped[idx] = snapped[earlier]
+                break
+    return snapped
+
+
 def _summarize_bayesian_draws(
     variants: list[VariantInput],
     control: VariantInput,
@@ -55,6 +93,8 @@ def _summarize_bayesian_draws(
     sample-length buffers, which the quantiles may then partition in place. Credible
     intervals are equal-tailed at level ``1 - alpha``.
     """
+    ordered_variants = [control, *treatments]
+    draws = _snap_zero_variance_ties(ordered_variants, draws)
     n = draws[0].size
     # Running maximum over arms. Strict ">" keeps the first maximum on ties, as argmax does (for NaN-free draws).
     best = draws[0].copy()
