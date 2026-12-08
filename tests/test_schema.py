@@ -3,6 +3,7 @@ import json
 import unittest
 from typing import Any
 
+import click
 from click.testing import CliRunner
 
 from ablift.cli import cli
@@ -192,17 +193,37 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
         errors = validate_json_schema(instance, self.schemas[schema_name])
         self.assertEqual(errors, [], f"{schema_name} validation errors: {errors}")
 
-    def test_example_input_and_its_analyze_output_validate(self):
-        ex = self.runner.invoke(cli, ["example-input"])
-        self.assertEqual(ex.exit_code, 0, ex.output)
-        example_payload = json.loads(ex.stdout)
-        self._assert_valid(example_payload, "analyze-input")
+    def test_every_example_input_validates_and_runs_cleanly_through_its_command(self):
+        # target: (command reading the example on stdin, input schema, output schema)
+        cases = {
+            "analyze": (["analyze", "-"], "analyze-input", "analyze-output"),
+            "duration": (["duration", "--input", "-"], "duration-input", "duration-output"),
+            "srm": (["srm", "--input", "-"], None, "srm-output"),
+            "did": (["did", "-"], None, "did-output"),
+        }
+        target = next(p for p in cli.commands["example-input"].params if p.name == "target")
+        assert isinstance(target.type, click.Choice)
+        self.assertEqual(set(cases), set(target.type.choices))
+        for name, (command, input_schema, output_schema) in cases.items():
+            with self.subTest(target=name):
+                ex = self.runner.invoke(cli, ["example-input", name])
+                self.assertEqual(ex.exit_code, 0, ex.output)
+                if input_schema:
+                    self._assert_valid(json.loads(ex.stdout), input_schema)
+                run = self.runner.invoke(cli, command, input=ex.stdout)
+                self.assertEqual(run.exit_code, 0, run.output)
+                self.assertEqual(run.stderr, "")
+                result = json.loads(run.stdout)
+                self._assert_valid(result, output_schema)
+                self.assertEqual(result.get("risk_flags", []), [])
+                self.assertIs(result.get("passed", True), True)
 
-        an = self.runner.invoke(
-            cli, ["analyze", "--input", "-", "--samples", "2000"], input=ex.output
+    def test_example_input_defaults_to_a_sequential_analyze_payload(self):
+        default = self.runner.invoke(cli, ["example-input"])
+        self.assertEqual(
+            default.stdout, self.runner.invoke(cli, ["example-input", "analyze"]).stdout
         )
-        self.assertEqual(an.exit_code, 0, an.output)
-        self._assert_valid(json.loads(an.stdout), "analyze-output")
+        self.assertEqual(json.loads(default.stdout)["method"], "sequential")
 
     def test_analyze_inputs_and_outputs_all_methods_and_metrics(self):
         abn_conv = {
