@@ -85,6 +85,48 @@ class OutputFileTests(TmpDirCase):
         self.assert_clean_error(both, code=2)
         self.assertIn("--output", both.output)
 
+    def test_text_prints_the_report_in_place_of_json(self):
+        src = self.write("in.csv", CSV_BASIC)
+        out, report = self.dir / "out.json", self.dir / "report.md"
+        args = ["analyze", src, "--method", "sequential"]
+        self.assertEqual(self.run_cli([*args, "--output", out, "--report", report]).exit_code, 0)
+        with chdir(self.dir):
+            text = self.run_cli([*args, "--text"])
+        self.assertEqual(text.exit_code, 0, text.output)
+        self.assertEqual(text.stdout, report.read_text(encoding="utf-8"))
+        self.assertTrue(text.stdout.endswith("\n") and not text.stdout.endswith("\n\n"))
+        self.assertEqual(
+            sorted(p.name for p in self.dir.iterdir()), ["in.csv", out.name, report.name]
+        )
+
+    def test_text_rejects_other_outputs_and_validate_only(self):
+        src = self.write("in.csv", CSV_BASIC)
+        for extra in (
+            ["--output", "-"],
+            ["--output", "out.json"],
+            ["--report", "-"],
+            ["--report", "report.md"],
+            ["--validate-only"],
+        ):
+            with self.subTest(extra=extra), chdir(self.dir):
+                result = self.run_cli(["analyze", src, "--method", "sequential", "--text", *extra])
+                self.assert_clean_error(result, code=2)
+                self.assertEqual([p.name for p in self.dir.iterdir()], ["in.csv"])
+
+    def test_text_still_writes_state_and_works_with_aa(self):
+        src = self.write("in.csv", CSV_BASIC)
+        state = self.dir / "look.state.json"
+        result = self.run_cli(
+            ["analyze", src, "--method", "sequential", "--text", "--state", state]
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertTrue(result.stdout.startswith("# A/B Analysis Report"))
+        self.assertEqual(len(json.loads(state.read_text(encoding="utf-8"))["looks"]), 1)
+
+        aa = self.run_cli(["analyze", src, "--method", "sequential", "--text", "--aa"])
+        self.assertEqual(aa.exit_code, 0, aa.output)
+        self.assertIn("A/A Validation", aa.stdout)
+
 
 class PrecedenceTests(TmpDirCase):
     def run_in_dir(self, args):

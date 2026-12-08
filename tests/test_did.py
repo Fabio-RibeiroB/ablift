@@ -835,6 +835,33 @@ def test_cli_report_beside_json_on_disk_and_stdout(tmp_path):
     assert json.loads(json_to_stdout.stdout) == result and report.exists()
 
 
+def test_cli_text_prints_the_report_in_place_of_json(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    res = CliRunner().invoke(cli, [*GEO_ARGS, "--text"])
+    assert res.exit_code == 0, res.output
+    assert res.stdout.startswith("# ") and res.stdout.endswith("\n")
+    out = tmp_path / "did.json"
+    assert CliRunner().invoke(cli, [*GEO_ARGS, "--output", str(out)]).exit_code == 0
+    assert res.stdout == render_did_report(json.loads(out.read_text()))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--output", "-"],
+        ["--output", "did.json"],
+        ["--report", "-"],
+        ["--report", "did.md"],
+        ["--validate-only"],
+    ],
+)
+def test_cli_text_rejects_other_outputs_and_validate_only(tmp_path, monkeypatch, extra):
+    monkeypatch.chdir(tmp_path)
+    res = CliRunner().invoke(cli, [*GEO_ARGS, "--text", *extra])
+    assert res.exit_code == 2 and "--text" in res.output, res.output
+    assert not list(tmp_path.iterdir())
+
+
 def test_cli_report_to_stdout_cannot_collide_with_json(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     res = CliRunner().invoke(cli, [*GEO_ARGS, "--report", "-"])

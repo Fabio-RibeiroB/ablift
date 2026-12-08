@@ -1,0 +1,1 @@
+`ablift analyze --text` and `ablift did --text` print the Markdown report to stdout instead of JSON, like `ablift doctor --text`. JSON stays the default. `--text` cannot be combined with `--output`, `--report` or `--validate-only` (exit 2).
