@@ -199,6 +199,7 @@ class TestStateNeedsAChosenMethod:
         result = _run(_write(tmp_path, "exp.json", _payload()), "--state", state, "--force")
         assert result.exit_code == 2, result.output
         assert "--force does not apply to --method bayesian" in result.output
+        assert "checks cannot be overridden" in result.output
 
 
 class TestStateFilesDoNotCross:
@@ -327,3 +328,93 @@ class TestStateFilesDoNotCross:
         result = _run(src, "--state", str(state))
         assert result.exit_code == 1, result.output
         assert message in result.output
+
+
+class TestContinuity:
+    """#307: a look must continue the recorded experiment's metric, control and counts."""
+
+    def _first_look(self, tmp_path: Path) -> tuple[Path, str]:
+        state = tmp_path / "exp.bayes.json"
+        assert _run(_write(tmp_path, "a.json", _payload()), "--state", str(state)).exit_code == 0
+        return state, state.read_text(encoding="utf-8")
+
+    def _rejected(self, tmp_path: Path, payload: dict[str, Any], *needles: str) -> None:
+        state, before = self._first_look(tmp_path)
+        result = _run(_write(tmp_path, "b.json", payload), "--state", str(state))
+        assert result.exit_code == 1, result.output
+        for needle in needles:
+            assert needle in result.output
+        assert state.read_text(encoding="utf-8") == before
+
+    def test_the_header_records_the_metric_and_control(self, tmp_path: Path):
+        state, _ = self._first_look(tmp_path)
+        ledger = json.loads(state.read_text(encoding="utf-8"))
+        assert ledger["primary_metric"] == "conversion_rate"
+        assert ledger["control_variant"] == "control"
+        assert validate_json_schema(ledger, get_schema("bayesian-state")) == []
+
+    def test_a_swapped_control_is_rejected(self, tmp_path: Path):
+        swapped = _payload(21000)
+        swapped["variants"][0]["is_control"] = False
+        swapped["variants"][1]["is_control"] = True
+        self._rejected(
+            tmp_path, swapped, "control_variant: 'control' in the state file, 'treatment' now"
+        )
+
+    def test_a_changed_metric_is_rejected(self, tmp_path: Path):
+        arpu = _payload(21000, primary_metric="arpu")
+        for v in arpu["variants"]:
+            v.update(revenue_sum=float(v["visitors"]), revenue_sum_squares=3.0 * v["visitors"])
+        self._rejected(
+            tmp_path,
+            arpu,
+            "primary_metric: 'conversion_rate' in the state file, 'arpu' now",
+            "Use one state file per experiment and primary metric.",
+        )
+
+    def test_decreasing_visitors_are_rejected(self, tmp_path: Path):
+        self._rejected(
+            tmp_path,
+            _payload(19000),
+            "visitors for control decreased from 20000 to 19000",
+            "cumulative",
+            "If the data was restated (deduplication, bot filtering), this file cannot record "
+            "the look: analyze it with a new state file and report the 1 look already recorded "
+            "in ",
+        )
+
+    def test_validate_only_rejects_a_discontinuous_look(self, tmp_path: Path):
+        state, before = self._first_look(tmp_path)
+        src = _write(tmp_path, "b.json", _payload(19000))
+        result = _run(src, "--state", str(state), "--validate-only")
+        assert result.exit_code == 1, result.output
+        assert "decreased from 20000 to 19000" in result.output
+        assert state.read_text(encoding="utf-8") == before
+
+    def test_a_ledger_without_the_header_fields_still_continues(self, tmp_path: Path):
+        state, _ = self._first_look(tmp_path)
+        # A ledger written before #307 records neither field, so neither can be checked.
+        ledger = json.loads(state.read_text(encoding="utf-8"))
+        del ledger["primary_metric"], ledger["control_variant"]
+        state.write_text(json.dumps(ledger), encoding="utf-8")
+        assert validate_json_schema(ledger, get_schema("bayesian-state")) == []
+
+        swapped = _payload(21000)
+        swapped["variants"][0]["is_control"] = False
+        swapped["variants"][1]["is_control"] = True
+        assert FLAG in _flags(_run(_write(tmp_path, "b.json", swapped), "--state", str(state)))
+        later = json.loads(state.read_text(encoding="utf-8"))
+        assert "control_variant" not in later and "primary_metric" not in later
+        # The counts are recorded in every look, so a decrease is still caught.
+        result = _run(_write(tmp_path, "c.json", _payload(19000)), "--state", str(state))
+        assert result.exit_code == 1, result.output
+        assert "decreased from 21000 to 19000" in result.output
+
+    @pytest.mark.parametrize("field", ["primary_metric", "control_variant"])
+    def test_a_non_string_header_field_is_corrupt(self, field: str, tmp_path: Path):
+        state, _ = self._first_look(tmp_path)
+        ledger = json.loads(state.read_text(encoding="utf-8"))
+        ledger[field] = 3
+        state.write_text(json.dumps(ledger), encoding="utf-8")
+        with pytest.raises(StateError, match=f"{field} must be a string"):
+            BayesianLookHistory.load(str(state))

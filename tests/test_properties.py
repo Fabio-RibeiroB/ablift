@@ -310,6 +310,7 @@ def test_bayesian_arpu_verdict_does_not_depend_on_currency_unit(payload: dict, c
 FINITE = st.floats(min_value=-1e100, max_value=1e100)
 
 
+@example(metric="arpu", c_mean=0.0, t_mean=5e-324, se=1.0, k=10.0)
 @given(
     metric=st.sampled_from(["arpu", "ratio"]),
     c_mean=st.one_of(st.just(0.0), FINITE),
@@ -320,11 +321,19 @@ FINITE = st.floats(min_value=-1e100, max_value=1e100)
 def test_default_tau_rescales_with_the_data(
     metric: str, c_mean: float, t_mean: float, se: float, k: float
 ) -> None:
-    """Issues #93 and #95: no absolute floor, so the default tau carries the data's unit."""
+    """Issues #93, #95 and #287: no absolute floor, so the default tau carries the data's unit.
+
+    Below the normal floats, rescaling is only as exact as the smallest float, ``ulp(0)``, and
+    a mean that rescales to 0 is no longer the same data.
+    """
+    assume((c_mean * k == 0) == (c_mean == 0) and (t_mean * k == 0) == (t_mean == 0))
     tau = default_sequential_tau(metric, c_mean, t_mean, se)
-    assert tau > 0
+    assert tau > 0 or abs(c_mean) + abs(t_mean) < 20 * math.ulp(0.0)
     assert math.isclose(
-        default_sequential_tau(metric, c_mean * k, t_mean * k, se * k), tau * k, rel_tol=1e-12
+        default_sequential_tau(metric, c_mean * k, t_mean * k, se * k),
+        tau * k,
+        rel_tol=1e-12,
+        abs_tol=(k + 2) * math.ulp(0.0),
     )
 
 

@@ -59,6 +59,29 @@ class ProjectConfigTests(unittest.TestCase):
                 self.assertEqual(settings["alpha"], 0.1)
                 self.assertEqual(settings["samples"], 2000)
 
+    def test_config_expected_split_error_names_pyproject(self):
+        path = self.pyproject("[tool.ablift]\nexpected_split = [0.5, 0.3, 0.2]\n")
+        for src in ("in.csv", "in.json"):
+            with self.subTest(src=src), chdir(self.dir):
+                result = CliRunner().invoke(cli, ["analyze", src, "--method", "fixed"])
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn(
+                    "expected_split length (3) must match number of variants (2). This "
+                    f"expected_split is set in [tool.ablift] in {path}: fix it there, override "
+                    "it with --expected-split, or pass --no-config.",
+                    result.stderr,
+                )
+
+    def test_expected_split_from_the_command_line_does_not_blame_pyproject(self):
+        self.pyproject("[tool.ablift]\nexpected_split = [0.5, 0.5]\n")
+        with chdir(self.dir):
+            result = CliRunner().invoke(
+                cli, ["analyze", "in.csv", "--method", "fixed", "--expected-split", "1,1,1"]
+            )
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("expected_split length (3)", result.stderr)
+        self.assertNotIn("pyproject", result.stderr)
+
     def test_no_config_ignores_pyproject_completely(self):
         self.pyproject('[tool.ablift]\nalpha = 0.1\nsamples = 2000\nmethod = "fixed"\n')
         for src in ("in.csv", "in.json"):

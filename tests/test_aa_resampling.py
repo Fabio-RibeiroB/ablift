@@ -168,8 +168,9 @@ def test_miscalibrated_analysis_is_caught(tmp_path):
     """An analysis that understates its standard error by a third flags far more than alpha."""
     inp, rows, build, seed = _load(_conversion_csv(tmp_path))
 
-    def overconfident(table):
-        result = analyze(parse_payload(split_resample_seed(build(table))[0]), aa_mode=True)
+    def overconfident(table, seed):
+        payload = split_resample_seed({**build(table), "random_seed": seed})[0]
+        result = analyze(parse_payload(payload), aa_mode=True)
         comps = []
         for c in result.comparisons:
             assert c.test_statistic is not None
@@ -380,3 +381,38 @@ def test_project_config_seed_seeds_fixed_resampling(tmp_path, monkeypatch):
     )
     assert res.exit_code == 0, res.output
     assert json.loads(res.stdout)["aa_check"]["resampling"]["random_seed"] == 123
+
+
+def test_each_resample_analysis_draws_with_its_own_seed(tmp_path, monkeypatch):
+    """#307: one shared seed would couple the posterior draws of every resample."""
+    import ablift.engine as engine
+
+    real = engine.analyze
+
+    def seeds(*args: str) -> list[int]:
+        seen: list[int] = []
+
+        def recording(inp, **kwargs):
+            seen.append(inp.random_seed)
+            return real(inp, **kwargs)
+
+        monkeypatch.setattr(engine, "analyze", recording)
+        _run(
+            [
+                _conversion_csv(tmp_path),
+                "--method",
+                "bayesian",
+                "--aa",
+                "--aa-resamples",
+                "100",
+                *args,
+            ]
+        )
+        monkeypatch.setattr(engine, "analyze", real)
+        return seen
+
+    first = seeds("--samples", "1000", "--random-seed", "11")
+    assert first[0] == 11  # the real assignment keeps the seed it was given
+    assert len(first) == 101 and len(set(first[1:])) == 100
+    assert seeds("--samples", "1000", "--random-seed", "11") == first
+    assert seeds("--samples", "1000", "--random-seed", "12")[1:] != first[1:]
