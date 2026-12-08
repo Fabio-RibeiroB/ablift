@@ -6,6 +6,10 @@ on:
   pull_request:
     # Defaults plus label changes, so adding or removing no-changelog re-runs the gate.
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  # Nightly, so a macOS-only break surfaces within a day (macOS is off the PR gate).
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -67,15 +71,15 @@ jobs:
 
   # macOS and Windows on one Python version (#230). A separate job so the Linux
   # Python-version matrix above stays independent of the OS coverage.
+  # Windows gates every PR (it catches real path and encoding bugs, e.g. #339)
+  # and runs in about 100 s. macOS runners queue for ~10 minutes on GitHub Free,
+  # so macOS runs only on pushes to main, nightly and on demand: ablift is pure
+  # Python and Linux covers POSIX on every PR.
   test-os:
-    # Branch protection requires PRs to be up to date with main, so the merged
-    # tree already passed here on its PR; skipping the push re-run frees the
-    # scarce macOS runners for the next PR in the merge queue.
-    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["windows-latest"]') || fromJSON('["macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
