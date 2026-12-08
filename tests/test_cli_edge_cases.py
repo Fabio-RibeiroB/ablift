@@ -295,7 +295,7 @@ class MetaCommandTests(TmpDirCase):
         payload = json.loads(example.stdout)
         self.assertNotIn("decision_policy", payload)  # recommendations are opt-in
         src = self.write("example.json", example.output)
-        result = self.run_cli(["analyze", "--input", src, "--samples", 2000])
+        result = self.run_cli(["analyze", "--input", src])
         self.assertEqual(result.exit_code, 0, result.output)
         data = json.loads(result.stdout)
         self.assertEqual(data["experiment_name"], payload["experiment_name"])
