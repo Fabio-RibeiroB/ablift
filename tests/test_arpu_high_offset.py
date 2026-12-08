@@ -89,6 +89,164 @@ def test_row_level_results_do_not_depend_on_the_offset(method: str, offset: floa
     _assert_same(moved["comparisons"][0], base["comparisons"][0])
 
 
+@pytest.mark.parametrize("offset", (1e3, 1e5, 1e6, 1e7, 1e9))
+def test_row_level_bayesian_default_prior_does_not_depend_on_the_offset(offset: float) -> None:
+    """Issue #281: default Bayesian ARPU reference prior is strictly shift-invariant."""
+    base = _run(_rows(0.0), "bayesian")
+    moved = _run(_rows(offset), "bayesian")
+    _assert_same(moved["comparisons"][0], base["comparisons"][0])
+    assert moved["comparisons"][0]["probability_beats_control"] > 0.9999
+    assert moved["analysis_settings"]["priors"] == {
+        "family": "normal_inverse_gamma",
+        "mu0": None,
+        "kappa0": 0.0,
+        "alpha0": -0.5,
+        "beta0": 0.0,
+        "beta0_scale": "reference",
+    }
+
+
+def test_bayesian_arpu_small_n_tight_spread_far_from_zero_issue_281() -> None:
+    """Exact #281 reproducer: 50.0 vs 50.0003 with sd=0.001, n=100 -> P(T > C) ~ 0.982."""
+    n = 100
+    base = np.linspace(-1.0, 1.0, n)
+    base = (base - base.mean()) / base.std(ddof=1) * 0.001
+    c_vals = 50.0 + base
+    t_vals = 50.0003 + base
+    rows = [{"arm": "control", "revenue": repr(float(v))} for v in c_vals] + [
+        {"arm": "treatment", "revenue": repr(float(v))} for v in t_vals
+    ]
+    res = _run(rows, "bayesian", samples=100_000, random_seed=7)
+    comp = res["comparisons"][0]
+    # P(mu_t > mu_c) under the two exact Student-t_99(x_bar, 0.001 / 10) marginals is 0.9820
+    # (scipy quadrature); 100k draws give a Monte Carlo SE of about 0.0004.
+    assert comp["probability_beats_control"] == pytest.approx(0.9820, abs=0.003)
+    assert comp["ci_low"] > 0.0
+
+
+def test_bayesian_arpu_default_prior_is_independent_of_third_arm() -> None:
+    """Adding an unrelated high-mean/high-variance third arm must not alter A vs B."""
+    rng = np.random.default_rng(281)
+    c_vals = 50.0 + rng.normal(0.0, 0.001, 100)
+    t_vals = 50.001 + rng.normal(0.0, 0.001, 100)
+    wild_vals = 500.0 + rng.normal(0.0, 200.0, 100)
+    two_arm_rows = [{"arm": "control", "revenue": repr(float(v))} for v in c_vals] + [
+        {"arm": "treatment", "revenue": repr(float(v))} for v in t_vals
+    ]
+    three_arm_rows = two_arm_rows + [{"arm": "wild", "revenue": repr(float(v))} for v in wild_vals]
+    two = _run(two_arm_rows, "bayesian", samples=20_000, random_seed=7)["comparisons"][0]
+    three = next(
+        c
+        for c in _run(three_arm_rows, "bayesian", samples=20_000, random_seed=7)["comparisons"]
+        if c["treatment"] == "treatment"
+    )
+    assert three["probability_beats_control"] == two["probability_beats_control"]
+    assert three["ci_low"] == two["ci_low"]
+    assert three["ci_high"] == two["ci_high"]
+    assert three["expected_loss"] == two["expected_loss"]
+
+
+def test_bayesian_cuped_default_prior_is_shift_invariant() -> None:
+    """Default Bayesian CUPED uses the same reference prior and is shift-invariant."""
+    rng = np.random.default_rng(19)
+    n = 200
+    x_c = rng.normal(10.0, 2.0, n)
+    x_t = rng.normal(10.0, 2.0, n)
+    y_c = 1.5 * x_c + rng.normal(0.0, 0.5, n)
+    y_t = 1.5 * x_t + 0.25 + rng.normal(0.0, 0.5, n)
+
+    def cuped_res(offset: float) -> dict[str, Any]:
+        rows = [
+            {"arm": "control", "revenue": repr(float(y + offset)), "pre": repr(float(x))}
+            for x, y in zip(x_c, y_c, strict=True)
+        ] + [
+            {"arm": "treatment", "revenue": repr(float(y + offset)), "pre": repr(float(x))}
+            for x, y in zip(x_t, y_t, strict=True)
+        ]
+        payload = build_payload_from_rows(
+            rows,
+            defaults={
+                "method": "bayesian",
+                "primary_metric": "arpu",
+                "samples": 20_000,
+                "covariate_column": "pre",
+            },
+        )
+        return analyze(parse_payload(payload)).to_dict()
+
+    base = cuped_res(0.0)
+    moved = cuped_res(1e5)
+    assert moved["analysis_settings"]["priors"]["family"] == "cuped_normal_inverse_gamma"
+    assert moved["analysis_settings"]["priors"]["beta0_scale"] == "reference"
+    _assert_same(moved["comparisons"][0], base["comparisons"][0])
+
+
+def test_bayesian_arpu_zero_variance_rounding_tie_does_not_ship() -> None:
+    """1000 x 0.70 vs 999 x 0.70 differ by 1 ulp from float summation and must stay a tie."""
+    rows = [{"arm": "control", "revenue": "0.70"} for _ in range(1000)] + [
+        {"arm": "treatment", "revenue": "0.70"} for _ in range(999)
+    ]
+    res = _run(rows, "bayesian", samples=5_000, random_seed=7, decision_policy={"enabled": True})
+    comp = res["comparisons"][0]
+    assert comp["probability_beats_control"] == 0.0
+    assert comp["expected_loss"] == 0.0
+    assert comp["ci_low"] == 0.0
+    assert comp["ci_high"] == 0.0
+    assert res["recommendation"]["action"] == "continue_collecting_data"
+
+
+def test_bayesian_arpu_zero_variance_real_lift_is_preserved() -> None:
+    """Two constant arms with a real difference (0.70 vs 0.80) are not snapped to a tie."""
+    rows = [{"arm": "control", "revenue": "0.70"} for _ in range(100)] + [
+        {"arm": "treatment", "revenue": "0.80"} for _ in range(100)
+    ]
+    res = _run(rows, "bayesian", samples=5_000, random_seed=7)
+    comp = res["comparisons"][0]
+    assert comp["probability_beats_control"] == 1.0
+    assert comp["ci_low"] == pytest.approx(0.10)
+    assert comp["ci_high"] == pytest.approx(0.10)
+
+
+def test_bayesian_arpu_zero_variance_rescaling_tie_stays_invariant() -> None:
+    """Scaling tied zero-variance arms by 10 must not flip probability_beats_control via 1 ulp."""
+    payload: dict[str, Any] = {
+        "method": "bayesian",
+        "primary_metric": "arpu",
+        "alpha": 0.05,
+        "samples": 4_000,
+        "random_seed": 1,
+        "variants": [
+            {
+                "name": "arm0",
+                "is_control": True,
+                "visitors": 65538,
+                "revenue_sum": 3.055377766605228e-251,
+                "revenue_sum_squares": 0.0,
+            },
+            {
+                "name": "arm1",
+                "is_control": False,
+                "visitors": 2,
+                "revenue_sum": 9.323988423831145e-256,
+                "revenue_sum_squares": 0.0,
+            },
+        ],
+    }
+    scaled = dict(
+        payload,
+        variants=[
+            dict(v, revenue_sum=float(v["revenue_sum"]) * 10.0, revenue_sum_squares=0.0)
+            for v in payload["variants"]
+        ],
+    )
+    orig = analyze(parse_payload(payload)).comparisons[0]
+    moved = analyze(parse_payload(scaled)).comparisons[0]
+    assert orig.probability_beats_control == 0.0
+    assert moved.probability_beats_control == 0.0
+    assert orig.expected_loss == 0.0
+    assert moved.expected_loss == 0.0
+
+
 def _nig(mu0: float) -> dict[str, Any]:
     return {"nig": {"mu0": mu0, "kappa0": 1e-6, "alpha0": 1e-6, "beta0": 1e-7}}
 
@@ -97,8 +255,6 @@ def _nig(mu0: float) -> dict[str, Any]:
 def test_row_level_bayesian_with_a_shifted_prior_does_not_depend_on_the_offset(
     offset: float,
 ) -> None:
-    # The default prior centres on 0, so it is not shift-invariant (#281). A prior that moves
-    # with the data shows the posterior itself keeps the exact variance.
     base = _run(_rows(0.0), "bayesian", priors=_nig(0.0))
     moved = _run(_rows(offset), "bayesian", priors=_nig(offset))
     _assert_same(moved["comparisons"][0], base["comparisons"][0])

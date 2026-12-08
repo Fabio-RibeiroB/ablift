@@ -303,7 +303,7 @@ def test_bayesian_arpu_is_unit_invariant(dataset: str, scale: float) -> None:
     base = analyze(parse_payload(_bayesian_arpu_payload(variants, 1.0)))
     scaled = analyze(parse_payload(_bayesian_arpu_payload(variants, scale)))
     assert base.recommendation is not None and base.recommendation.action == "ship_v1"
-    assert base.analysis_settings.priors["beta0_scale"] == "pooled_sample_variance"
+    assert base.analysis_settings.priors["beta0_scale"] == "reference"
     _assert_bayesian_scaled(base, scaled, scale)
 
 
@@ -322,7 +322,7 @@ def test_bayesian_cuped_is_unit_invariant(cy: float, cx: float) -> None:
         )
     )
     assert scaled.analysis_settings.priors["family"] == "cuped_normal_inverse_gamma"
-    assert scaled.analysis_settings.priors["beta0_scale"] == "pooled_sample_variance"
+    assert scaled.analysis_settings.priors["beta0_scale"] == "reference"
     # x_sd=0.001 with x_mean=1.5 has condition number ~2e6 on sum(x^2) - sum(x)^2 / n,
     # matching the rel=1e-6 tolerance in test_cuped_verdict_does_not_depend_on_units.
     _assert_bayesian_scaled(base, scaled, cy, rel=1e-6)

@@ -1020,7 +1020,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     d_cuped_conv["analysis_settings"]["priors"]["beta0_scale"],
-                    "pooled_sample_variance",
+                    "reference",
                 )
                 self.assertEqual(
                     d_cuped_conv["comparisons"][0]["probability_beats_control"],
@@ -1081,7 +1081,7 @@ class CliConfigAndReportingTests(unittest.TestCase):
                     json.loads(r_cuped_json_cfg.stdout)["analysis_settings"]["priors"][
                         "beta0_scale"
                     ],
-                    "pooled_sample_variance",
+                    "reference",
                 )
                 r_cuped_json_explicit = self.runner.invoke(
                     cli,

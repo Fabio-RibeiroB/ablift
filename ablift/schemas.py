@@ -1523,9 +1523,9 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "description": (
                             "Prior family and resolved parameters used for Bayesian inference "
                             "(Beta(alpha_prior, beta_prior) for conversion_rate, "
-                            "Normal-Inverse-Gamma with pooled_sample_variance or fixed beta0 for "
-                            "ARPU/CUPED, delta_normal_asymptotic for ratio, or not_applicable for "
-                            "non-Bayesian methods)."
+                            "Normal-Inverse-Gamma for ARPU/CUPED, either the default reference "
+                            "prior or a fixed custom one, delta_normal_asymptotic for ratio, or "
+                            "not_applicable for non-Bayesian methods)."
                         ),
                         "oneOf": [
                             {
@@ -1559,14 +1559,37 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                             "cuped_normal_inverse_gamma",
                                         ],
                                     },
+                                    "mu0": {"type": "null"},
+                                    "kappa0": {"const": 0.0},
+                                    "alpha0": {"const": -0.5},
+                                    "beta0": {"const": 0.0},
+                                    "beta0_scale": {"const": "reference"},
+                                },
+                                "required": [
+                                    "family",
+                                    "mu0",
+                                    "kappa0",
+                                    "alpha0",
+                                    "beta0",
+                                    "beta0_scale",
+                                ],
+                                "additionalProperties": False,
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "family": {
+                                        "type": "string",
+                                        "enum": [
+                                            "normal_inverse_gamma",
+                                            "cuped_normal_inverse_gamma",
+                                        ],
+                                    },
                                     "mu0": {"type": "number"},
                                     "kappa0": {"type": "number", "exclusiveMinimum": 0},
                                     "alpha0": {"type": "number", "exclusiveMinimum": 0},
                                     "beta0": {"type": "number", "minimum": 0},
-                                    "beta0_scale": {
-                                        "type": "string",
-                                        "enum": ["pooled_sample_variance", "fixed"],
-                                    },
+                                    "beta0_scale": {"const": "fixed"},
                                 },
                                 "required": [
                                     "family",

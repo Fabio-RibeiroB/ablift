@@ -13,8 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from .bayesian import _custom_nig_prior_dict, _nig_prior_dict, _pooled_nig_beta0
-from .bayesian import nig_prior_beta0 as nig_prior_beta0
+from .bayesian import _custom_nig_prior_dict, _reference_nig_prior_dict
 from .bayesian import sample_mean_posterior_from_moments as sample_mean_posterior_from_moments
 from .bayesian_looks import BayesianLookHistory
 from .comparison import attach_rope_status
@@ -654,14 +653,7 @@ def build_analysis_settings(
         if custom_nig is not None:
             priors = _custom_nig_prior_dict("cuped_normal_inverse_gamma", custom_nig)
         else:
-            resolved_cuped = cuped_arms
-            if resolved_cuped is None:
-                resolved_cuped, _ = _compute_cuped_for_input(inp)
-            control, treatments = _split_arms(inp.variants)
-            priors = _nig_prior_dict(
-                "cuped_normal_inverse_gamma",
-                _pooled_nig_beta0([control, *treatments], cuped_arms=resolved_cuped),
-            )
+            priors = _reference_nig_prior_dict("cuped_normal_inverse_gamma")
     elif inp.primary_metric == "conversion_rate":
         priors = {
             "family": "beta_binomial",
@@ -672,10 +664,7 @@ def build_analysis_settings(
         if custom_nig is not None:
             priors = _custom_nig_prior_dict("normal_inverse_gamma", custom_nig)
         else:
-            control, treatments = _split_arms(inp.variants)
-            priors = _nig_prior_dict(
-                "normal_inverse_gamma", _pooled_nig_beta0([control, *treatments])
-            )
+            priors = _reference_nig_prior_dict("normal_inverse_gamma")
     elif inp.primary_metric == "ratio":
         priors = {"family": "delta_normal_asymptotic"}
     else:
