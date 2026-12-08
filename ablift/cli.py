@@ -125,6 +125,9 @@ def _write_outputs(
                 continue
             out = Path(path)
             target = Path(os.path.realpath(out)) if out.is_symlink() else out
+            if target.is_dir():
+                # Windows reports opening a directory for writing as "Permission denied".
+                raise click.ClickException(f"Could not write {path}: Is a directory")
             tmp = (
                 None
                 if target.exists() and not target.is_file()
