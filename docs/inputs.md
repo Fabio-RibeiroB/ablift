@@ -276,6 +276,8 @@ CSV files and piped CSV must be UTF-8 (in Excel, save as "CSV UTF-8 (Comma delim
 
 Rows with no data at all, such as blank CSV lines or empty spreadsheet rows, are skipped. A row that has data but an empty variant cell is an input error (exit code 1) in CSV and XLSX alike, with or without `--columns`: the message names the first such row, numbered as in a spreadsheet with the header as row 1, so you can fill in the name or delete the row.
 
+In XLSX the headers must be on row 1: an empty row 1, a title above the headers, or (without `--columns`) a cell with data in a column with no header, such as a header merged across two columns or a total beside the table, is an input error (exit code 1) that names the cell. A merged variant name holds its value in its first row only, so unmerge it and fill in every row. Formulas are read from the result Excel saved with them; a formula saved without one, as scripts that write workbooks leave them, is an input error naming the cell, fixed by opening and saving the file in Excel or LibreOffice. Password-protected workbooks and old `.xls` files cannot be read; remove the password and save as `.xlsx`, or export CSV.
+
 A numeric cell holds a plain decimal, with an optional sign and exponent: `1200`, `-0.5`, `.25` and `1.2e3` are numbers. `inf`, `nan`, an exponent too large for a float (`1e400`), thousands separators (`1,000`) and underscores (`1_000`) are not: such a cell is an input error (exit code 1) that names the column, the row (numbered as above) and the cell.
 
 ### Aggregated input (one row per variant)
