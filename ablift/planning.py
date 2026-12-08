@@ -729,7 +729,7 @@ def _estimate_assurance(target: float, ships_in_batch: Callable[[], int], sims: 
     The total doubles after each look until the estimate sits ``_ASSURANCE_Z`` standard errors
     (taken at ``target``) from the target, or ``_MAX_ASSURANCE_BATCHES`` batches have run. Days
     far from the target stop after one batch; only days near the boundary pay for more. A day
-    still within that margin after the last batch does not clear the target, so a plan errs late.
+    still within that margin after the last batch does not clear the target, so the search favors later days.
     """
     ships, batches = 0, 0
     while True:

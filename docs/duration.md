@@ -85,13 +85,13 @@ arpu,sequential,12.5,25.0,0.05,50000,2,0.05,0.8
 
 A Bayesian plan estimates assurance by simulating experiments, so each estimate carries Monte Carlo error. With $t$ the `--assurance-target` and $n$ the number of simulated experiments, `duration` measures that error at the target, $s_t = \sqrt{t(1-t)/n}$.
 
-`duration` simulates 300 experiments for each day the search checks. While the estimate is within $3 s_t$ of the target, it simulates more, doubling the total each time, up to 9,600 experiments. A day counts as reaching the target only when its estimate is at least $3 s_t$ above the target. A day still within $3 s_t$ after 9,600 experiments does not count. A plan therefore errs late: a day whose true assurance is just above the target can be passed over for a later day. At 9,600 experiments, $3 s_t$ is about 0.012 for a target of 0.8.
+`duration` simulates 300 experiments for each day the search checks. While the estimate is within $3 s_t$ of the target, it simulates more, doubling the total each time, up to 9,600 experiments. A day counts as reaching the target only when its estimate is at least $3 s_t$ above the target. A day still within $3 s_t$ after 9,600 experiments does not count. The rule therefore favors later days: a day whose true assurance is just above the target can be passed over, and a day just under it clears the target well under 1% of the time. At 9,600 experiments, $3 s_t$ is about 0.012 for a target of 0.8.
 
 Days far from the target cost one batch, and only days near the target cost more. A plan with no day near the target runs in under a second. A plan whose boundary day sits near the target can take 4 to 8 seconds.
 
 The output reports the selected day's precision next to `diagnostics.assurance_at_selected_day`:
 
-- `diagnostics.assurance_mc_se` is the plug-in standard error of that estimate, $\sqrt{a(1-a)/n}$, which is a precision guide and not a calibrated interval. Because the number of experiments depends on the results, the estimate scatters somewhat more than this standard error suggests. It is `0` when every simulated experiment ships. The true assurance is then above $1 - 3/n$ with about 95% confidence.
+- `diagnostics.assurance_mc_se` is the plug-in standard error of that estimate, $\sqrt{a(1-a)/n}$, which is a precision guide and not a calibrated interval. Because the number of experiments depends on the results, the estimate scatters somewhat more than this standard error suggests. It is `0` when every simulated experiment ships, which does not mean the assurance is exactly 1.
 - `diagnostics.assurance_sims_at_selected_day` is $n$, the number of simulated experiments behind the estimate.
 
 Both are `null` when no day within `--max-days` reaches the target.

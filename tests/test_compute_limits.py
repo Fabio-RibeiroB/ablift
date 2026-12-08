@@ -127,7 +127,7 @@ def test_day_search_matches_linear_scan_with_few_evaluations(target_day):
     assert len(set(calls)) <= 2 * 9 + 2  # O(log2 365) days, not 365
 
 
-def test_day_search_never_selects_a_day_just_under_the_target():
+def test_day_search_passes_over_a_day_just_under_the_target():
     # Issue #286: day 4 has true assurance 0.7956, just under the 0.8 target (the reference
     # value at 120,000 per arm in the issue). One batch of 300 sims puts it over the target
     # about 40% of the time, and even 9,600 sims about 14% of the time.
