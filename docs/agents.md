@@ -60,7 +60,9 @@ Errors print `Error: ...` on stderr without a traceback and write no results. `d
 Common errors and fixes:
 - `Exactly one variant must have is_control=true`: mark one and only one control row.
 - `conversions cannot exceed visitors`: the metric is a repeated-event count rather than a binary outcome. Redefine it as binary per unit.
-- `Column '...' looks like revenue, not conversions`: add a `revenue_sum_squares` column (or use row-level data) for ARPU.
+- `Row N: column '...' holds X conversions but column '...' only Y visitors` or `... but conversions are whole counts`: fix the counts in that row; if the column is revenue, add a `revenue_sum_squares` column (or use row-level data) for ARPU.
+- `Input is UTF-16 text` or `Input is not UTF-8`: re-save the file as 'CSV UTF-8 (Comma delimited)'. `The header line is separated by semicolons` (or tabs): re-save it comma-separated.
+- `Input is JSON, not CSV` or `Input is not JSON: ... looks like CSV`: fix `--input-format` or the file extension.
 - `Unknown duration column(s)`: use only the named columns listed in [Duration planning](duration.md).
 
 ## Agent output contract
