@@ -127,20 +127,20 @@ def test_day_search_matches_linear_scan_with_few_evaluations(target_day):
     assert len(set(calls)) <= 2 * 9 + 2  # O(log2 365) days, not 365
 
 
-def test_day_search_refines_a_near_tie_instead_of_trusting_one_batch():
-    # Issue #286: day 4 sits just under the target. One batch of 300 sims (SE ~0.023) puts
-    # it over the target about 30% of the time; the refined search must not stop there.
-    truth = {3: 0.60, 4: 0.785, 5: 0.87}
-    picked = []
+def test_day_search_never_selects_a_day_just_under_the_target():
+    # Issue #286: day 4 has true assurance 0.7956, just under the 0.8 target (the reference
+    # value at 120,000 per arm in the issue). One batch of 300 sims puts it over the target
+    # about 40% of the time, and even 9,600 sims about 14% of the time.
+    truth = {3: 0.60, 4: 0.7956, 5: 0.87}
     for seed in range(40):
         rng = np.random.default_rng(seed)
         found = _first_day_reaching(
             0.8, [3, 4, 5], lambda day, rng=rng: int(rng.binomial(300, truth[day])), 300
         )
         assert found is not None
-        picked.append(found[0])
-        assert found[1].estimate - 3 * found[1].mc_se >= 0.8 or found[1].mc_se < 0.005
-    assert set(picked) == {5}
+        day, assurance = found
+        assert day == 5
+        assert assurance.estimate - 0.8 >= 3 * (0.8 * 0.2 / assurance.sims) ** 0.5
 
 
 def test_vectorised_nig_draws_match_scalar_distribution():

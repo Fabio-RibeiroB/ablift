@@ -695,10 +695,15 @@ _MAX_ASSURANCE_BATCHES = 32
 
 @dataclass(frozen=True)
 class _Assurance:
-    """A simulated assurance: ``ships`` of ``sims`` simulated experiments met the thresholds."""
+    """A simulated assurance: ``ships`` of ``sims`` simulated experiments met the thresholds.
+
+    ``clears_target`` is True when the estimate is at least ``_ASSURANCE_Z`` standard errors,
+    taken at the target, above the target.
+    """
 
     ships: int
     sims: int
+    clears_target: bool
 
     @property
     def estimate(self) -> float:
@@ -723,7 +728,8 @@ def _estimate_assurance(target: float, ships_in_batch: Callable[[], int], sims: 
 
     The total doubles after each look until the estimate sits ``_ASSURANCE_Z`` standard errors
     (taken at ``target``) from the target, or ``_MAX_ASSURANCE_BATCHES`` batches have run. Days
-    far from the target stop after one batch; only days near the boundary pay for more.
+    far from the target stop after one batch; only days near the boundary pay for more. A day
+    still within that margin after the last batch does not clear the target, so a plan errs late.
     """
     ships, batches = 0, 0
     while True:
@@ -731,37 +737,38 @@ def _estimate_assurance(target: float, ships_in_batch: Callable[[], int], sims: 
             ships += ships_in_batch()
         batches = max(2 * batches, 1)
         n = batches * sims
+        margin = ships / n - target
         z_se = _ASSURANCE_Z * math.sqrt(target * (1.0 - target) / n)
-        if abs(ships / n - target) >= z_se or batches >= _MAX_ASSURANCE_BATCHES:
-            return _Assurance(ships, n)
+        if abs(margin) >= z_se or batches >= _MAX_ASSURANCE_BATCHES:
+            return _Assurance(ships, n, clears_target=margin >= z_se)
 
 
 def _first_day_reaching(
     target: float, days: list[int], ships_on: Callable[[int], int], sims: int
 ) -> tuple[int, _Assurance] | None:
-    """Earliest day whose simulated assurance reaches ``target``, or None within ``days``.
+    """Earliest day whose simulated assurance clears ``target``, or None within ``days``.
 
     ``ships_on(day)`` simulates ``sims`` experiments of that day's size and counts how many
-    ship. Assurance rises with sample size, so this doubles the index until the target is met
-    and then bisects, needing O(log len(days)) days instead of one per day.
+    ship. Assurance rises with sample size, so this doubles the index until the target is
+    cleared and then bisects, needing O(log len(days)) days instead of one per day.
     """
     cache: dict[int, _Assurance] = {}
 
-    def at(i: int) -> float:
+    def clears(i: int) -> bool:
         if i not in cache:
             cache[i] = _estimate_assurance(target, lambda: ships_on(days[i]), sims)
-        return cache[i].estimate
+        return cache[i].clears_target
 
     if not days:
         return None
     lo, hi = -1, 0
-    while at(hi) < target:
+    while not clears(hi):
         if hi == len(days) - 1:
             return None
         lo, hi = hi, min(2 * hi + 1, len(days) - 1)
     while hi - lo > 1:
         mid = (lo + hi) // 2
-        if at(mid) >= target:
+        if clears(mid):
             hi = mid
         else:
             lo = mid
