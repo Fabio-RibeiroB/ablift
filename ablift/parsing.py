@@ -1621,12 +1621,17 @@ def effective_correction(inp: AnalysisInput) -> str:
     return "none" if inp.method == "bayesian" else "bonferroni"
 
 
-def _validate_weight(value: object, label: str) -> float:
+class ExpectedSplitError(ValueError):
+    """An ``expected_split`` that does not fit the variants, so callers can say where it came
+    from (such as ``[tool.ablift]`` in ``pyproject.toml``)."""
+
+
+def _validate_weight(value: object, label: str, error: type[ValueError] = ValueError) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} must be a positive number, got {value!r}.")
+        raise error(f"{label} must be a positive number, got {value!r}.")
     weight = float(value)
     if not math.isfinite(weight) or weight <= 0:
-        raise ValueError(f"{label} must be a finite positive number, got {value!r}.")
+        raise error(f"{label} must be a finite positive number, got {value!r}.")
     return weight
 
 
@@ -1660,36 +1665,41 @@ def resolve_expected_proportions(
     elif expected_split is not None:
         if isinstance(expected_split, list):
             if len(expected_split) != len(variants):
-                raise ValueError(
+                raise ExpectedSplitError(
                     f"expected_split length ({len(expected_split)}) must match "
                     f"number of variants ({len(variants)})."
                 )
             weights = [
-                _validate_weight(w, f"expected_split[{i}]") for i, w in enumerate(expected_split)
+                _validate_weight(w, f"expected_split[{i}]", ExpectedSplitError)
+                for i, w in enumerate(expected_split)
             ]
         elif isinstance(expected_split, dict):
             variant_names = [v.name for v in variants]
             if len(set(variant_names)) != len(variant_names):
-                raise ValueError(
+                raise ExpectedSplitError(
                     "expected_split mapping cannot be used when variant names are not unique."
                 )
             variant_set = set(variant_names)
             expected_keys = set(expected_split.keys())
             unknown = sorted(str(k) for k in expected_keys - variant_set)
             if unknown:
-                raise ValueError(
+                raise ExpectedSplitError(
                     f"expected_split contains unknown variant name(s): {', '.join(unknown)}. "
                     f"Expected: {', '.join(variant_names)}."
                 )
             missing = [name for name in variant_names if name not in expected_split]
             if missing:
-                raise ValueError(f"expected_split is missing variant(s): {', '.join(missing)}.")
+                raise ExpectedSplitError(
+                    f"expected_split is missing variant(s): {', '.join(missing)}."
+                )
             weights = [
-                _validate_weight(expected_split[v.name], f"expected_split[{v.name!r}]")
+                _validate_weight(
+                    expected_split[v.name], f"expected_split[{v.name!r}]", ExpectedSplitError
+                )
                 for v in variants
             ]
         else:
-            raise ValueError(
+            raise ExpectedSplitError(
                 "expected_split must be a list of positive weights or a mapping of "
                 "variant names to positive weights."
             )

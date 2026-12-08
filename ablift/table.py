@@ -447,14 +447,14 @@ def reject_repeated_headers(header: Sequence[str]) -> None:
 
 
 def drop_blank_rows(
-    table: Table, *, variants: bool = False, skipped: Sequence[int] = ()
+    table: Table, *, variants: bool = False, skipped: Sequence[int] = (), hint: str = ""
 ) -> Sequence[dict[str, Any]]:
     """Drop rows whose cells are all blank; return [] when no row is left.
 
     With ``variants``, the first column names each row's variant, and a row with data but no
     name is an error naming the row. ``skipped`` lists, in ascending order, the 0-based
     positions of the file's records that ``table`` leaves out (such as empty CSV lines), so that
-    the error numbers rows as a spreadsheet does.
+    the error numbers rows as a spreadsheet does. ``hint`` ends that error.
     """
     columns = list(table.columns.values())
     if not columns:
@@ -470,14 +470,15 @@ def drop_blank_rows(
             break
         blank = blank & column_blank
     if variants:
-        reject_unnamed_rows(next(iter(table.columns)), np.flatnonzero(unnamed & ~blank), skipped)
+        rows = np.flatnonzero(unnamed & ~blank)
+        reject_unnamed_rows(next(iter(table.columns)), rows, skipped, hint)
     if blank.all():
         return []
     return table if not blank.any() else table.subset(np.flatnonzero(~blank))
 
 
 def reject_unnamed_rows(
-    column: str, rows: Sequence[int] | np.ndarray, skipped: Sequence[int]
+    column: str, rows: Sequence[int] | np.ndarray, skipped: Sequence[int], hint: str = ""
 ) -> None:
     """Raise if any of ``rows``, the table rows that hold data but no variant name, exists.
 
@@ -495,7 +496,7 @@ def reject_unnamed_rows(
     raise ValueError(
         f"Row {record + 2} has data but its variant cell (column {column!r}) is empty{more}. "
         "Fill in the variant name, or delete the row. Rows are numbered as in a spreadsheet, "
-        "with the header as row 1."
+        "with the header as row 1." + hint
     )
 
 

@@ -120,6 +120,9 @@ def _write_outputs(
     to_stdout: list[str] = []
     try:
         for path, content in writes:
+            # A lone surrogate (from a JSON "\ud800" escape) is not valid UTF-8: write it as the
+            # same escape the JSON output shows, rather than failing on it.
+            content = content.encode("utf-8", "backslashreplace").decode("utf-8")
             if path == "-":
                 to_stdout.append(content)
                 continue
@@ -720,6 +723,7 @@ def analyze(
     from .connectors import UsageOptionError
     from .engine import analyze as run_analysis
     from .engine import parse_payload
+    from .parsing import ExpectedSplitError
 
     if look_id is not None:
         stripped_look_id = look_id.strip()
@@ -1014,6 +1018,14 @@ def analyze(
         _emit_analysis(result, output_path, report_path, history, state_json)
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
+    except ExpectedSplitError as exc:
+        split = input_payload.get("expected_split")
+        if parsed_expected_split is None and split == config_payload.get("expected_split"):
+            raise click.ClickException(
+                f"{exc} This expected_split is set in [tool.ablift] in {config_source}: fix it "
+                "there, override it with --expected-split, or pass --no-config."
+            ) from exc
+        raise click.ClickException(str(exc)) from exc
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     except MemoryError as exc:

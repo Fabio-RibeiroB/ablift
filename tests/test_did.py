@@ -464,9 +464,17 @@ def test_unsupported_designs_are_rejected():
     off = [0, 0, 0, 0]
     _design_error([[0, 1, 1, 1], [0, 0, 1, 1], off, off], "Staggered")
     _design_error([off] * 4, "No row is treated")
-    _design_error([[1] * 4, [1] * 4, off, off], "never changes")
+    _design_error(
+        [[1] * 4, [1] * 4, off, off],
+        "never changes within a unit, so there is no before/after contrast. If the test "
+        "started in the first period, add periods from before launch",
+    )
     _design_error([[0, 0, 1, 1]] * 4, "same 'treated' schedule")
-    _design_error([[0, 0, 1, 1], off, off, off], "alone determines")
+    _design_error([[0, 0, 1, 1], off, off, off], "alone determines.*synthetic control")
+    _design_error(
+        [[0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], off],
+        "Unit 'u3' is the only never-treated unit.*add more untreated units as controls",
+    )
     _design_error([[0, 0, 1, 1], [0, 0, 1, 1], off], "at least 4 units")
 
 
@@ -721,3 +729,32 @@ def test_cli_report_to_stdout_cannot_collide_with_json(tmp_path, monkeypatch):
     res = CliRunner().invoke(cli, [*GEO_ARGS, "--report", "-"])
     assert res.exit_code == 2 and "would collide with JSON output" in res.output, res.output
     assert not list(tmp_path.iterdir())
+
+
+def test_cli_outcome_error_names_the_column_and_row_once_quoted(tmp_path):
+    rows = [
+        {
+            "region": f"r{u}",
+            "week": t,
+            "sales": "n/a" if (u, t) == (1, 2) else 10 + t,
+            "live": int(u < 2 and t >= 2),
+        }
+        for u in range(4)
+        for t in range(4)
+    ]
+    path = tmp_path / "panel.csv"
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, ["region", "week", "sales", "live"])
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = CliRunner().invoke(
+        cli, ["did", str(path), "--columns", "unit=region,period=week,outcome=sales,treated=live"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert (
+        "'outcome' (column 'sales') must be a finite number in data row 7, got 'n/a'."
+        in result.stderr
+    ), result.stderr
+    assert "''" not in result.stderr
