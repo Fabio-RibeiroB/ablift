@@ -288,9 +288,11 @@ def test_no_design_effect_leaves_arpu_plans_unchanged() -> None:
 
 @pytest.mark.slow
 def test_a_tiny_cuped_r_squared_keeps_the_normal_bayesian_model() -> None:
-    """1 - 1e-20 rounds to 1, but a CUPED plan still simulates the CUPED analysis (13 days)."""
+    """1 - 1e-20 rounds to 1, but a CUPED plan still simulates the CUPED analysis."""
     plan = bayesian_duration_conversion(0.04, 0.1, 5_000, cuped_r_squared=1e-20)
-    assert plan.estimated_days == 13.0
+    normal = bayesian_duration_conversion(0.04, 0.1, 5_000, cuped_r_squared=1e-9)
+    beta_binomial = bayesian_duration_conversion(0.04, 0.1, 5_000)
+    assert plan.estimated_days == normal.estimated_days != beta_binomial.estimated_days
 
 
 def _invoke(*args: str):
