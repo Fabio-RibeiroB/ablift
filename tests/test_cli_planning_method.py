@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import click
+import pytest
 from click.testing import CliRunner
 
 from ablift.cli import cli
@@ -45,3 +47,42 @@ def test_duration_input_without_method_exits_1():
     result = CliRunner().invoke(cli, ["duration", "--input", "-"], input=payload)
     assert result.exit_code == 1
     assert "Missing --method" in result.output
+
+
+def test_duration_without_method_explains_every_choice():
+    result = CliRunner().invoke(cli, ["duration", *DURATION_ARGS])
+    method = next(p for p in cli.commands["duration"].params if p.name == "method")
+    assert isinstance(method.type, click.Choice)
+    for choice in method.type.choices:
+        # Once in the list of choices, once in the sentence saying when to use it.
+        assert result.output.count(f"'{choice}'") == 2, choice
+
+
+@pytest.mark.parametrize(
+    ("args", "canonical"),
+    [
+        (["analyze", "--metric", "arpu"], "--primary-metric"),
+        (["analyze", "--metric=arpu"], "--primary-metric"),
+        (["duration", "--primary-metric=arpu"], "--metric"),
+        (["power", "--primary-metric", "arpu"], "--metric"),
+    ],
+)
+def test_other_commands_metric_flag_points_at_the_right_one(args: list[str], canonical: str):
+    result = CliRunner().invoke(cli, args)
+    flag = "--metric" if canonical == "--primary-metric" else "--primary-metric"
+    assert result.exit_code == 2
+    assert f"No such option: {flag}" in result.output
+    assert f"sets its metric with {canonical}" in result.output
+
+
+def test_unrelated_unknown_option_keeps_the_stock_error():
+    result = CliRunner().invoke(cli, ["duration", "--no-such-flag"])
+    assert result.exit_code == 2
+    assert "No such option: --no-such-flag" in result.output
+    assert "metric" not in result.output.split("Error:")[1]
+
+
+def test_power_help_points_bayesian_and_group_sequential_plans_at_duration():
+    result = CliRunner().invoke(cli, ["power", "--help"])
+    assert result.exit_code == 0
+    assert "ablift duration" in " ".join(result.output.split())

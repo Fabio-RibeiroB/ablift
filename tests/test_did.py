@@ -616,6 +616,29 @@ def test_cli_errors(tmp_path, args, code, message):
     assert res.exit_code == code and message in res.output
 
 
+@pytest.mark.parametrize(
+    "panel",
+    [
+        # 3,201^2 x 100 cells: one refit per unit, whether the units share a schedule or not.
+        _geo(np.random.default_rng(0), n_treated=1600, n_control=1601, pre=50, post=50),
+        _switchback(np.random.default_rng(0), n=3201, t=100),
+    ],
+    ids=["one_rollout_date", "random_switchback"],
+)
+def test_pathological_leave_one_out_is_refused_before_any_fit(panel):
+    for run in (analyze_panel, validate_panel):
+        with pytest.raises(ValueError, match=r"1,024,640,100 cells in all\), over the limit"):
+            run(panel)
+
+
+def test_cli_exits_1_when_the_panel_is_over_the_leave_one_out_limit(monkeypatch):
+    monkeypatch.setattr("ablift.did.MAX_LEAVE_ONE_OUT_CELLS", 100)
+    for extra in ([], ["--validate-only"]):
+        res = CliRunner().invoke(cli, [*GEO_ARGS, *extra])
+        assert res.exit_code == 1
+        assert "leave-one-out" in res.output and "Traceback" not in res.output
+
+
 def test_staggered_rollback_is_rejected_but_a_crossover_is_not():
     off, on = [0, 0, 0, 0], [1, 1, 1, 1]
     _design_error([[1, 0, 0, 0], [1, 1, 0, 0], off, off], "Staggered")
@@ -810,6 +833,33 @@ def test_cli_report_beside_json_on_disk_and_stdout(tmp_path):
     report.unlink()
     json_to_stdout = runner.invoke(cli, [*GEO_ARGS, "--report", str(report)])
     assert json.loads(json_to_stdout.stdout) == result and report.exists()
+
+
+def test_cli_text_prints_the_report_in_place_of_json(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    res = CliRunner().invoke(cli, [*GEO_ARGS, "--text"])
+    assert res.exit_code == 0, res.output
+    assert res.stdout.startswith("# ") and res.stdout.endswith("\n")
+    out = tmp_path / "did.json"
+    assert CliRunner().invoke(cli, [*GEO_ARGS, "--output", str(out)]).exit_code == 0
+    assert res.stdout == render_did_report(json.loads(out.read_text()))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--output", "-"],
+        ["--output", "did.json"],
+        ["--report", "-"],
+        ["--report", "did.md"],
+        ["--validate-only"],
+    ],
+)
+def test_cli_text_rejects_other_outputs_and_validate_only(tmp_path, monkeypatch, extra):
+    monkeypatch.chdir(tmp_path)
+    res = CliRunner().invoke(cli, [*GEO_ARGS, "--text", *extra])
+    assert res.exit_code == 2 and "--text" in res.output, res.output
+    assert not list(tmp_path.iterdir())
 
 
 def test_cli_report_to_stdout_cannot_collide_with_json(tmp_path, monkeypatch):

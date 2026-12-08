@@ -42,6 +42,7 @@ from .cli_config import (
     _parse_rope_option,
     _read_stdin,
     _resolve_analyze_input,
+    _resolve_input,
     _validate_analyze_method_flags,
     _validate_sheet_option,
 )
@@ -66,6 +67,7 @@ Examples:
   ablift analyze export.csv --method sequential --columns variant=arm,visitors=users,conversions=orders
   ablift analyze experiment.csv --method bayesian --recommend --prob-threshold 0.9 --max-expected-loss 0.005
   ablift analyze experiment.json --method sequential --report report.md
+  ablift analyze experiment.csv --method sequential --text
   ablift example-input | ablift analyze - --method bayesian
   cat experiment.csv | ablift analyze - --method sequential
 """
@@ -234,16 +236,19 @@ def _emit_analysis(
     report_path: str | None,
     history: LookHistory | None = None,
     state_json: str | None = None,
+    text: bool = False,
 ) -> None:
-    """Write the JSON, the report and ``history``'s new state, all or none.
+    """Write the JSON (or with ``text`` the report), the report and the new state, all or none.
 
     The state is written only if its file still holds what ``history`` read, so two runs on
     one ``--state`` file cannot both succeed while one look is lost.
     """
     from .reporting import build_markdown_report
 
-    result_json = json.dumps(result.to_dict(), indent=2)
-    writes = [(output_path or "-", result_json + "\n")]
+    if text:
+        writes = [("-", build_markdown_report(result))]
+    else:
+        writes = [(output_path or "-", json.dumps(result.to_dict(), indent=2) + "\n")]
     if report_path:
         writes.append((report_path, build_markdown_report(result)))
     if history is not None:
@@ -259,8 +264,25 @@ def _reject_report_on_json_stdout(output_path: str | None, report_path: str | No
     if report_path == "-" and (not output_path or output_path == "-"):
         raise click.UsageError(
             "--report '-' writes Markdown to stdout, which would collide with JSON output. "
-            "Pass --output FILE to write the JSON to a file."
+            "Pass --text to print only the report, or --output FILE to write the JSON to a file."
         )
+
+
+def _reject_text_conflicts(
+    text: bool, output_path: str | None, report_path: str | None, validate_only: bool
+) -> None:
+    """``--text`` puts the report on stdout in place of the JSON, so it takes no other output."""
+    if not text:
+        return
+    if output_path is not None:
+        raise click.UsageError(
+            "--text prints the report instead of JSON, so it cannot be combined with --output. "
+            "Pass --output FILE --report - to write the JSON to a file and print the report."
+        )
+    if report_path is not None:
+        raise click.UsageError("--text already prints the report; drop --report.")
+    if validate_only:
+        raise click.UsageError("--text cannot be combined with --validate-only.")
 
 
 _MIN_DEPENDENCIES: tuple[tuple[str, str], ...] = (
@@ -334,7 +356,8 @@ def run_doctor() -> dict:
 def cli() -> None:
     """The A/B testing maths toolkit for agents: analysis, power, sample size and data-quality checks.
 
-    Bayesian, sequential (mSPRT) and fixed-horizon methods, with JSON in and JSON out.
+    Sequential (mSPRT), group-sequential, fixed-horizon and Bayesian methods, with JSON in and
+    JSON out.
     """
 
 
@@ -679,6 +702,7 @@ cli.add_command(power)
     type=click.Path(allow_dash=True),
     help="Markdown report path, or '-' for stdout (requires --output FILE for the JSON).",
 )
+@_option(IO, "--text", is_flag=True, help="Print the Markdown report to stdout instead of JSON.")
 def analyze(
     input_arg: str | None,
     input_opt: str | None,
@@ -721,6 +745,7 @@ def analyze(
     no_config: bool,
     output_path: str | None,
     report_path: str | None,
+    text: bool,
 ) -> None:
     """Analyze JSON, CSV, XLSX, or stdin experiment input."""
     from .connectors import UsageOptionError
@@ -799,6 +824,7 @@ def analyze(
                 f"--stratum-column cannot be combined with {', '.join(strat_conflicts)}."
             )
 
+    _reject_text_conflicts(text, output_path, report_path, validate_only)
     _reject_report_on_json_stdout(output_path, report_path)
     if force and state_path is None:
         raise click.UsageError("--force overrides --state checks, so it requires --state PATH.")
@@ -1037,7 +1063,7 @@ def analyze(
             state_json = history.record(inp, result, correction=effective_correction(inp))
         result.analysis_settings.config_source = config_source
         result.analysis_settings.run_at = _utc_now_iso()
-        _emit_analysis(result, output_path, report_path, history, state_json)
+        _emit_analysis(result, output_path, report_path, history, state_json, text=text)
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
     except ExpectedSplitError as exc:
@@ -1061,7 +1087,7 @@ def analyze(
     "--json-output", "json_output", is_flag=True, hidden=True
 )  # deprecated no-op; remove next release
 def doctor(strict: bool, text: bool, json_output: bool) -> None:
-    """Run environment and dependency checks for agents/CI (JSON by default)."""
+    """Check the environment and dependencies (JSON by default)."""
     if json_output:
         if text:
             raise click.UsageError("--json-output and --text conflict; drop --json-output.")
@@ -1090,7 +1116,7 @@ Examples:
   ablift srm --visitors 50000,48500
   ablift srm --visitors 90400,9600 --expected-split 90,10
   ablift srm --visitors control=50000,treatment=48500
-  echo '{"visitors": [50000, 48500]}' | ablift srm --input -
+  echo '{"visitors": [50000, 48500]}' | ablift srm -
 """
 
 
@@ -1098,6 +1124,12 @@ _SRM_OUT_OF_MEMORY = "Ran out of memory. Pass fewer visitor counts or a smaller 
 
 
 @cli.command(epilog=SRM_EPILOG)
+@click.argument(
+    "input_arg",
+    metavar="[INPUT]",
+    required=False,
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True),
+)
 @click.option(
     "--visitors",
     type=str,
@@ -1118,10 +1150,11 @@ _SRM_OUT_OF_MEMORY = "Ran out of memory. Pass fewer visitor counts or a smaller 
 )
 @click.option(
     "--input",
-    "input_path",
+    "input_opt",
     type=click.Path(exists=True, dir_okay=False, allow_dash=True),
     default=None,
-    help="JSON file or '-' for stdin with 'visitors' and optional 'expected_split' fields.",
+    help="JSON file or '-' for stdin with 'visitors' and optional 'expected_split' fields "
+    "(alias for INPUT).",
 )
 @click.option(
     "--output",
@@ -1131,18 +1164,23 @@ _SRM_OUT_OF_MEMORY = "Ran out of memory. Pass fewer visitor counts or a smaller 
     help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
 def srm(
+    input_arg: str | None,
     visitors: str | None,
     expected_split: str | None,
-    input_path: str | None,
+    input_opt: str | None,
     output_path: str | None,
 ) -> None:
-    """Check visitor counts for a sample ratio mismatch (the SRM check in analyze)."""
+    """Check visitor counts for a sample ratio mismatch (SRM).
+
+    This is the same SRM check that analyze runs.
+    """
     from .connectors import build_srm_request_from_dict, parse_visitor_counts
     from .engine import evaluate_srm
 
+    input_path = _resolve_input(input_arg, input_opt)
     if (visitors is None) == (input_path is None):
-        raise click.UsageError("Give exactly one of --visitors or --input.")
-    _reject_path_clashes([("--input", input_path), ("--output", output_path)], reads_config=False)
+        raise click.UsageError("Give exactly one of --visitors or INPUT (or --input).")
+    _reject_path_clashes([("INPUT", input_path), ("--output", output_path)], reads_config=False)
     try:
         split = _parse_expected_split_option(expected_split) if expected_split is not None else None
         if visitors is not None:
@@ -1184,6 +1222,7 @@ Examples:
   ablift did panel.xlsx --sheet Panel --output result.json
   ablift did panel.csv --validate-only
   ablift did panel.csv --output did.json --report did.md
+  ablift did panel.csv --text
   cat panel.csv | ablift did -
 """
 
@@ -1237,6 +1276,7 @@ Examples:
         "(requires --output FILE for the JSON)."
     ),
 )
+@click.option("--text", is_flag=True, help="Print the Markdown report to stdout instead of JSON.")
 def did(
     input_arg: str | None,
     input_opt: str | None,
@@ -1246,8 +1286,12 @@ def did(
     validate_only: bool,
     output_path: str | None,
     report_path: str | None,
+    text: bool,
 ) -> None:
-    """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
+    """Difference-in-differences for geo and switchback panels.
+
+    The input has one row per unit and period.
+    """
     _default_to_one_blas_thread()
     from .connectors import ColumnMapping, parse_column_mapping, read_csv_text, read_table
     from .did import PANEL_ROLES, analyze_panel, build_panel, validate_panel
@@ -1256,6 +1300,7 @@ def did(
 
     if validate_only and report_path is not None:
         raise click.UsageError("--validate-only cannot be combined with --report.")
+    _reject_text_conflicts(text, output_path, report_path, validate_only)
     _reject_report_on_json_stdout(output_path, report_path)
     input_path = _resolve_analyze_input(input_arg, input_opt)
     _reject_path_clashes(
@@ -1290,7 +1335,10 @@ def did(
         raise click.ClickException(
             "Ran out of memory. Pass a panel with fewer units or periods."
         ) from exc
-    writes = [(output_path or "-", json.dumps(result, indent=2, allow_nan=False) + "\n")]
+    if text:
+        writes = [("-", render_did_report(result))]
+    else:
+        writes = [(output_path or "-", json.dumps(result, indent=2, allow_nan=False) + "\n")]
     if report_path:
         writes.append((report_path, render_did_report(result)))
     _write_outputs(writes)
@@ -1299,8 +1347,8 @@ def did(
 EXAMPLE_INPUT_EPILOG = """\b
 Examples:
   ablift example-input | ablift analyze -
-  ablift example-input duration | ablift duration --input -
-  ablift example-input srm | ablift srm --input -
+  ablift example-input duration | ablift duration -
+  ablift example-input srm | ablift srm -
   ablift example-input did | ablift did -
 """
 
@@ -1310,9 +1358,9 @@ Examples:
     "target", required=False, default="analyze", type=click.Choice(list(EXAMPLE_INPUTS))
 )
 def example_input(target: str) -> None:
-    """Print a starter input for TARGET (default: analyze), ready to pipe into it.
+    """Print a starter input for TARGET, ready to pipe into it.
 
-    JSON for analyze, duration and srm, and a CSV panel for did.
+    TARGET defaults to analyze. JSON for analyze, duration and srm, and a CSV panel for did.
     """
     click.echo(EXAMPLE_INPUTS[target])
 
@@ -1341,7 +1389,7 @@ SCHEMA_EPILOG = (
     help="Path to write JSON Schema output. If omitted or '-', writes to stdout.",
 )
 def schema(target: str | None, show_all: bool, output_path: str | None) -> None:
-    """Print JSON Schema (Draft 2020-12) for ablift input and output contracts."""
+    """Print JSON Schema (Draft 2020-12) for inputs and outputs."""
     if show_all and target is not None:
         raise click.UsageError("Specify either a schema target or --all, not both.")
     if not show_all and target is None:

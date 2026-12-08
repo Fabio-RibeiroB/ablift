@@ -17,11 +17,13 @@ from .cli_config import (
     IO,
     METHOD,
     SEQ,
+    HintedCommand,
     SectionedCommand,
     _load_duration_request,
     _load_project_config,
     _option,
     _parse_expected_split_option,
+    _resolve_input,
     _validate_sheet_option,
 )
 from .models import SCHEMA_VERSION
@@ -57,9 +59,12 @@ def _parse_positional_expected_split(raw: str) -> list[float]:
     return parsed
 
 
-_METHOD_HINT = (
-    "Use 'sequential' if you'll check results as they come in, 'fixed' for a single planned look"
-)
+_METHOD_HINTS = {
+    "sequential": "'sequential' if you'll check results as they come in",
+    "fixed": "'fixed' for a single planned look",
+    "bayesian": "'bayesian' to plan a Bayesian analysis",
+    "group-sequential": "'group-sequential' for a few planned looks",
+}
 
 
 def _missing_method_error(
@@ -67,9 +72,7 @@ def _missing_method_error(
 ) -> click.ClickException:
     """Planning commands have no default method, so a plan never silently switches framework."""
     where = " (as a flag or a 'method' input field)" if from_input else ""
-    hint = _METHOD_HINT + (
-        ", 'bayesian' to plan a Bayesian analysis." if "bayesian" in choices else "."
-    )
+    hint = "Use " + ", ".join(_METHOD_HINTS[c] for c in choices) + "."
     msg = f"Missing --method{where}. Choose one of: {', '.join(repr(c) for c in choices)}. {hint}"
     return click.ClickException(msg) if exit_one else click.UsageError(msg)
 
@@ -129,9 +132,9 @@ Examples:
   ablift duration --method fixed --metric arpu --baseline-mean 12.5 --baseline-cv 2.0 --relative-mde 0.05 --daily-traffic 50000
   ablift duration --method fixed --metric arpu --baseline-mean 0 --baseline-sd 5 --absolute-mde 0.25 --daily-traffic 1000
   ablift duration --method fixed --baseline-rate 0.04 --relative-mde 0.1 --daily-traffic 50000 --icc 0.02 --cluster-size 25
-  ablift duration --input assumptions.csv   # needs a method column (or pass --method)
-  echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
-  cat assumptions.csv | ablift duration --input - --input-format csv
+  ablift duration assumptions.csv   # needs a method column (or pass --method)
+  echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration -
+  cat assumptions.csv | ablift duration - --input-format csv
 """
 
 
@@ -154,6 +157,12 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
 
 
 @click.command(cls=SectionedCommand, epilog=DURATION_EPILOG)
+@click.argument(
+    "input_arg",
+    metavar="[INPUT]",
+    required=False,
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True),
+)
 @_option(
     METHOD,
     "--metric",
@@ -336,11 +345,12 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
 @_option(
     IO,
     "--input",
-    "input_path",
+    "input_opt",
     required=False,
     type=click.Path(exists=True, dir_okay=False, allow_dash=True),
-    help="CSV/XLSX/JSON file or '-' for stdin (metric, baseline_rate / baseline_mean + "
-    "baseline_sd|cv, relative_mde, daily_traffic, ...). CLI flags override input values.",
+    help="CSV/XLSX/JSON file or '-' for stdin, alias for INPUT (metric, baseline_rate / "
+    "baseline_mean + baseline_sd|cv, relative_mde, daily_traffic, ...). CLI flags override "
+    "input values.",
 )
 @_option(
     IO,
@@ -372,6 +382,7 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
     help="Path to output JSON. If omitted or '-', writes to stdout.",
 )
 def duration(
+    input_arg: str | None,
     metric: str | None,
     method: str | None,
     baseline_rate: float | None,
@@ -398,7 +409,7 @@ def duration(
     assurance_target: float | None,
     max_days: int | None,
     output_path: str | None,
-    input_path: str | None,
+    input_opt: str | None,
     input_format: str | None,
     sheet: str | None,
     no_config: bool,
@@ -417,10 +428,11 @@ def duration(
         sequential_duration_conversion,
     )
 
+    input_path = _resolve_input(input_arg, input_opt)
     if input_format is not None and input_path is None:
-        raise click.UsageError("--input-format requires --input.")
+        raise click.UsageError("--input-format requires INPUT or --input.")
     _reject_path_clashes(
-        [("--input", input_path), ("--output", output_path)], reads_config=not no_config
+        [("INPUT", input_path), ("--output", output_path)], reads_config=not no_config
     )
     _validate_sheet_option(input_path, input_format, sheet)
     config, _ = _load_project_config(use_config=not no_config)
@@ -741,7 +753,7 @@ Examples:
 """
 
 
-@click.command(epilog=POWER_EPILOG)
+@click.command(cls=HintedCommand, epilog=POWER_EPILOG)
 @click.option(
     "--metric",
     type=click.Choice(["conversion_rate", "arpu"]),
@@ -752,7 +764,8 @@ Examples:
     "--method",
     type=click.Choice(["fixed", "sequential"]),
     default=None,
-    help="Required. 'fixed' is the classic single-look test; 'sequential' matches mSPRT analysis.",
+    help="Required. 'fixed' is the classic single-look test; 'sequential' matches mSPRT analysis. "
+    "For 'bayesian' or 'group-sequential' plans, use 'ablift duration'.",
 )
 @click.option(
     "--n-per-variant",
@@ -860,7 +873,7 @@ def power(
     output_path: str | None,
     no_config: bool,
 ) -> None:
-    """Power for a given sample size, or the smallest lift it can detect."""
+    """Power for a sample size, or the smallest lift it detects."""
     from .planning import _resolve_split
     from .power import power_analysis
 

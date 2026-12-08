@@ -268,7 +268,7 @@ Sequential ARPU example (re-run it on cumulative data whenever new data arrives)
 
 ## CSV/XLSX input
 
-By default `ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. In `.xlsx`/`.xlsm` files, `--sheet` names the worksheet to read. Without it, ablift reads the only sheet that has data; a workbook with more than one such sheet is an input error (exit code 1) that lists their names, since the tab that was active when the file was saved is not a reliable choice. A header row or a note counts as data and so does a hidden sheet; chart sheets and sheets with only formatting or blank text do not. For wide exports with extra columns, name the columns you need with [`--columns`](#named-columns-for-wide-exports) instead.
+By default `ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. In `.xlsx`/`.xlsm` files, `--sheet` names the worksheet to read. Without it, ablift reads the only sheet that has data; a workbook with more than one such sheet is an input error (exit code 1) that lists their names, since the tab that was active when the file was saved is not a reliable choice. A header row or a note counts as data and so does a hidden sheet; chart sheets and sheets with only formatting or blank text do not. For wide exports with extra columns, name the columns you need with [`--columns`](#named-columns-for-wide-exports) instead. When a positional read fails because a column such as `variant` or `user_id` holds names where a number belongs, the error says the columns were read by position, and when the header names the variant and outcome columns, with or without a unit (for example `user_id,variant,converted`), it suggests the `--columns` mapping to rerun with. A row-level table with an extra text column (such as `country`) gets the same suggestion.
 
 Each header must be distinct (blank header cells may repeat if the extra columns are empty), and in CSV every row must have one cell per header, so an unquoted comma (such as a thousands separator in `50,000`) cannot drop or shift a cell. A repeated header, or a row with too many or too few cells, exits with code 1; the row error names its line. Quote any cell that contains a comma. These rules also apply to `ablift duration --input` and `ablift did`.
 
@@ -362,6 +362,7 @@ printf '{"method":"fixed","strata":[{"name":"mobile","variants":[{"name":"contro
 ```
 
 - `--stratum-column` is rejected on JSON inputs (use top-level `strata` instead) and cannot be combined with `--state`, `--covariate-column`, `--cuped-folds`, `--winsorize`, or `--bootstrap-samples` (exit code 2).
+- Every pair of strata gets an interaction contrast per treatment, so `strata × (strata − 1) / 2 × treatments` may not exceed 50,000 (at most 316 strata with one treatment, or 141 with five); more exits `1`. Merge strata into broader groups, and check that a `--stratum-column` holds a low-cardinality segment such as platform or country, not a unit ID.
 
 `ablift duration` does not take `--columns`: its input is a one-row table whose columns are already named (see [Duration planning](duration.md)).
 
@@ -396,11 +397,13 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 
 Columns with these names are used as they are; map other headers with `--columns role=header,...`. Every unit needs exactly one row for every period. An XLSX workbook with more than one sheet holding data needs `--sheet`, as in [CSV/XLSX input](#csvxlsx-input).
 
+The [leave-one-out check](methods.md#difference-in-differences-for-geo-and-switchback-panels) refits the panel once per unit, so its work grows with units² × periods. A panel over 1,000,000,000 (about 3,200 units over 100 periods, or 1,001 units over 1,000 periods) exits `1`, with or without `--validate-only`, whatever its treatment schedule: aggregate units into larger clusters or periods into coarser ones.
+
 ```bash
 ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
 ```
 
-Add `--validate-only` to check the panel and its [pre-flight diagnostics](methods.md#difference-in-differences-for-geo-and-switchback-panels) without estimating the effect, or `--report report.md` for a Markdown summary beside the JSON.
+Add `--validate-only` to check the panel and its [pre-flight diagnostics](methods.md#difference-in-differences-for-geo-and-switchback-panels) without estimating the effect, `--report report.md` for a Markdown summary beside the JSON, or `--text` to print the summary to stdout instead of the JSON.
 
 ### Bundled examples
 
@@ -419,7 +422,7 @@ Add `--validate-only` to check the panel and its [pre-flight diagnostics](method
 
 ## Stdin input
 
-`ablift analyze` takes a positional `INPUT` path (or `--input` as an alias, not both). Pass `-` to read stdin; `ablift duration` and `ablift srm` use `--input -`. Stdin is never read unless you ask for it with `-`, so a caller whose stdin is an open pipe (common for agents and CI jobs) gets an immediate usage error instead of a hang:
+`ablift analyze` takes a positional `INPUT` path (or `--input` as an alias, not both). Pass `-` to read stdin; `ablift duration`, `ablift srm` and `ablift did` take the same positional `INPUT` or `-`. Stdin is never read unless you ask for it with `-`, so a caller whose stdin is an open pipe (common for agents and CI jobs) gets an immediate usage error instead of a hang:
 
 ```bash
 # Analyze a file using the positional INPUT argument
@@ -433,12 +436,15 @@ cat examples/conversion_multivariant.csv | ablift analyze -
 cat examples/conversion_multivariant.csv | ablift analyze --input - --input-format csv
 
 # Plan duration from piped JSON or CSV (auto-detected if --input-format is omitted)
-echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
-cat examples/duration_inputs.csv | ablift duration --input - --input-format csv
+echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration -
+cat examples/duration_inputs.csv | ablift duration - --input-format csv
+
+# Check a split from piped JSON
+echo '{"visitors": [50000, 48500]}' | ablift srm -
 
 # Starter inputs for the other commands (ablift example-input TARGET)
-ablift example-input duration | ablift duration --input -
-ablift example-input srm | ablift srm --input -
+ablift example-input duration | ablift duration -
+ablift example-input srm | ablift srm -
 ablift example-input did | ablift did -
 ```
 

@@ -142,6 +142,25 @@ class StdinCliTests(unittest.TestCase):
                 self.assertEqual(res.exit_code, 0, res.output)
                 self.assertEqual(json.loads(res.stdout), expected)
 
+    def test_duration_positional_input_matches_input_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dur.csv"
+            path.write_text(DURATION_CSV, encoding="utf-8")
+            via_option = self.runner.invoke(cli, ["duration", "--input", str(path)])
+            via_arg = self.runner.invoke(cli, ["duration", str(path)])
+            both = self.runner.invoke(cli, ["duration", str(path), "--input", str(path)])
+        via_stdin = self.runner.invoke(cli, ["duration", "-"], input=DURATION_CSV)
+        no_input = self.runner.invoke(cli, ["duration", "--input-format", "csv"])
+
+        self.assertEqual(via_option.exit_code, 0, via_option.output)
+        for res in (via_arg, via_stdin):
+            self.assertEqual(res.exit_code, 0, res.output)
+            self.assertEqual(json.loads(res.stdout), json.loads(via_option.stdout))
+        self.assert_clean_error(both, code=2)
+        self.assertIn("not both", both.output)
+        self.assert_clean_error(no_input, code=2)
+        self.assertIn("--input-format requires INPUT or --input", no_input.output)
+
     def test_duration_stdin_json_flag_override_and_unused_setting_validation(self):
         raw = json.dumps({**DURATION_JSON, "method": "fixed"})
         overridden = self.runner.invoke(

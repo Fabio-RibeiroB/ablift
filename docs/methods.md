@@ -248,11 +248,11 @@ Without `--recommend`, `rope_status` is reported and nothing is decided.
 ablift srm --visitors 50000,48500
 ablift srm --visitors 90400,9600 --expected-split 90,10
 ablift srm --visitors control=50000,treatment=48500 --expected-split control=1,treatment=1
-echo '{"visitors": [50000, 48500], "expected_split": [1, 1]}' | ablift srm --input -
+echo '{"visitors": [50000, 48500], "expected_split": [1, 1]}' | ablift srm -
 ```
 
 - `--visitors` takes counts in assignment order (`50000,48500`) or `name=count` pairs. `--expected-split` is parsed like `analyze --expected-split`; `name=weight` pairs need named counts. Omit it for an equal split.
-- `--input FILE` (or `-` for stdin) reads a JSON object with `visitors` (a list of counts or an object of `name: count`) and an optional `expected_split`. A `--expected-split` flag overrides the file's. Pass either `--visitors` or `--input`, not both.
+- `INPUT` (a file path, or `-` for stdin; `--input` is an alias) reads a JSON object with `visitors` (a list of counts or an object of `name: count`) and an optional `expected_split`. A `--expected-split` flag overrides the file's. Pass either `--visitors` or `INPUT`, not both.
 - The output is the `srm` object from `analyze` (`passed`, `p_value`, `observed`, `expected`, `expected_proportions`, `reason`) plus `schema_version`, and is identical to it for the same counts and split. Its schema is `ablift schema srm-output`. `--output FILE` writes it to a file.
 - `passed` is `false` when `p < 0.001`; the command still exits `0`, so check `passed`. Fewer than 2 arms, counts that are not integers `>= 0`, all-zero counts, or a split that doesn't match the arms exit `1`, whether they come from flags or an input file.
 
@@ -324,7 +324,7 @@ ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sale
 
 - **Pre-flight (`--validate-only`):** checks the panel and the design and runs the pre-trend, `few_clusters` and `negative_weights` diagnostics without estimating the effect (no estimate, t statistic, p-value or interval). A bad panel or unsupported design exits `1`; a valid one exits `0` even when flags are raised, so check `risk_flags`. Here `zero_variance` is raised only when every unit's outcome moves identically over time (a constant outcome included); the full run also raises it when the data fit the model exactly once the treatment is in it.
 
-- **Report (`--report PATH`):** also writes a Markdown summary: an executive summary that leads with any `pre_trend_violation`, `zero_variance`, `few_clusters`, `negative_weights` or `influential_unit` warning, then the panel, effect, pre-trend check, leave-one-unit-out refits and risk flags. `--report -` prints it to stdout and requires `--output FILE` for the JSON (otherwise exit `2`); `--validate-only` rejects `--report`. As with `analyze`, both files are replaced atomically, or neither is.
+- **Report (`--report PATH`):** also writes a Markdown summary: an executive summary that leads with any `pre_trend_violation`, `zero_variance`, `few_clusters`, `negative_weights` or `influential_unit` warning, then the panel, effect, pre-trend check, leave-one-unit-out refits and risk flags. `--report -` prints it to stdout and requires `--output FILE` for the JSON (otherwise exit `2`); `--text` prints only the report to stdout in place of the JSON and rejects `--output` and `--report`; `--validate-only` rejects `--report` and `--text`. As with `analyze`, both files are replaced atomically, or neither is.
 
 - **BLAS threading:** `ablift did` runs NumPy's linear algebra on one thread, since its matrices are small enough that extra threads only burn CPU. Set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` or `VECLIB_MAXIMUM_THREADS` yourself to override this.
 

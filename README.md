@@ -67,6 +67,9 @@ ablift duration --method sequential --baseline-rate 0.04 --relative-mde 0.05 --d
 
 # JSON + Markdown report (Bayesian)
 ablift example-input | ablift analyze - --method bayesian --output checkout.json --report checkout.md
+
+# Human-readable Markdown report on stdout
+ablift analyze examples/checkout_test.csv --method sequential --text
 ```
 
 ## Choosing a method

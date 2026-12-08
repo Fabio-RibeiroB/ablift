@@ -38,11 +38,11 @@ ablift duration --method fixed --baseline-rate 0.04 --absolute-mde 0.002 --daily
 ablift duration --metric arpu --method fixed --baseline-mean 0 --baseline-sd 5 --absolute-mde 0.25 --daily-traffic 1000
 
 # From a CSV/XLSX/JSON file or stdin (the file's `method` field counts; --method overrides it)
-ablift duration --input examples/duration_inputs.csv
-ablift duration --input examples/duration_inputs.xlsx --sheet Sheet1
-ablift duration --input examples/duration_arpu.csv
-echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
-cat examples/duration_inputs.csv | ablift duration --input - --input-format csv
+ablift duration examples/duration_inputs.csv
+ablift duration examples/duration_inputs.xlsx --sheet Sheet1
+ablift duration examples/duration_arpu.csv
+echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration -
+cat examples/duration_inputs.csv | ablift duration - --input-format csv
 ```
 
 Methods (there is no default: pass `--method` or a `method` input field, otherwise it is a usage error, exit code 2):
