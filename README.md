@@ -101,18 +101,18 @@ Pick by how you'll look at results: continuously, at a few planned points, once,
 
 ### Give it to your agent
 
-Install [`skills/ablift/SKILL.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/skills/ablift/SKILL.md) for [Claude Code](https://code.claude.com/docs/en/skills), [Codex](https://developers.openai.com/codex/skills), or [Cursor](https://cursor.com/docs/context/skills) (Cursor reads `.agents/skills/` and `.cursor/skills/`):
+Install the [`skills/ablift/`](https://github.com/Fabio-RibeiroB/ablift/tree/main/skills/ablift) folder (`SKILL.md` plus the `references/` it loads on demand) for [Claude Code](https://code.claude.com/docs/en/skills), [Codex](https://developers.openai.com/codex/skills), or [Cursor](https://cursor.com/docs/context/skills) (Cursor reads `.agents/skills/` and `.cursor/skills/`):
 
 ```bash
-# Claude Code (or ~/.claude/skills/ablift)
-mkdir -p .claude/skills/ablift
-curl -fsSL https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/skills/ablift/SKILL.md \
-  -o .claude/skills/ablift/SKILL.md
-
-# Codex / Cursor (or ~/.agents/skills/ablift)
-mkdir -p .agents/skills/ablift
-curl -fsSL https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/skills/ablift/SKILL.md \
-  -o .agents/skills/ablift/SKILL.md
+# Claude Code: .claude/skills/ablift (or ~/.claude/skills/ablift)
+# Codex / Cursor: .agents/skills/ablift (or ~/.agents/skills/ablift)
+dest=.claude/skills/ablift
+for f in SKILL.md references/did.md references/flag-combinations.md references/inputs.md \
+  references/metrics-and-cuped.md references/planning.md references/srm-and-data-quality.md \
+  references/state-and-peeking.md; do
+  curl -fsSL --create-dirs -o "$dest/$f" \
+    "https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/skills/ablift/$f"
+done
 ```
 
 ## How the math is verified
