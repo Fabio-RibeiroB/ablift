@@ -3,7 +3,7 @@ name: ablift
 description: Analyze A/B or A/B/n experiments and geo or switchback panels (difference-in-differences), check sample ratio mismatch (SRM), or plan test duration and power with the ablift CLI. Use when choosing a statistical method (sequential, fixed, Bayesian), running ablift on warehouse/CSV/JSON data, or turning ablift output into a ship/wait/rollback decision.
 ---
 
-`ablift` is an analysis and planning CLI (no traffic allocation or live control loops). Read live CLI flags from `ablift <command> --help` and exact Draft 2020-12 contracts from `ablift schema --all`; follow this workflow for statistical judgement and sharp edges.
+`ablift` is an analysis and planning CLI (no traffic allocation or live control loops). Read live CLI flags from `ablift <command> --help` and exact Draft 2020-12 contracts from `ablift schema --all`, and a starter input from `ablift example-input [analyze|duration|srm|did]`; follow this workflow for statistical judgement and sharp edges.
 
 ## Workflow
 
