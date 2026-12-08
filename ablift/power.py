@@ -37,7 +37,7 @@ from .planning import (
     reject_zero_baseline_default_tau,
     validate_sequential_tau,
 )
-from .stats import default_sequential_tau
+from .stats import check_alpha_floor, default_sequential_tau
 
 _ND = NormalDist()
 
@@ -109,6 +109,7 @@ def _validate_common_power(n_variants: int, alpha: float, power: float | None) -
         raise ValueError("n_variants must be at least 2 (control plus one treatment).")
     if not 0 < alpha < 1:
         raise ValueError("alpha must be in (0, 1).")
+    check_alpha_floor(alpha)
     if power is not None and not 0 < power < 1:
         raise ValueError("power must be in (0, 1).")
 

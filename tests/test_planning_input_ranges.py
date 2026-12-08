@@ -63,11 +63,11 @@ def test_extreme_tau_plans_instead_of_crashing():
     assert _duration_n("--sequential-tau", "1e300") > 50 * _duration_n()
 
 
-def test_vanishing_tau_reports_an_undetectable_effect():
+def test_vanishing_tau_blames_the_tau():
     # A tau of 1e-300 bets on effects of about 1e-300, so no realistic sample has power.
     result = _run([*DURATION, "--method", "sequential", "--baseline-rate", "0.04",
                    "--sequential-tau", "1e-300"])  # fmt: skip
-    _assert_clean_failure(result, "too small to detect")
+    _assert_clean_failure(result, "power collapses when tau is far from the effect")
 
 
 def test_extreme_baseline_mean_plans_like_any_other_unit():

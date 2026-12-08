@@ -24,7 +24,7 @@ import numpy as np
 
 from .frequentist import student_t_ppf, student_t_two_sided_p
 from .models import SCHEMA_VERSION
-from .stats import _krishnamoorthy_yu_df, f_survival
+from .stats import _krishnamoorthy_yu_df, check_alpha_floor, f_survival
 from .table import UsageOptionError, parse_number, variant_name
 
 PANEL_ROLES = ("unit", "period", "outcome", "treated")
@@ -408,6 +408,7 @@ def _normalise(panel: Panel, alpha: float) -> tuple[Panel, float]:
     """Check ``alpha`` and the outcomes; return the panel rescaled to near 1, and the scale."""
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be between 0 and 1, got {alpha!r}.")
+    check_alpha_floor(alpha)
     largest = float(np.abs(panel.outcome).max())
     if not largest <= _MAX_MAGNITUDE:  # also catches NaN
         raise ValueError(f"Outcomes must be finite and at most {_MAX_MAGNITUDE:g} in magnitude.")

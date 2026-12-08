@@ -8,7 +8,8 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from ablift.cli import IMPLICIT_METHOD_WARNING, cli, example_payload
+from ablift.cli import IMPLICIT_METHOD_WARNING, cli
+from ablift.cli_config import example_payload
 
 CSV = "variant,visitors,conversions\ncontrol,30000,1200\ntreatment,30000,1410\n"
 

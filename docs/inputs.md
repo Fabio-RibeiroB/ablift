@@ -64,7 +64,7 @@ For analysis inputs:
 - `visitors` must be a positive integer (at least `2` for `ratio`)
 - a `quantile` metric (primary, secondary or statistical guardrail) needs its level, `quantile` in `(0, 1)`, and `method: "fixed"`; each arm needs a non-empty `values` list of finite numbers (`visitors` defaults to their count and must equal it when given), enough of them to bracket the quantile (at least 8 for the median, 73 for p95, 381 for p99), and, when values tie, at least 7 distinct values around the quantile (see [ties and rounding](methods.md#quantile-metrics)). `values` is rejected for any other metric, and a quantile primary metric cannot be stratified or CUPED-adjusted
 - `conversions` must be a non-negative integer and cannot exceed `visitors`
-- `alpha` must be in `(0, 1)`; `sequential_tau` (top-level, per secondary metric or per statistical guardrail) must be a positive finite number, and is only valid for `sequential`
+- `alpha` must be in `[1e-10, 1)` (below `1e-10` the normal quantile at `1 - alpha/2` cannot be computed accurately); `sequential_tau` (top-level, per secondary metric or per statistical guardrail) must be a positive finite number, and is only valid for `sequential`
 - for `arpu`, each variant must also include `revenue_sum` and `revenue_sum_squares`, with `revenue_sum_squares` at least `revenue_sum**2 / visitors` (the sum of each user's squared revenue, not a variance); a shortfall beyond rounding is rejected
 - for `ratio`, each variant must include `numerator_sum`, `numerator_sum_squares`, `denominator_sum`, `denominator_sum_squares`, and `numerator_denominator_sum`
 - every sum and sum of squares (ARPU, ratio and CUPED fields) must be a finite number no larger than `1e150` in magnitude, so that squaring it cannot overflow; rescale larger values (for example to thousands of the unit), which leaves statistical results unchanged (for Bayesian decisions, use `max_relative_expected_loss` or rescale `max_expected_loss`). Counts (`visitors`, `conversions`) above `1e150` are rejected too, in `ablift analyze` and `ablift srm`. An analysis whose inputs are still too extreme to compute exits `1` with an `Error:` naming the problem rather than emitting `NaN` or `Infinity`
@@ -79,7 +79,7 @@ Bayesian defaults:
 
 Opt-in recommendations:
 - `--recommend` / `--no-recommend` enables or disables automated recommendation output (works with `bayesian`, `sequential`, and `fixed`).
-- In Bayesian mode, passing `--prob-threshold` (default `0.95`), `--max-expected-loss` (default `0.001`, in metric units) or `--max-relative-expected-loss` (a fraction of `|control value|`, e.g. `0.01`) also implies `--recommend`. Pass at most one of the two expected-loss flags (both exit `2`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds).
+- In Bayesian mode, passing `--prob-threshold` (default `0.95`), `--max-expected-loss` (in metric units; defaults to `0.001` for `conversion_rate`) or `--max-relative-expected-loss` (a fraction of `|control value|`; defaults to `0.01` for `arpu` and `ratio`) also implies `--recommend`. Pass at most one of the two expected-loss flags (both exit `2`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds).
 
 Sequential defaults:
 - `alpha` defaults to `0.05`
@@ -123,14 +123,14 @@ Top-level fields:
 - `decision_policy` (optional, opt-in across all methods):
   - `enabled` (bool, default `false` when omitted)
   - `bayes_prob_beats_control` (Bayesian mode only, default `0.95`)
-  - `max_expected_loss` (Bayesian mode only, default `0.001`, in metric units)
-  - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1%. Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
+  - `max_expected_loss` (Bayesian mode only, in metric units; defaults to `0.001` for `conversion_rate`)
+  - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1% (default `0.01` for `arpu` and `ratio`). Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
   - Any other field is rejected (exit `1`). Threshold fields sit directly in `decision_policy`, not under a nested `thresholds` object as in `analysis_settings.decision_policy` output
 - `samples` (default `50000`, at least `1000`, Bayesian mode only; rejected for `sequential` and `fixed`). Lower values, including zero and negative ones, are rejected (see [exit codes](agents.md#exit-codes)). More draws steady results near a decision threshold or at small `alpha`; see [Methods](methods.md)
 - `random_seed` (non-negative integer, default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI, `--cuped-folds` cross-fitting and `--aa-resamples` reassignments for any method.
 - `priors` (optional object, Bayesian mode only; rejected for `sequential` and `fixed`):
-  - `beta`: `{"alpha_prior": float > 0, "beta_prior": float > 0}` — for unadjusted `conversion_rate` (CLI `--prior-beta ALPHA,BETA`)
-  - `nig`: `{"mu0": float, "kappa0": float > 0, "alpha0": float > 0, "beta0": float > 0}` — for `arpu` and CUPED-adjusted metrics (CLI `--prior-nig MU0,KAPPA0,ALPHA0,BETA0`)
+  - `beta`: `{"alpha_prior": float in (0, 1e15], "beta_prior": float in (0, 1e15]}` — for unadjusted `conversion_rate` (CLI `--prior-beta ALPHA,BETA`)
+  - `nig`: `{"mu0": float, "kappa0": float in (0, 1e15], "alpha0": float in (0, 1e15], "beta0": float > 0}` — for `arpu` and CUPED-adjusted metrics (CLI `--prior-nig MU0,KAPPA0,ALPHA0,BETA0`)
   - Must match the active Bayesian model family (`beta` for unadjusted `conversion_rate`, `nig` for `arpu` or CUPED; rejected for `ratio`). Applies only to the primary metric (never leaks into secondary metrics or statistical guardrails).
 - `rope` (optional 2-element list `[low, high]` with `low <= 0 < high`, every method): Region of Practical Equivalence on the **absolute lift** scale (CLI `--rope HALF` for `[-HALF, HALF]`, or `--rope=LOW,HIGH` for explicit bounds). Applies only to the primary metric, adds `rope_status` to each comparison and gates the recommendation (see [Minimum meaningful lift](methods.md#minimum-meaningful-lift-rope-gating)).
 - `relative_rope` (optional `[low, high]` with `low <= 0 < high`, `bayesian`, `fixed`, or `sequential`; not with `rope` or `group-sequential`): the same on the **relative lift**, as a fraction of the control (CLI `--relative-rope 0.02` or `--relative-rope=-0.01,0.02`). With strata it needs `method: "bayesian"`.
@@ -179,7 +179,7 @@ Guardrails (`ablift example-input` prints a full multi-metric example). Statisti
 }
 ```
 
-  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation instead of passing. Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority conversion guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
+  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation (in `fixed` mode, excluding it so a guardrail-clean qualifying runner-up can ship). Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority conversion guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
 
 - **Statistical quantile guardrail** (`fixed` only): for a percentile such as p95 latency, give each arm's row-level `values` and the level in `quantile`. By default the guardrail fails only when the data show the p95 rose by more than the allowed change, so a noisy 5.1% rise measured on a few hundred users passes, while a 7% rise measured on a million users per arm fails. `"test": "non_inferiority"` works for quantiles too. Each arm needs at least 73 values for a p95 (the example below is cut short; [examples/latency_guardrail.json](../examples/latency_guardrail.json) has a full input):
 
@@ -435,6 +435,11 @@ cat examples/conversion_multivariant.csv | ablift analyze --input - --input-form
 # Plan duration from piped JSON or CSV (auto-detected if --input-format is omitted)
 echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
 cat examples/duration_inputs.csv | ablift duration --input - --input-format csv
+
+# Starter inputs for the other commands (ablift example-input TARGET)
+ablift example-input duration | ablift duration --input -
+ablift example-input srm | ablift srm --input -
+ablift example-input did | ablift did -
 ```
 
 Notes:

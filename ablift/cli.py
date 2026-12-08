@@ -22,6 +22,7 @@ import click
 from .cli_config import (
     _OUT_OF_MEMORY,
     BAYES,
+    EXAMPLE_INPUTS,
     FIXED_SEQ,
     GROUP_SEQ,
     IMPLICIT_METHOD_WARNING,
@@ -43,7 +44,6 @@ from .cli_config import (
     _resolve_analyze_input,
     _validate_analyze_method_flags,
     _validate_sheet_option,
-    example_payload,
 )
 from .cli_config import HELP_SECTIONS as HELP_SECTIONS
 from .cli_config import SectionedOption as SectionedOption
@@ -514,7 +514,9 @@ cli.add_command(power)
     default=None,
     help=(
         "Bayesian expected-loss limit, in metric units "
-        "(implies --recommend; not with --max-relative-expected-loss). [default: 0.001]"
+        "(implies --recommend; not with --max-relative-expected-loss). "
+        "Default: 0.001 for conversion_rate; arpu/ratio default to "
+        "--max-relative-expected-loss 0.01."
     ),
 )
 @_option(
@@ -524,7 +526,8 @@ cli.add_command(power)
     default=None,
     help=(
         "Bayesian expected-loss limit as fraction of |control|, e.g. 0.01 "
-        "(implies --recommend; not with --max-expected-loss)."
+        "(implies --recommend; not with --max-expected-loss). "
+        "Default: 0.01 for arpu and ratio."
     ),
 )
 @_option(
@@ -735,6 +738,22 @@ def analyze(
         raise click.UsageError("--validate-only cannot be combined with --aa.")
     if validate_only and report_path is not None:
         raise click.UsageError("--validate-only cannot be combined with --report.")
+    if validate_only:
+        wants_recommendation = [
+            flag
+            for flag, given in (
+                ("--recommend", recommend is True),
+                ("--prob-threshold", prob_threshold is not None),
+                ("--max-expected-loss", max_expected_loss is not None),
+                ("--max-relative-expected-loss", max_relative_expected_loss is not None),
+            )
+            if given
+        ]
+        if wants_recommendation:
+            raise click.UsageError(
+                f"--validate-only cannot be combined with {', '.join(wants_recommendation)}: "
+                "it runs no inference, so it makes no recommendation."
+            )
     if aa:
         aa_conflicts: list[str] = []
         if state_path is not None:
@@ -1274,10 +1293,25 @@ def did(
     _write_outputs(writes)
 
 
-@cli.command("example-input")
-def example_input() -> None:
-    """Print an example input JSON to stdout."""
-    click.echo(json.dumps(example_payload(), indent=2))
+EXAMPLE_INPUT_EPILOG = """\b
+Examples:
+  ablift example-input | ablift analyze -
+  ablift example-input duration | ablift duration --input -
+  ablift example-input srm | ablift srm --input -
+  ablift example-input did | ablift did -
+"""
+
+
+@cli.command("example-input", epilog=EXAMPLE_INPUT_EPILOG)
+@click.argument(
+    "target", required=False, default="analyze", type=click.Choice(list(EXAMPLE_INPUTS))
+)
+def example_input(target: str) -> None:
+    """Print a starter input for TARGET (default: analyze), ready to pipe into it.
+
+    JSON for analyze, duration and srm, and a CSV panel for did.
+    """
+    click.echo(EXAMPLE_INPUTS[target])
 
 
 SCHEMA_EPILOG = (
