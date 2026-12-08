@@ -1120,11 +1120,14 @@ def _prior_line(priors: dict[str, Any]) -> str:
         default = " (default)" if (a, b) == (1.0, 1.0) else ""
         return f"- Prior: Beta({a:.6g}, {b:.6g}) on each arm's conversion rate{default}"
     if family in {"normal_inverse_gamma", "cuped_normal_inverse_gamma"}:
-        params = ", ".join(f"{k}={priors[k]:.6g}" for k in ("mu0", "kappa0", "alpha0", "beta0"))
         target = "CUPED-adjusted mean" if family.startswith("cuped_") else "mean"
-        pooled = priors.get("beta0_scale") == "pooled_sample_variance"
-        default = ", beta0 scaled to the pooled sample variance (default)" if pooled else ""
-        return f"- Prior: Normal-Inverse-Gamma({params}) on each arm's {target}{default}"
+        if priors.get("beta0_scale") == "reference":
+            return (
+                "- Prior: location- and scale-invariant reference prior "
+                f"(kappa0=0, alpha0=-0.5, beta0=0) on each arm's {target} (default)"
+            )
+        params = ", ".join(f"{k}={priors[k]:.6g}" for k in ("mu0", "kappa0", "alpha0", "beta0"))
+        return f"- Prior: Normal-Inverse-Gamma({params}) on each arm's {target}"
     if family == "delta_normal_asymptotic":
         return (
             "- Prior: none; posterior approximated by a normal on the delta-method ratio estimate"

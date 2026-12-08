@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
-from typing import Any, overload
+from typing import Any
 
 import numpy as np
 
@@ -18,35 +17,16 @@ from .comparison import (
 from .models import AnalysisInput, BayesianArmSummary, ComparisonResult, NigPrior, VariantInput
 from .stats import CupedArm, arpu_mean_and_var
 
-# Weakly informative, scale-invariant Normal-Inverse-Gamma prior on posterior means (ARPU
-# and CUPED): mu0 = 0, kappa0 = 1e-6, alpha0 = 1e-6, and beta0 = alpha0 * s2_pool, where
-# s2_pool is the pooled within-arm unbiased sample variance across arms (carrying the data's
-# squared unit, or 0 when no arm has >1 visitor or all arms have zero variance).
-_NIG_MU0 = 0.0
-_NIG_KAPPA0 = 1e-6
-_NIG_ALPHA0 = 1e-6
+# Location- and scale-invariant Jeffreys / reference prior on Normal(mu, sigma^2) for
+# Bayesian ARPU and CUPED: p(mu, sigma^2) proportional to 1 / sigma^2, the Normal-Inverse-Gamma
+# limit kappa0 = 0, alpha0 = -0.5, beta0 = 0 (proper posterior for n >= 2 with marginal
+# mu | y ~ t_{n-1}(y_bar, s / sqrt(n))).
+_NIG_REF_KAPPA0 = 0.0
+_NIG_REF_ALPHA0 = -0.5
+_NIG_REF_BETA0 = 0.0
 # Unit-information variance weight (1 pseudo-observation) for single-visitor ARPU arms
-# that have no within-arm degrees of freedom to estimate variance.
+# (n < 2) that have no within-arm degrees of freedom to estimate variance.
 _NIG_SINGLE_VISITOR_ALPHA0 = 0.5
-
-
-@overload
-def nig_prior_beta0(total_ss: float, total_dof: int) -> float: ...
-
-
-@overload
-def nig_prior_beta0(total_ss: np.ndarray, total_dof: int) -> np.ndarray: ...
-
-
-def nig_prior_beta0(total_ss: float | np.ndarray, total_dof: int) -> float | np.ndarray:
-    """Scale-invariant NIG prior ``beta0 = alpha0 * s2_pool`` from pooled SS and dof."""
-    if isinstance(total_ss, np.ndarray):
-        if total_dof <= 0:
-            return np.zeros_like(total_ss, dtype=float)
-        return _NIG_ALPHA0 * (np.maximum(total_ss, 0.0) / total_dof)
-    if total_dof <= 0:
-        return 0.0
-    return float(_NIG_ALPHA0 * (max(float(total_ss), 0.0) / total_dof))
 
 
 def _finite_or_none(values: np.ndarray) -> list[float | None]:
@@ -201,29 +181,14 @@ def _arpu_mean_and_ss(variant: VariantInput) -> tuple[float, float]:
     return mean, var * (n - 1) if n > 1 else 0.0
 
 
-def _pooled_nig_beta0(
-    arms: Sequence[VariantInput],
-    *,
-    cuped_arms: dict[str, CupedArm] | None = None,
-) -> float:
-    """Scale-invariant ``beta0 = alpha0 * s2_pool`` from the pooled within-arm sample variance."""
-    if cuped_arms is not None:
-        total_ss = sum(max(cuped_arms[v.name].ss, 0.0) for v in arms)
-        total_dof = sum(max(cuped_arms[v.name].n - 1, 0) for v in arms)
-    else:
-        total_ss = sum(_arpu_mean_and_ss(v)[1] for v in arms)
-        total_dof = sum(max(v.visitors - 1, 0) for v in arms)
-    return nig_prior_beta0(total_ss, total_dof)
-
-
-def _nig_prior_dict(family: str, beta0: float) -> dict[str, Any]:
+def _reference_nig_prior_dict(family: str) -> dict[str, Any]:
     return {
         "family": family,
-        "mu0": _NIG_MU0,
-        "kappa0": _NIG_KAPPA0,
-        "alpha0": _NIG_ALPHA0,
-        "beta0": beta0,
-        "beta0_scale": "pooled_sample_variance",
+        "mu0": None,
+        "kappa0": _NIG_REF_KAPPA0,
+        "alpha0": _NIG_REF_ALPHA0,
+        "beta0": _NIG_REF_BETA0,
+        "beta0_scale": "reference",
     }
 
 
@@ -269,37 +234,30 @@ def _draw_bayesian_samples(
     draws: list[np.ndarray] = []
     custom_beta = inp.priors.beta if inp.priors is not None else None
     custom_nig = inp.priors.nig if inp.priors is not None else None
-    nig_beta0: float | None = None
     arpu_moments: list[tuple[float, float]] | None = None
     single_visitor_beta0 = 0.0
-    single_visitor_mu0 = _NIG_MU0
-    if cuped_arms is not None:
-        if custom_nig is None:
-            nig_beta0 = _pooled_nig_beta0(arms, cuped_arms=cuped_arms)
-    elif inp.primary_metric == "arpu":
+    if cuped_arms is None and inp.primary_metric == "arpu":
         arpu_moments = [_arpu_mean_and_ss(v) for v in arms]
-        if custom_nig is None:
+        if custom_nig is None and any(v.visitors < 2 for v in arms):
             total_ss = sum(ss for _, ss in arpu_moments)
             total_dof = sum(max(v.visitors - 1, 0) for v in arms)
-            nig_beta0 = nig_prior_beta0(total_ss, total_dof)
-            if any(v.visitors < 2 for v in arms):
-                s2_pool = max(total_ss, 0.0) / total_dof if total_dof > 0 else 0.0
+            s2_pool = max(total_ss, 0.0) / total_dof if total_dof > 0 else 0.0
+            if s2_pool > 0.0:
+                s2_single = s2_pool
+            else:
                 arm_means = [m for m, _ in arpu_moments]
-                single_visitor_mu0 = sum(arm_means) / len(arm_means)
-                if s2_pool > 0.0:
-                    s2_single = s2_pool
+                mean_of_means = sum(arm_means) / len(arm_means)
+                devs = [m - mean_of_means for m in arm_means]
+                max_dev = max((abs(d) for d in devs), default=0.0)
+                if max_dev > 0.0 and len(arm_means) > 1:
+                    s2_single = (
+                        (max_dev * max_dev)
+                        * sum((d / max_dev) ** 2 for d in devs)
+                        / (len(arm_means) - 1)
+                    )
                 else:
-                    devs = [m - single_visitor_mu0 for m in arm_means]
-                    max_dev = max((abs(d) for d in devs), default=0.0)
-                    if max_dev > 0.0 and len(arm_means) > 1:
-                        s2_single = (
-                            (max_dev * max_dev)
-                            * sum((d / max_dev) ** 2 for d in devs)
-                            / (len(arm_means) - 1)
-                        )
-                    else:
-                        s2_single = 0.0
-                single_visitor_beta0 = _NIG_SINGLE_VISITOR_ALPHA0 * s2_single
+                    s2_single = 0.0
+            single_visitor_beta0 = _NIG_SINGLE_VISITOR_ALPHA0 * s2_single
 
     for idx, v in enumerate(arms):
         if cuped_arms is not None:
@@ -321,9 +279,7 @@ def _draw_bayesian_samples(
                     beta0=custom_nig.beta0,
                 )
             else:
-                draw = sample_mean_posterior_from_moments(
-                    arm.n, arm.mean, ss, size, rng, beta0=nig_beta0
-                )
+                draw = sample_mean_posterior_from_moments(arm.n, arm.mean, ss, size, rng)
         elif inp.primary_metric == "conversion_rate":
             rate = v.conversions / v.visitors
             alpha_prior = custom_beta.alpha_prior if custom_beta is not None else 1.0
@@ -364,12 +320,10 @@ def _draw_bayesian_samples(
                     rng,
                     beta0=single_visitor_beta0,
                     alpha0=_NIG_SINGLE_VISITOR_ALPHA0,
-                    mu0=single_visitor_mu0,
+                    kappa0=_NIG_REF_KAPPA0,
                 )
             else:
-                draw = sample_mean_posterior_from_moments(
-                    v.visitors, rate, ss, size, rng, beta0=nig_beta0
-                )
+                draw = sample_mean_posterior_from_moments(v.visitors, rate, ss, size, rng)
         rates.append(rate)
         draws.append(draw)
 
@@ -419,22 +373,42 @@ def sample_mean_posterior_from_moments(
 ) -> np.ndarray:
     """Normal-Inverse-Gamma posterior mean draws from sample size, mean, and centered SS.
 
+    Defaults to the location- and scale-invariant Jeffreys / reference prior
+    ``p(mu, sigma^2) proportional to 1 / sigma^2`` (``kappa0 = 0``, ``alpha0 = -0.5``,
+    ``beta0 = 0``), which yields the exact Student-t_{n - 1}(mean, s / sqrt(n)) marginal
+    posterior for ``n >= 2`` without shrinking toward any prior origin.
+
     ``mean``, ``ss``, and ``beta0`` may be arrays that broadcast against ``num_samples`` (e.g.
     shape ``(sims, 1)`` with ``num_samples=(sims, draws)``) to draw many posteriors at once.
-    When ``beta0`` is omitted, defaults to ``alpha0 * ss / (n - 1)`` (or ``0.0`` for ``n <= 1``).
     """
-    resolved_mu0 = _NIG_MU0 if mu0 is None else mu0
-    resolved_kappa0 = _NIG_KAPPA0 if kappa0 is None else kappa0
-    resolved_alpha0 = _NIG_ALPHA0 if alpha0 is None else alpha0
-    resolved_beta0 = nig_prior_beta0(ss, n - 1) if beta0 is None else np.maximum(beta0, 0.0)
+    resolved_kappa0 = _NIG_REF_KAPPA0 if kappa0 is None else kappa0
+    if resolved_kappa0 < 0.0:
+        raise ValueError("kappa0 must be >= 0")
+    resolved_alpha0 = _NIG_REF_ALPHA0 if alpha0 is None else alpha0
+    resolved_beta0: float | np.ndarray = _NIG_REF_BETA0 if beta0 is None else np.maximum(beta0, 0.0)
     kappa_n = resolved_kappa0 + n
-    mu_n = (resolved_kappa0 * resolved_mu0 + n * mean) / kappa_n
+    if kappa_n <= 0.0:
+        raise ValueError("Normal-Inverse-Gamma posterior requires kappa0 + n > 0")
     alpha_n = resolved_alpha0 + 0.5 * n
-    beta_n = (
-        resolved_beta0
-        + 0.5 * np.maximum(ss, 0.0)
-        + ((resolved_kappa0 * n) / (2.0 * kappa_n)) * ((mean - resolved_mu0) ** 2)
-    )
+    if alpha_n <= 0.0:
+        raise ValueError(
+            "Normal-Inverse-Gamma posterior requires alpha0 + n / 2 > 0 "
+            "(n >= 2 under the reference prior)"
+        )
+    if resolved_kappa0 == 0.0:
+        # Reference-prior limit (kappa0 = 0): mu_n = mean and no (mean - mu0)^2 term, so
+        # extreme magnitudes cannot trigger 0.0 * inf = NaN and inference is strictly
+        # location-invariant.
+        mu_n: float | np.ndarray = mean
+        beta_n = resolved_beta0 + 0.5 * np.maximum(ss, 0.0)
+    else:
+        resolved_mu0 = 0.0 if mu0 is None else mu0
+        mu_n = (resolved_kappa0 * resolved_mu0 + n * mean) / kappa_n
+        beta_n = (
+            resolved_beta0
+            + 0.5 * np.maximum(ss, 0.0)
+            + ((resolved_kappa0 * n) / (2.0 * kappa_n)) * ((mean - resolved_mu0) ** 2)
+        )
 
     # sd of the mean = sqrt(beta_n / kappa_n) / sqrt(max(gamma, 1e-18)), in one buffer.
     # Splitting the square root avoids overflow at extreme magnitudes and keeps zero-variance

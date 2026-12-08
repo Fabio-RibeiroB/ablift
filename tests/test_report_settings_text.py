@@ -141,6 +141,14 @@ def test_custom_nig_prior_sentence() -> None:
     )
 
 
+def test_default_reference_nig_prior_sentence() -> None:
+    report = _report(CASES["bayesian_arpu_cuped"])
+    assert _line(report, "- Prior:") == (
+        "- Prior: location- and scale-invariant reference prior "
+        "(kappa0=0, alpha0=-0.5, beta0=0) on each arm's CUPED-adjusted mean (default)"
+    )
+
+
 def test_policy_absolute_sentence() -> None:
     report = _report(CASES["bayesian_recommend"])
     assert _line(report, "- Decision policy:") == (

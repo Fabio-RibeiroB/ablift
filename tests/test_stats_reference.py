@@ -287,11 +287,11 @@ def test_beta_binomial_posterior_summaries_match_quadrature(
 
 @pytest.mark.parametrize("scale", [1e-6])
 def test_arpu_posterior_probability_matches_student_t_marginals(scale: float) -> None:
-    """ARPU P(win) against the closed-form Normal-Inverse-Gamma marginal of the mean.
+    """ARPU P(win) against the closed-form Jeffreys / reference Student-t marginal.
 
-    With scale-invariant prior (mu0, kappa0, alpha0, beta0) = (0, 1e-6, 1e-6, 1e-6 * s2_pool)
-    the marginal posterior of the mean is Student t with 2*alpha_n df, location mu_n and scale
-    sqrt(beta_n / (alpha_n * kappa_n)) (Murphy 2007, eq. 110).
+    With the location- and scale-invariant reference prior p(mu, sigma^2) proportional to
+    1 / sigma^2 (NIG limit kappa0 = 0, alpha0 = -0.5, beta0 = 0), each arm's marginal
+    posterior of the mean is exact Student-t_{n - 1}(x_bar, s / sqrt(n)).
     """
     rng = np.random.default_rng(17)
     arms = {"control": rng.gamma(0.8, 12.0, 700) * scale, "v1": rng.gamma(0.8, 12.9, 650) * scale}
@@ -315,22 +315,21 @@ def test_arpu_posterior_probability_matches_student_t_marginals(scale: float) ->
     res = analyze(parse_payload(payload))
     comp = res.comparisons[0]
 
-    ss_by_arm = {name: float(((x - x.mean()) ** 2).sum()) for name, x in arms.items()}
-    s2_pool = sum(ss_by_arm.values()) / sum(len(x) - 1 for x in arms.values())
-    alpha0, kappa0 = 1e-6, 1e-6
-    beta0 = alpha0 * s2_pool
-    assert res.analysis_settings.priors["beta0"] == pytest.approx(beta0, rel=1e-10)
+    assert res.analysis_settings.priors == {
+        "family": "normal_inverse_gamma",
+        "mu0": None,
+        "kappa0": 0.0,
+        "alpha0": -0.5,
+        "beta0": 0.0,
+        "beta0_scale": "reference",
+    }
 
-    def marginal(name: str, x: np.ndarray):
+    def marginal(x: np.ndarray):
         n = len(x)
-        kappa_n = kappa0 + n
-        mu_n = n * x.mean() / kappa_n
-        alpha_n = alpha0 + n / 2.0
-        ss = ss_by_arm[name]
-        beta_n = beta0 + 0.5 * ss + (kappa0 * n / (2.0 * kappa_n)) * x.mean() ** 2
-        return stats.t(df=2.0 * alpha_n, loc=mu_n, scale=math.sqrt(beta_n / (alpha_n * kappa_n)))
+        ss = float(((x - x.mean()) ** 2).sum())
+        return stats.t(df=n - 1, loc=float(x.mean()), scale=math.sqrt(ss / (n * (n - 1))))
 
-    post_c, post_t = marginal("control", arms["control"]), marginal("v1", arms["v1"])
+    post_c, post_t = marginal(arms["control"]), marginal(arms["v1"])
     lo, hi = post_c.ppf(1e-12), post_c.ppf(1 - 1e-12)
     p_win, _ = integrate.quad(lambda m: post_c.pdf(m) * post_t.sf(m), lo, hi, limit=200)
     # 200k draws: MC SE <= 0.0011, so abs=0.006 is > 5 SE.
@@ -341,9 +340,8 @@ def test_arpu_posterior_probability_matches_student_t_marginals(scale: float) ->
 def test_arpu_small_n_posterior_is_data_dominated_and_matches_student_t(
     n: int, scale: float
 ) -> None:
-    """At small n (5, 10), the weakly informative NIG posterior stays dominated by the data:
-    P(win) and 95% credible intervals match both the exact NIG Student-t marginal and stay close
-    to the noninformative Jeffreys Student-t(n-1, mean, s/sqrt(n)) reference in any unit.
+    """At small n (5, 10), the reference NIG posterior equals the exact noninformative
+    Jeffreys Student-t(n-1, mean, s/sqrt(n)) marginal in any unit and at any offset.
     """
     rng = np.random.default_rng(100 + n)
     x_c = rng.normal(10.0, 4.0, n) * scale
@@ -374,22 +372,13 @@ def test_arpu_small_n_posterior_is_data_dominated_and_matches_student_t(
 
     ss_c = float(((x_c - x_c.mean()) ** 2).sum())
     ss_t = float(((x_t - x_t.mean()) ** 2).sum())
-    s2_pool = (ss_c + ss_t) / (2 * (n - 1))
-    alpha0 = kappa0 = 1e-6
-    beta0 = alpha0 * s2_pool
 
-    def nig_marginal(x: np.ndarray, ss: float):
-        kappa_n = kappa0 + n
-        mu_n = n * x.mean() / kappa_n
-        alpha_n = alpha0 + 0.5 * n
-        beta_n = beta0 + 0.5 * ss + (kappa0 * n / (2.0 * kappa_n)) * x.mean() ** 2
-        return stats.t(df=2.0 * alpha_n, loc=mu_n, scale=math.sqrt(beta_n / (alpha_n * kappa_n)))
-
-    # 1. Exact closed-form NIG Student-t marginal match.
-    post_c, post_t = nig_marginal(x_c, ss_c), nig_marginal(x_t, ss_t)
-    lo, hi = post_c.ppf(1e-9), post_c.ppf(1 - 1e-9)
-    p_win_exact, _ = integrate.quad(lambda m: post_c.pdf(m) * post_t.sf(m), lo, hi, limit=200)
-    assert comp.probability_beats_control == pytest.approx(p_win_exact, abs=0.006)
+    # 1. Exact closed-form Jeffreys Student-t(n-1, mean, s/sqrt(n)) marginal match.
+    ref_c = stats.t(df=n - 1, loc=float(x_c.mean()), scale=math.sqrt(ss_c / (n * (n - 1))))
+    ref_t = stats.t(df=n - 1, loc=float(x_t.mean()), scale=math.sqrt(ss_t / (n * (n - 1))))
+    rlo, rhi = ref_c.ppf(1e-7), ref_c.ppf(1 - 1e-7)
+    p_win_jeffreys, _ = integrate.quad(lambda m: ref_c.pdf(m) * ref_t.sf(m), rlo, rhi, limit=200)
+    assert comp.probability_beats_control == pytest.approx(p_win_jeffreys, abs=0.006)
 
     # 2. Posterior mean (interval midpoint) matches the observed difference in means (no shrinkage).
     assert comp.ci_low is not None and comp.ci_high is not None
@@ -397,12 +386,16 @@ def test_arpu_small_n_posterior_is_data_dominated_and_matches_student_t(
     se_diff = math.sqrt((ss_c + ss_t) / (n * (n - 1)))
     assert ci_mid == pytest.approx(comp.absolute_lift, abs=0.05 * se_diff)
 
-    # 3. Noninformative Jeffreys Student-t(n-1, mean, s/sqrt(n)) reference agrees closely.
-    ref_c = stats.t(df=n - 1, loc=float(x_c.mean()), scale=math.sqrt(ss_c / (n * (n - 1))))
-    ref_t = stats.t(df=n - 1, loc=float(x_t.mean()), scale=math.sqrt(ss_t / (n * (n - 1))))
-    rlo, rhi = ref_c.ppf(1e-7), ref_c.ppf(1 - 1e-7)
-    p_win_jeffreys, _ = integrate.quad(lambda m: ref_c.pdf(m) * ref_t.sf(m), rlo, rhi, limit=200)
-    assert comp.probability_beats_control == pytest.approx(p_win_jeffreys, abs=0.02)
+    # 3. Direct arm-level draws match Student-t(n-1, mean, s/sqrt(n)) quantiles.
+    from ablift.bayesian import sample_mean_posterior_from_moments
+
+    draws_c = sample_mean_posterior_from_moments(
+        n, float(x_c.mean()), ss_c, 200_000, np.random.default_rng(42)
+    )
+    for q in (0.025, 0.25, 0.5, 0.75, 0.975):
+        assert float(np.quantile(draws_c, q)) == pytest.approx(
+            float(ref_c.ppf(q)), abs=0.04 * math.sqrt(ss_c / (n * (n - 1)))
+        )
 
 
 @pytest.mark.parametrize(("t", "df"), [(-3e9, 5.0)])
