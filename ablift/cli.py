@@ -66,6 +66,7 @@ Examples:
   ablift analyze export.csv --method sequential --columns variant=arm,visitors=users,conversions=orders
   ablift analyze experiment.csv --method bayesian --recommend --prob-threshold 0.9 --max-expected-loss 0.005
   ablift analyze experiment.json --method sequential --report report.md
+  ablift analyze experiment.csv --method sequential --text
   ablift example-input | ablift analyze - --method bayesian
   cat experiment.csv | ablift analyze - --method sequential
 """
@@ -231,16 +232,19 @@ def _emit_analysis(
     report_path: str | None,
     history: LookHistory | None = None,
     state_json: str | None = None,
+    text: bool = False,
 ) -> None:
-    """Write the JSON, the report and ``history``'s new state, all or none.
+    """Write the JSON (or with ``text`` the report), the report and the new state, all or none.
 
     The state is written only if its file still holds what ``history`` read, so two runs on
     one ``--state`` file cannot both succeed while one look is lost.
     """
     from .reporting import build_markdown_report
 
-    result_json = json.dumps(result.to_dict(), indent=2)
-    writes = [(output_path or "-", result_json + "\n")]
+    if text:
+        writes = [("-", build_markdown_report(result))]
+    else:
+        writes = [(output_path or "-", json.dumps(result.to_dict(), indent=2) + "\n")]
     if report_path:
         writes.append((report_path, build_markdown_report(result)))
     if history is not None:
@@ -256,8 +260,25 @@ def _reject_report_on_json_stdout(output_path: str | None, report_path: str | No
     if report_path == "-" and (not output_path or output_path == "-"):
         raise click.UsageError(
             "--report '-' writes Markdown to stdout, which would collide with JSON output. "
-            "Pass --output FILE to write the JSON to a file."
+            "Pass --text to print only the report, or --output FILE to write the JSON to a file."
         )
+
+
+def _reject_text_conflicts(
+    text: bool, output_path: str | None, report_path: str | None, validate_only: bool
+) -> None:
+    """``--text`` puts the report on stdout in place of the JSON, so it takes no other output."""
+    if not text:
+        return
+    if output_path is not None:
+        raise click.UsageError(
+            "--text prints the report instead of JSON, so it cannot be combined with --output. "
+            "Pass --output FILE --report - to write the JSON to a file and print the report."
+        )
+    if report_path is not None:
+        raise click.UsageError("--text already prints the report; drop --report.")
+    if validate_only:
+        raise click.UsageError("--text cannot be combined with --validate-only.")
 
 
 _MIN_DEPENDENCIES: tuple[tuple[str, str], ...] = (
@@ -676,6 +697,7 @@ cli.add_command(power)
     type=click.Path(allow_dash=True),
     help="Markdown report path, or '-' for stdout (requires --output FILE for the JSON).",
 )
+@_option(IO, "--text", is_flag=True, help="Print the Markdown report to stdout instead of JSON.")
 def analyze(
     input_arg: str | None,
     input_opt: str | None,
@@ -718,6 +740,7 @@ def analyze(
     no_config: bool,
     output_path: str | None,
     report_path: str | None,
+    text: bool,
 ) -> None:
     """Analyze JSON, CSV, XLSX, or stdin experiment input."""
     from .connectors import UsageOptionError
@@ -795,6 +818,7 @@ def analyze(
                 f"--stratum-column cannot be combined with {', '.join(strat_conflicts)}."
             )
 
+    _reject_text_conflicts(text, output_path, report_path, validate_only)
     _reject_report_on_json_stdout(output_path, report_path)
     if force and state_path is None:
         raise click.UsageError("--force overrides --state checks, so it requires --state PATH.")
@@ -1030,7 +1054,7 @@ def analyze(
             state_json = history.record(inp, result, correction=effective_correction(inp))
         result.analysis_settings.config_source = config_source
         result.analysis_settings.run_at = _utc_now_iso()
-        _emit_analysis(result, output_path, report_path, history, state_json)
+        _emit_analysis(result, output_path, report_path, history, state_json, text=text)
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
     except ValueError as exc:
@@ -1169,6 +1193,7 @@ Examples:
   ablift did panel.xlsx --sheet Panel --output result.json
   ablift did panel.csv --validate-only
   ablift did panel.csv --output did.json --report did.md
+  ablift did panel.csv --text
   cat panel.csv | ablift did -
 """
 
@@ -1222,6 +1247,7 @@ Examples:
         "(requires --output FILE for the JSON)."
     ),
 )
+@click.option("--text", is_flag=True, help="Print the Markdown report to stdout instead of JSON.")
 def did(
     input_arg: str | None,
     input_opt: str | None,
@@ -1231,6 +1257,7 @@ def did(
     validate_only: bool,
     output_path: str | None,
     report_path: str | None,
+    text: bool,
 ) -> None:
     """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
     _default_to_one_blas_thread()
@@ -1241,6 +1268,7 @@ def did(
 
     if validate_only and report_path is not None:
         raise click.UsageError("--validate-only cannot be combined with --report.")
+    _reject_text_conflicts(text, output_path, report_path, validate_only)
     _reject_report_on_json_stdout(output_path, report_path)
     input_path = _resolve_analyze_input(input_arg, input_opt)
     _reject_path_clashes(
@@ -1275,7 +1303,10 @@ def did(
         raise click.ClickException(
             "Ran out of memory. Pass a panel with fewer units or periods."
         ) from exc
-    writes = [(output_path or "-", json.dumps(result, indent=2, allow_nan=False) + "\n")]
+    if text:
+        writes = [("-", render_did_report(result))]
+    else:
+        writes = [(output_path or "-", json.dumps(result, indent=2, allow_nan=False) + "\n")]
     if report_path:
         writes.append((report_path, render_did_report(result)))
     _write_outputs(writes)
