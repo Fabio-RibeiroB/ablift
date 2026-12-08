@@ -16,6 +16,8 @@ from typing import Any, TypeGuard, cast
 import numpy as np
 
 from .models import (
+    DEFAULT_MAX_EXPECTED_LOSS,
+    DEFAULT_MAX_RELATIVE_EXPECTED_LOSS,
     GUARDRAIL_TESTS,
     AnalysisInput,
     BayesianPriors,
@@ -1522,6 +1524,18 @@ def compute_input_hash(inp: AnalysisInput) -> str:
             ),
         }
     rope_canonical = [float(inp.rope[0]), float(inp.rope[1])] if inp.rope is not None else None
+    policy_canonical = asdict(inp.decision_policy)
+    if (
+        inp.decision_policy.thresholds is not None
+        and inp.decision_policy.thresholds.max_expected_loss is None
+        and inp.decision_policy.thresholds.max_relative_expected_loss is None
+    ):
+        if inp.primary_metric in {"arpu", "ratio"}:
+            policy_canonical["thresholds"]["max_relative_expected_loss"] = (
+                DEFAULT_MAX_RELATIVE_EXPECTED_LOSS
+            )
+        else:
+            policy_canonical["thresholds"]["max_expected_loss"] = DEFAULT_MAX_EXPECTED_LOSS
     canonical_payload: dict[str, Any] = {
         "experiment_name": inp.experiment_name,
         "method": inp.method,
@@ -1533,7 +1547,7 @@ def compute_input_hash(inp: AnalysisInput) -> str:
         "guardrails": [_hashed(g) for g in inp.guardrails],
         "secondary_metrics": [_hashed(s) for s in inp.secondary_metrics],
         "expected_split": inp.expected_split,
-        "decision_policy": asdict(inp.decision_policy),
+        "decision_policy": policy_canonical,
         "samples": inp.samples,
         "random_seed": inp.random_seed,
         "priors": priors_canonical,
