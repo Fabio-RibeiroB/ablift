@@ -114,13 +114,13 @@ def _json(result) -> dict[str, Any]:
     return json.loads(result.stdout)
 
 
-def test_tau_far_below_the_sd_is_undetectable_not_a_crash():
+def test_tau_far_below_the_sd_blames_the_tau_not_a_crash():
     # tau / sd underflowed to 0 and raised ZeroDivisionError.
     result = _cli("duration", "--metric", "arpu", "--method", "sequential",
                   "--baseline-mean", "1e100", "--baseline-cv", "1", "--relative-mde", "0.1",
                   "--daily-traffic", "1000", "--sequential-tau", "1e-300")  # fmt: skip
     assert isinstance(result.exception, SystemExit), repr(result.exception)
-    assert "too small to detect" in result.output
+    assert "power collapses when tau is far from the effect" in result.output
 
 
 def test_tau_far_above_the_sd_still_plans():
