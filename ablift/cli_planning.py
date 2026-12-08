@@ -312,7 +312,7 @@ _METRIC_SCOPED = (*_CONVERSION_ONLY, *_ARPU_ONLY, "absolute_mde")
     default=None,
     help=(
         "Bayesian expected-loss threshold as a fraction of the baseline rate or mean, e.g. "
-        "0.01 for 1% (not with --max-expected-loss)."
+        "0.01 for 1% to match analyze's ARPU/ratio default (not with --max-expected-loss)."
     ),
 )
 @_option(

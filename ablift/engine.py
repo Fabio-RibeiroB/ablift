@@ -19,6 +19,7 @@ from .bayesian_looks import BayesianLookHistory
 from .comparison import attach_rope_status
 from .decision import (
     _run_metric_comparisons,
+    effective_expected_loss_threshold,
     evaluate_aa_check,
     evaluate_guardrails,
     evaluate_secondary_metrics,
@@ -675,12 +676,12 @@ def build_analysis_settings(
     thresholds_out: dict[str, Any] | None = None
     if thresholds is not None:
         control, _ = _split_arms(inp.variants)
-        relative = thresholds.max_relative_expected_loss
+        kind, value, _ = effective_expected_loss_threshold(inp)
         thresholds_out = {
             "bayes_prob_beats_control": thresholds.bayes_prob_beats_control,
-            "expected_loss_threshold": "absolute" if relative is None else "relative",
+            "expected_loss_threshold": kind,
             "max_expected_loss": expected_loss_cutoff(inp, control),
-            "max_relative_expected_loss": relative,
+            "max_relative_expected_loss": value if kind == "relative" else None,
         }
     policy = {
         "enabled": inp.decision_policy.enabled,

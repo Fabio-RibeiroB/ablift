@@ -26,6 +26,8 @@ from .frequentist import (
     student_t_ppf,
 )
 from .models import (
+    DEFAULT_MAX_EXPECTED_LOSS,
+    DEFAULT_MAX_RELATIVE_EXPECTED_LOSS,
     GUARDRAIL_HOLD_NOTE,
     AnalysisInput,
     AnalysisResult,
@@ -241,6 +243,25 @@ def _submetric_analysis_input(
     )
 
 
+def effective_expected_loss_threshold(inp: AnalysisInput) -> tuple[str, float, bool]:
+    """Effective Bayesian expected-loss setting: ``(kind, value, is_implicit_default)``.
+
+    When neither ``max_expected_loss`` nor ``max_relative_expected_loss`` was supplied,
+    ``arpu`` and ``ratio`` default to ``max_relative_expected_loss = 0.01`` (1% of
+    ``|control value|``) so decisions stay unit-invariant, while ``conversion_rate`` keeps
+    the absolute default ``max_expected_loss = 0.001``.
+    """
+    thresholds = inp.decision_policy.thresholds
+    assert thresholds is not None
+    if thresholds.max_relative_expected_loss is not None:
+        return ("relative", float(thresholds.max_relative_expected_loss), False)
+    if thresholds.max_expected_loss is not None:
+        return ("absolute", float(thresholds.max_expected_loss), False)
+    if inp.primary_metric in {"arpu", "ratio"}:
+        return ("relative", DEFAULT_MAX_RELATIVE_EXPECTED_LOSS, True)
+    return ("absolute", DEFAULT_MAX_EXPECTED_LOSS, True)
+
+
 def expected_loss_cutoff(inp: AnalysisInput, control: VariantInput) -> float | None:
     """Absolute expected-loss cutoff for the Bayesian ship rule.
 
@@ -249,15 +270,29 @@ def expected_loss_cutoff(inp: AnalysisInput, control: VariantInput) -> float | N
     not depend on them. Returns ``None`` when that baseline is 0 up to rounding: a loss
     relative to 0 is undefined, so no treatment can meet it.
     """
-    thresholds = inp.decision_policy.thresholds
-    assert thresholds is not None
-    if thresholds.max_relative_expected_loss is None:
-        assert thresholds.max_expected_loss is not None
-        return float(thresholds.max_expected_loss)
+    kind, value, _ = effective_expected_loss_threshold(inp)
+    if kind == "absolute":
+        return value
     if _control_mean_is_zero(control, inp.primary_metric):
         return None
     baseline = abs(_unadjusted_control_mean(control, inp.primary_metric))
-    return float(thresholds.max_relative_expected_loss) * baseline
+    return value * baseline
+
+
+def expected_loss_scale_mismatch(inp: AnalysisInput, control: VariantInput) -> bool:
+    """True when the implicit conversion-rate default (0.001) exceeds 50% of control_rate."""
+    if (
+        inp.method != "bayesian"
+        or not inp.decision_policy.enabled
+        or inp.decision_policy.thresholds is None
+        or inp.primary_metric != "conversion_rate"
+    ):
+        return False
+    kind, value, is_implicit = effective_expected_loss_threshold(inp)
+    if not is_implicit or kind != "absolute":
+        return False
+    control_rate = _unadjusted_control_mean(control, inp.primary_metric)
+    return value > 0.5 * control_rate
 
 
 def _relative_change(control: float, treatment: float) -> float | None:
@@ -858,12 +893,17 @@ def guardrail_is_inconclusive(g: GuardrailResult) -> bool:
 
 
 def _hold_inconclusive_winner(
-    inp: AnalysisInput, rec: Recommendation | None, guardrails: list[GuardrailResult] | None
+    inp: AnalysisInput,
+    rec: Recommendation | None,
+    guardrails: list[GuardrailResult] | None,
+    *,
+    clean_runners_up: list[str] | None = None,
 ) -> Recommendation | None:
     """Turn ``ship_<v>`` into a hold when a non-inferiority guardrail on ``v`` is inconclusive.
 
-    More data can still settle the guardrail, so sequential and Bayesian runs keep collecting.
-    A fixed-horizon run has had its one look, so it keeps the control.
+    More data can still settle the guardrail, so sequential and Bayesian runs keep collecting
+    (and mention any guardrail-clean qualifying runner-up in ``rationale``). A fixed-horizon
+    run has had its one look, so it keeps the control when no clean runner-up qualifies.
     """
     if rec is None or guardrails is None or not rec.action.startswith("ship_"):
         return rec
@@ -873,9 +913,20 @@ def _hold_inconclusive_winner(
         return rec
     fixed = inp.method == "fixed"
     names = ", ".join(pending)
+    runner_up_note = ""
+    if not fixed and clean_runners_up:
+        if len(clean_runners_up) == 1:
+            runner_up_note = f" Guardrail-clean qualifying runner-up: {clean_runners_up[0]}."
+        else:
+            runner_up_note = (
+                f" Guardrail-clean qualifying runners-up: {', '.join(clean_runners_up)}."
+            )
     return Recommendation(
         action="do_not_ship" if fixed else "continue_collecting_data",
-        rationale=f"{rec.rationale} {GUARDRAIL_HOLD_NOTE} {names} on {winner} are inconclusive.",
+        rationale=(
+            f"{rec.rationale} {GUARDRAIL_HOLD_NOTE} {names} on {winner} are inconclusive."
+            f"{runner_up_note}"
+        ),
         evidence=rec.evidence,
         next_best_action=(
             "Keep the control, and plan a new fixed-horizon run powered for the guardrail "
@@ -916,7 +967,14 @@ def recommend(
         cuped=cuped,
         state_compromised=state_compromised,
     )
-    return _hold_inconclusive_winner(inp, rec, guardrails)
+    if rec is not None and inp.variants:
+        control_arm, _ = _split_arms(inp.variants)
+        if (
+            expected_loss_scale_mismatch(inp, control_arm)
+            and "expected_loss_scale_mismatch" not in rec.risk_flags
+        ):
+            rec.risk_flags.append("expected_loss_scale_mismatch")
+    return rec
 
 
 def _recommend(
@@ -993,12 +1051,20 @@ def _recommend(
     if guardrails is None:
         global_guardrail_failed = not guardrails_passed
         blocked_variants: set[str] = set()
+        inconclusive_variants: set[str] = set()
     else:
         global_guardrail_failed = any(g.variant is None and not g.passed for g in guardrails)
         blocked_variants = {
             g.variant
             for g in guardrails
             if g.variant is not None and not g.passed and not guardrail_is_inconclusive(g)
+        }
+        inconclusive_variants = {
+            g.variant
+            for g in guardrails
+            if g.variant is not None
+            and guardrail_is_inconclusive(g)
+            and g.variant not in blocked_variants
         }
         if (
             not guardrails_passed
@@ -1106,7 +1172,7 @@ def _recommend(
         prob_threshold = inp.decision_policy.thresholds.bayes_prob_beats_control
         loss_threshold = expected_loss_cutoff(inp, control_arm)
 
-        stat_winners = [
+        pairwise_winners = [
             c
             for c in eligible
             if c.probability_beats_control is not None
@@ -1115,6 +1181,13 @@ def _recommend(
             and c.probability_beats_control >= prob_threshold
             and loss_threshold is not None
             and c.expected_loss <= loss_threshold
+        ]
+        stat_winners = [
+            c
+            for c in pairwise_winners
+            if len(eligible) <= 1
+            or c.multi_arm_expected_loss is None
+            or (loss_threshold is not None and c.multi_arm_expected_loss <= loss_threshold)
         ]
         if rope_ctx is None:
             qualifying_winners = stat_winners
@@ -1127,7 +1200,7 @@ def _recommend(
                 and c.probability_above_rope >= 0.5
             ]
         if qualifying_winners:
-            winner = min(
+            ordered_winners = sorted(
                 qualifying_winners,
                 key=lambda x: (
                     x.multi_arm_expected_loss
@@ -1137,6 +1210,10 @@ def _recommend(
                     -x.absolute_lift,
                 ),
             )
+            winner = ordered_winners[0]
+            clean_runners_up = [
+                c.treatment for c in ordered_winners[1:] if c.treatment not in inconclusive_variants
+            ]
             multi_arm_detail = (
                 f", P(best)={winner.probability_best:.3f}, "
                 f"multi_arm_expected_loss={winner.multi_arm_expected_loss:.6f}"
@@ -1157,7 +1234,7 @@ def _recommend(
                 if rope_ctx is not None and winner.rope_status == "inconclusive"
                 else ""
             )
-            return Recommendation(
+            rec = Recommendation(
                 action=f"ship_{winner.treatment}",
                 rationale=(
                     f"{winner.treatment} passes Bayesian thresholds "
@@ -1170,6 +1247,9 @@ def _recommend(
                 ),
                 next_best_action="Roll out gradually and monitor guardrails.",
                 risk_flags=["other_variant_guardrail_failure"] if excluded else [],
+            )
+            return _hold_inconclusive_winner(
+                inp, rec, guardrails, clean_runners_up=clean_runners_up
             )
 
         qualifying_losers = [
@@ -1291,11 +1371,19 @@ def _recommend(
                 ),
                 risk_flags=[*risk_flags, "relative_expected_loss_undefined"],
             )
+        if pairwise_winners and not stat_winners:
+            hold_rationale = (
+                "Pairwise Bayesian thresholds against control were met, but no treatment "
+                "met the multi-arm expected-loss threshold (regret against competing "
+                f"variants remains above the cutoff).{excluded_note}"
+            )
+        else:
+            hold_rationale = (
+                f"Bayesian confidence or expected loss thresholds were not met.{excluded_note}"
+            )
         return Recommendation(
             action="continue_collecting_data",
-            rationale=(
-                f"Bayesian confidence or expected loss thresholds were not met.{excluded_note}"
-            ),
+            rationale=hold_rationale,
             evidence=DecisionEvidence("probability_beats_control", float(leading_prob)),
             # Stopping at the first look that meets the thresholds ships null changes far more
             # often than deciding once (#176), so the advice names a single planned look.
@@ -1340,7 +1428,58 @@ def _recommend(
         ]
 
     if winners:
-        winner = max(winners, key=lambda x: x.absolute_lift)
+        held_note = ""
+        held_flags: list[str] = []
+        clean_runners_up: list[str] | None = None
+        if fixed:
+            clean_winners = [c for c in winners if c.treatment not in inconclusive_variants]
+            if clean_winners:
+                winner = max(clean_winners, key=lambda x: x.absolute_lift)
+                held_leaders = sorted(
+                    [
+                        c
+                        for c in winners
+                        if c.treatment in inconclusive_variants
+                        and c.absolute_lift >= winner.absolute_lift
+                    ],
+                    key=lambda x: -x.absolute_lift,
+                )
+                if held_leaders and guardrails is not None:
+                    if len(held_leaders) == 1:
+                        h = held_leaders[0]
+                        pending = [
+                            g.name
+                            for g in guardrails
+                            if g.variant == h.treatment and guardrail_is_inconclusive(g)
+                        ]
+                        gr_names = ", ".join(pending)
+                        held_note = (
+                            f" Leader {h.treatment} was excluded from shipping "
+                            f"because non-inferiority guardrail(s) {gr_names} are inconclusive."
+                        )
+                    else:
+                        parts = []
+                        for h in held_leaders:
+                            pending = [
+                                g.name
+                                for g in guardrails
+                                if g.variant == h.treatment and guardrail_is_inconclusive(g)
+                            ]
+                            gr_names = ", ".join(pending)
+                            parts.append(f"{h.treatment} ({gr_names})" if gr_names else h.treatment)
+                        held_note = (
+                            " Leaders excluded from shipping due to inconclusive "
+                            f"non-inferiority guardrail(s): {', '.join(parts)}."
+                        )
+                    held_flags = ["guardrail_inconclusive"]
+            else:
+                winner = max(winners, key=lambda x: x.absolute_lift)
+        else:
+            ordered_winners = sorted(winners, key=lambda x: -x.absolute_lift)
+            winner = ordered_winners[0]
+            clean_runners_up = [
+                c.treatment for c in ordered_winners[1:] if c.treatment not in inconclusive_variants
+            ]
         if rope_ctx is None:
             rope_cleared = ""
         elif winner.rope_status == "inconclusive":
@@ -1359,9 +1498,9 @@ def _recommend(
             else f"mSPRT significance reached for {winner.treatment} ({e_evidence(winner)})."
             f"{rope_cleared}"
         )
-        return Recommendation(
+        rec = Recommendation(
             action=f"ship_{winner.treatment}",
-            rationale=evidence + excluded_note,
+            rationale=evidence + held_note + excluded_note,
             evidence=DecisionEvidence(p_kind, float(winner.p_value or 0.0)),
             next_best_action=(
                 "Roll out gradually and continue guardrail monitoring. "
@@ -1370,8 +1509,10 @@ def _recommend(
                 else "Roll out gradually and continue guardrail monitoring."
             ),
             risk_flags=(["other_variant_significantly_worse"] if losers else [])
-            + (["other_variant_guardrail_failure"] if excluded else []),
+            + (["other_variant_guardrail_failure"] if excluded else [])
+            + held_flags,
         )
+        return _hold_inconclusive_winner(inp, rec, guardrails, clean_runners_up=clean_runners_up)
 
     if losers and len(losers) == len(eligible):
         worst = min(losers, key=lambda x: x.absolute_lift)
