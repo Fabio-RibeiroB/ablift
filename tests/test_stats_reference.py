@@ -10,6 +10,7 @@ import itertools
 import math
 import sys
 from decimal import Decimal, localcontext
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -28,6 +29,7 @@ from ablift.engine import (
     student_t_two_sided_p,
     welch_t_test_from_moments,
 )
+from ablift.frequentist import fisher_one_sided_p_value
 from ablift.planning import fixed_horizon_duration_conversion
 
 
@@ -126,6 +128,55 @@ def test_fisher_exact_p_value_matches_scipy(x1: int, n1: int, x2: int, n2: int) 
     table = [[x2, n2 - x2], [x1, n1 - x1]]
     expected = stats.fisher_exact(table, alternative="two-sided").pvalue
     assert fisher_exact_p_value(x1, n1, x2, n2) == pytest.approx(expected, rel=1e-9)
+
+
+def _exact_fisher(x1: int, n1: int, x2: int, n2: int) -> tuple[float, float, float]:
+    """Two-sided, greater and less Fisher p-values in exact integer arithmetic."""
+    s = x1 + x2
+    weights = {
+        k: math.comb(n2, k) * math.comb(n1, s - k) for k in range(max(0, s - n1), min(s, n2) + 1)
+    }
+    total, cutoff = math.comb(n1 + n2, s), weights[x2] * (1 + Fraction(1, 10**7))
+    two = Fraction(sum(w for w in weights.values() if w <= cutoff), total)
+    up = Fraction(sum(w for k, w in weights.items() if k >= x2), total)
+    down = Fraction(sum(w for k, w in weights.items() if k <= x2), total)
+    return float(min(two, 1)), float(up), float(down)
+
+
+@pytest.mark.parametrize(
+    ("x1", "n1", "x2", "n2"),
+    [
+        (3, 10**6, 29, 5000),
+        (29, 10**9, 29, 5000),
+        (2, 10**9, 9, 10**5),
+        (10, 10**15, 31, 10**6),
+        (5, 10**15, 3, 10**8),
+        (40, 10**12, 0, 10**4),
+        (10**15 - 1, 10**15, 10**15, 10**15),
+        (10**15 - 2, 10**15, 10**15 - 9, 10**15),
+        (0, 0, 0, 0),
+    ],
+)
+def test_fisher_p_values_match_exact_arithmetic_on_huge_tables(
+    x1: int, n1: int, x2: int, n2: int
+) -> None:
+    # lgamma differences lose eps * n log n here (several nats at 1e15); scipy is off by 2e-7.
+    two, up, down = _exact_fisher(x1, n1, x2, n2)
+    assert fisher_exact_p_value(x1, n1, x2, n2) == pytest.approx(two, rel=1e-12)
+    assert fisher_one_sided_p_value(x1, n1, x2, n2, higher=True) == pytest.approx(up, rel=1e-12)
+    assert fisher_one_sided_p_value(x1, n1, x2, n2, higher=False) == pytest.approx(down, rel=1e-12)
+
+
+def test_fisher_p_value_on_a_table_with_huge_support_is_prompt() -> None:
+    # 4e7 possible tables (#302); arm 2's count is close to Poisson(4).
+    n1, n2, x2, successes = 10**15, 10**8, 6, 40_000_000
+    lam = successes * n2 / (n1 + n2)
+    pmf = [math.exp(-lam) * lam**k / math.factorial(k) for k in range(60)]
+    two_sided = sum(p for p in pmf if p <= pmf[x2] * (1 + 1e-7))
+    p = fisher_exact_p_value(successes - x2, n1, x2, n2)
+    assert p == pytest.approx(two_sided, rel=1e-5)
+    higher = fisher_one_sided_p_value(successes - x2, n1, x2, n2, higher=True)
+    assert higher == pytest.approx(sum(pmf[x2:]), rel=1e-5)
 
 
 def test_mean_and_var_from_aggregates_matches_numpy() -> None:

@@ -24,6 +24,8 @@ from .table import Table
 Rows = Sequence[dict[str, Any]]
 
 MIN_AA_RESAMPLES = 100
+# Rows reassigned plus posterior draws, summed over the resamples: a minute or two of CPU.
+MAX_AA_RESAMPLE_WORK = 1_000_000_000
 INTERVAL_LEVEL = 0.95
 # Standard normal quantile at 0.975, for the two-sided 95% Wilson interval.
 _Z = 1.959963984540054
@@ -77,6 +79,29 @@ def check_resample_input(inp: AnalysisInput) -> None:
             f"--aa-resamples reassigns rows one at a time, but units in column "
             f"'{units['unit_column']}' have more than one row; aggregate to one row per unit."
         )
+
+
+def check_resample_budget(inp: AnalysisInput, rows: int, resamples: int) -> None:
+    """Reject a resampling run that would take more than a minute or two of CPU.
+
+    Each resample reruns the analysis: it reassigns every row, and a Bayesian run also draws
+    ``samples`` posterior values per arm.
+    """
+    draws = inp.samples * len(inp.variants) if inp.method == "bayesian" else 0
+    work = rows + draws
+    if resamples * work <= MAX_AA_RESAMPLE_WORK:
+        return
+    what = f"{rows:,} rows" + (f" and {draws:,} posterior draws" if draws else "")
+    limit = MAX_AA_RESAMPLE_WORK // work
+    fix = (
+        f"use at most {limit:,}"
+        if limit >= MIN_AA_RESAMPLES
+        else "resample a random subset of the rows" + (" or lower --samples" if draws else "")
+    )
+    raise ValueError(
+        f"--aa-resamples {resamples:,} over {what} per resample exceeds the "
+        f"{MAX_AA_RESAMPLE_WORK:,} resampling-work limit (minutes of CPU); {fix}."
+    )
 
 
 def allocate(n: int, proportions: Sequence[float]) -> list[int]:
@@ -276,6 +301,7 @@ def resample_aa(
             f"--aa-resamples needs at least 2 rows per arm; {table.n_rows} rows split "
             f"{'/'.join(map(str, sizes))}."
         )
+    check_resample_budget(inp, table.n_rows, resamples)
     labels = np.repeat(np.asarray(carriers, dtype=np.int64), sizes)
     arm_cols = {variant_col} | ({control_col} if control_col is not None else set())
     arm_columns = {key: table.columns[key].subset(labels) for key in arm_cols}
