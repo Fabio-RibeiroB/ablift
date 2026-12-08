@@ -76,22 +76,31 @@ def _thresholds(result: dict) -> dict:
 
 
 def test_arpu_120_borderline_ships_under_relative_threshold_only():
-    absolute = _run(ARPU_120_VARIANTS, "arpu")
+    absolute = _run(ARPU_120_VARIANTS, "arpu", max_expected_loss=0.001)
+    default_arpu = _run(ARPU_120_VARIANTS, "arpu")
     relative = _run(ARPU_120_VARIANTS, "arpu", max_relative_expected_loss=0.01)
 
     assert _action(absolute) == "continue_collecting_data"
+    assert _action(default_arpu) == "ship_v1"
     assert _action(relative) == "ship_v1"
     loss = relative["comparisons"][0]["expected_loss"]
     assert 0.001 < loss < 1.2
 
 
-def test_absolute_threshold_reported_when_neither_given():
-    t = _thresholds(_run(ARPU_120_VARIANTS, "arpu"))
-    assert t == {
+def test_default_threshold_reported_when_neither_given():
+    conv_t = _thresholds(_run(_conversion_variants(10_000, (500, 600))))
+    assert conv_t == {
         "bayes_prob_beats_control": 0.95,
         "expected_loss_threshold": "absolute",
         "max_expected_loss": 0.001,
         "max_relative_expected_loss": None,
+    }
+    arpu_t = _thresholds(_run(ARPU_120_VARIANTS, "arpu"))
+    assert arpu_t == {
+        "bayes_prob_beats_control": 0.95,
+        "expected_loss_threshold": "relative",
+        "max_expected_loss": pytest.approx(1.2),
+        "max_relative_expected_loss": 0.01,
     }
 
 

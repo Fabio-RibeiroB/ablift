@@ -25,7 +25,7 @@ import numpy as np
 
 from .frequentist import student_t_ppf, student_t_two_sided_p
 from .models import SCHEMA_VERSION
-from .stats import _krishnamoorthy_yu_df, f_survival
+from .stats import _krishnamoorthy_yu_df, check_alpha_floor, f_survival
 from .table import UsageOptionError, parse_number, variant_name
 
 PANEL_ROLES = ("unit", "period", "outcome", "treated")
@@ -204,9 +204,10 @@ def _design(panel: Panel) -> str:
         raise ValueError("No row is treated: 'treated' is 0 everywhere.")
     if (d == d[:, :1]).all():
         raise ValueError(
-            "'treated' never changes within a unit, so there is no before/after contrast. Mark "
-            "'treated' 1 only in the periods where the unit actually received treatment, not "
-            "for every period of a treated-group unit."
+            "'treated' never changes within a unit, so there is no before/after contrast. If "
+            "the test started in the first period, add periods from before launch, with "
+            "'treated' 0 for every unit. If 'treated' marks the treated group, mark it 1 only "
+            "from launch onward."
         )
     if (d == d[:1, :]).all():
         raise ValueError(
@@ -270,7 +271,14 @@ def _design_weights(panel: Panel) -> _Weights:
     informative = leverage > 1e-12 * s
     denom = 1.0 - 1.0 / n_units - leverage / s
     if np.any(informative & (denom <= 1e-9)):
-        lone = panel.units[int(np.argmax(informative & (denom <= 1e-9)))]
+        i = int(np.argmax(informative & (denom <= 1e-9)))
+        lone = panel.units[i]
+        if not panel.treated[i].any():
+            raise ValueError(
+                f"Unit {lone!r} is the only never-treated unit, so it alone sets the comparison "
+                "and no cluster-robust standard error exists. DiD needs at least two treated and "
+                "two untreated units: add more untreated units as controls."
+            )
         raise ValueError(
             f"Unit {lone!r} alone determines the effect, so no cluster-robust standard error "
             "exists. DiD needs at least two treated and two untreated units. With a single "
@@ -422,6 +430,7 @@ def _normalise(panel: Panel, alpha: float) -> tuple[Panel, float]:
     """Check ``alpha`` and the outcomes; return the panel rescaled to near 1, and the scale."""
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be between 0 and 1, got {alpha!r}.")
+    check_alpha_floor(alpha)
     largest = float(np.abs(panel.outcome).max())
     if not largest <= _MAX_MAGNITUDE:  # also catches NaN
         raise ValueError(f"Outcomes must be finite and at most {_MAX_MAGNITUDE:g} in magnitude.")

@@ -15,6 +15,21 @@ from .models import VariantInput
 # of them, as in the Cauchy-Schwarz and variance checks) must stay below the largest double.
 MAX_AGGREGATE_MAGNITUDE = 1e150
 
+# Smallest supported significance level. Quantiles are taken at 1 - alpha / 2, which rounds
+# to 1 below about 2e-16 and loses tail precision well before that (relative error near 1e-5
+# at 1e-10 after a 19-way Bonferroni split, 1e-1 at 1e-15).
+MIN_ALPHA = 1e-10
+
+
+def check_alpha_floor(alpha: float) -> None:
+    """Reject an ``alpha`` (already in (0, 1)) too small for the normal and t quantiles."""
+    if alpha < MIN_ALPHA:
+        raise ValueError(
+            f"alpha {alpha:g} is below the supported minimum of {MIN_ALPHA:g}: the normal and t "
+            "quantiles at 1 - alpha/2 lose precision that far into the tail, and fail below "
+            f"about 2e-16. Use an alpha of at least {MIN_ALPHA:g}."
+        )
+
 
 def interval_level(alpha: float) -> float:
     """``1 - alpha`` without binary rounding noise: 0.93 at alpha 0.07, not 0.9299999999999999.
@@ -2373,6 +2388,7 @@ def default_sequential_tau(
     ARPU and ratios have a unit (a currency, say), so tau carries it, with no absolute floor:
     rescaling the data by ``k`` rescales tau by ``k`` and leaves the verdict unchanged (issues
     #81, #93). Only when both means are 0 does it fall back to 10% of the standard error ``se``.
+    Means so small that 5% of them underflows give a tau of 0, not that fallback (issue #287).
 
     A conversion rate has no unit, so an absolute floor of 1e-6 is harmless. It only matters
     when both rates are (nearly) 0, and taking the maximum keeps tau continuous there.
@@ -2380,7 +2396,9 @@ def default_sequential_tau(
     average_scale = 0.05 * (abs(control_mean) + abs(treatment_mean))
     if metric == "conversion_rate":
         return max(average_scale, 1e-6)
-    return average_scale or 0.1 * se
+    if control_mean == 0 and treatment_mean == 0:
+        return 0.1 * se
+    return average_scale
 
 
 def default_sequential_tau_is_degenerate(

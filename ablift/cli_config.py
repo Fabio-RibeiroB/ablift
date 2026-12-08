@@ -5,6 +5,7 @@ Kept free of numpy, openpyxl, and engine imports so ``ablift --help`` starts fas
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 import tomllib
@@ -15,7 +16,7 @@ from typing import Any
 
 import click
 
-from .jsonio import loads_json
+from .jsonio import decode_utf8, loads_json
 
 # A tabular input's rows, and how to build the analysis payload from them (or from the same
 # rows reassigned to arms, for --aa-resamples).
@@ -354,10 +355,29 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
 
 
 def _read_stdin() -> str:
-    raw = click.get_text_stream("stdin").read().lstrip("\ufeff")
+    raw = decode_utf8(click.get_binary_stream("stdin").read()).lstrip("\ufeff")
     if not raw.strip():
         raise ValueError("Stdin input is empty.")
     return raw
+
+
+def _read_csv_file(path: str) -> str:
+    return decode_utf8(Path(path).read_bytes())
+
+
+def loads_json_input(raw: str) -> Any:
+    """``loads_json`` for an input table, naming CSV that was read as JSON as such."""
+    try:
+        return loads_json(raw)
+    except json.JSONDecodeError as exc:
+        head = raw.lstrip()
+        first_line = head[: head.find("\n")] if "\n" in head else head
+        if exc.pos == len(raw) - len(head) and "," in first_line:
+            raise ValueError(
+                f"Input is not JSON: it starts with {first_line[:60]!r}, which looks like CSV. "
+                "Pass --input-format csv, or give the file a .csv extension."
+            ) from exc
+        raise
 
 
 def _validate_sheet_option(
@@ -654,7 +674,7 @@ def _load_analysis_payload(
 
     def load_json(raw: str) -> dict[str, Any]:
         _reject_row_only_options_for_json(_deep_merge(config_payload, defaults))
-        input_payload = loads_json(raw)
+        input_payload = loads_json_input(raw)
         input_method = input_payload.get("method") if isinstance(input_payload, dict) else None
         method = str(
             defaults.get("method") or input_method or config_payload.get("method") or "bayesian"
@@ -787,8 +807,7 @@ def _load_analysis_payload(
     _validate_tabular_cuped_folds(mapping)
     check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
     if input_format == "csv":
-        text = Path(input_path).read_text(encoding="utf-8-sig")
-        rows = read_csv_text(text, mapping, variants=check_variants)
+        rows = read_csv_text(_read_csv_file(input_path), mapping, variants=check_variants)
     elif suffix in {".csv", ".xlsx", ".xlsm"}:
         rows = read_table(input_path, sheet=sheet, mapping=mapping, variants=check_variants)
     else:
@@ -812,7 +831,7 @@ def _load_duration_request(
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
-            return build_duration_request_from_dict(loads_json(raw))
+            return build_duration_request_from_dict(loads_json_input(raw))
         return build_duration_request_from_rows(read_csv_text(raw))
 
     suffix = Path(input_path).suffix.lower()
@@ -820,18 +839,16 @@ def _load_duration_request(
         raw = Path(input_path).read_text(encoding="utf-8-sig")
         if not raw.strip():
             raise ValueError("Duration input file is empty.")
-        return build_duration_request_from_dict(loads_json(raw))
+        return build_duration_request_from_dict(loads_json_input(raw))
     if input_format == "csv":
-        return build_duration_request_from_rows(
-            read_csv_text(Path(input_path).read_text(encoding="utf-8-sig"))
-        )
+        return build_duration_request_from_rows(read_csv_text(_read_csv_file(input_path)))
     return build_duration_request_from_rows(read_table(input_path, sheet=sheet))
 
 
 def example_payload() -> dict:
     return {
         "experiment_name": "checkout_button_color",
-        "method": "bayesian",
+        "method": "sequential",
         "primary_metric": "conversion_rate",
         "alpha": 0.05,
         "variants": [
@@ -887,9 +904,55 @@ def example_payload() -> dict:
                 ],
             }
         ],
-        "samples": 50000,
-        "random_seed": 7,
     }
+
+
+_DID_EXAMPLE_PANEL = "\n".join(
+    ["unit,period,outcome,treated"]
+    + [
+        f"{unit},{period},{outcome},{int(treated and period >= 4)}"
+        for unit, treated, outcomes in (
+            ("leeds", True, (165.86, 155.97, 160.41, 168.70, 170.55, 169.58)),
+            ("bristol", True, (129.14, 128.40, 131.43, 136.38, 138.45, 135.04)),
+            ("york", True, (120.70, 117.38, 118.95, 131.13, 130.91, 132.07)),
+            ("bath", True, (128.29, 123.83, 128.48, 131.11, 134.87, 134.13)),
+            ("derby", True, (144.54, 140.00, 144.03, 151.94, 154.09, 154.80)),
+            ("crewe", False, (92.36, 81.18, 87.34, 82.23, 93.25, 88.06)),
+            ("dover", False, (111.42, 115.72, 118.17, 116.66, 113.38, 113.34)),
+            ("exeter", False, (120.21, 113.99, 116.48, 117.43, 121.64, 117.00)),
+            ("luton", False, (102.44, 98.29, 102.58, 101.75, 104.91, 101.08)),
+            ("poole", False, (165.44, 157.90, 160.75, 159.59, 166.18, 162.44)),
+        )
+        for period, outcome in enumerate(outcomes, 1)
+    ]
+)
+
+# What ``ablift example-input TARGET`` prints: JSON for analyze, duration and srm, and a
+# balanced CSV panel for did, each ready to pipe into its command.
+EXAMPLE_INPUTS: dict[str, str] = {
+    "analyze": json.dumps(example_payload(), indent=2),
+    "duration": json.dumps(
+        {
+            "method": "sequential",
+            "metric": "conversion_rate",
+            "baseline_rate": 0.04,
+            "relative_mde": 0.05,
+            "daily_traffic": 50000,
+            "n_variants": 2,
+            "alpha": 0.05,
+            "power": 0.8,
+        },
+        indent=2,
+    ),
+    "srm": json.dumps(
+        {
+            "visitors": {"control": 50120, "treatment_a": 49880},
+            "expected_split": {"control": 0.5, "treatment_a": 0.5},
+        },
+        indent=2,
+    ),
+    "did": _DID_EXAMPLE_PANEL,
+}
 
 
 # Printed on stderr when analyze gets no method from --method, the input JSON or

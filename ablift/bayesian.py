@@ -71,6 +71,27 @@ def _snap_zero_variance_ties(
     return snapped
 
 
+def _subset_multi_arm_expected_loss(
+    arm_draws: dict[str, np.ndarray],
+    control_name: str,
+    competitor_names: list[str],
+) -> dict[str, float]:
+    """Expected loss E[max_{k in S} theta_k - theta_i] over ``S = {control} | competitors``.
+
+    Uses two reused sample-length buffers (no arms x samples stack), matching
+    ``_summarize_bayesian_draws``.
+    """
+    names = [control_name, *competitor_names]
+    best = arm_draws[names[0]].copy()
+    for name in names[1:]:
+        np.maximum(best, arm_draws[name], out=best)
+    buf = np.empty_like(best)
+    return {
+        name: float(np.mean(np.subtract(best, arm_draws[name], out=buf)))
+        for name in competitor_names
+    }
+
+
 def _summarize_bayesian_draws(
     variants: list[VariantInput],
     control: VariantInput,
@@ -85,6 +106,7 @@ def _summarize_bayesian_draws(
     relative_rope: tuple[float, float] | None = None,
     use_rates_for_relative: bool = False,
     control_is_zero: bool | None = None,
+    snapped_draws_out: dict[str, np.ndarray] | None = None,
 ) -> tuple[list[ComparisonResult], list[BayesianArmSummary]]:
     """Pairwise and joint multi-arm Bayesian summaries from posterior draws.
 
@@ -95,6 +117,9 @@ def _summarize_bayesian_draws(
     """
     ordered_variants = [control, *treatments]
     draws = _snap_zero_variance_ties(ordered_variants, draws)
+    if snapped_draws_out is not None:
+        for v, d in zip(ordered_variants, draws, strict=True):
+            snapped_draws_out[v.name] = d
     n = draws[0].size
     # Running maximum over arms. Strict ">" keeps the first maximum on ties, as argmax does (for NaN-free draws).
     best = draws[0].copy()
