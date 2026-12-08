@@ -44,10 +44,9 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.11"
-      # Deselected until fixed: #287 and #288 (examples only the hypothesis floor generates).
+      # Deselected until fixed: #288 (an example only the hypothesis floor generates).
       - run: >-
           uv run --resolution lowest-direct --python 3.11 pytest -n auto
-          --deselect tests/test_properties.py::test_default_tau_rescales_with_the_data
           --deselect tests/test_properties.py::test_fixed_conversion_sample_size_is_monotone
       # Shows what lowest-direct resolved to; the job is unlocked, so the log is the record.
       - run: uv pip list

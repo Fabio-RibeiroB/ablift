@@ -2388,6 +2388,7 @@ def default_sequential_tau(
     ARPU and ratios have a unit (a currency, say), so tau carries it, with no absolute floor:
     rescaling the data by ``k`` rescales tau by ``k`` and leaves the verdict unchanged (issues
     #81, #93). Only when both means are 0 does it fall back to 10% of the standard error ``se``.
+    Means so small that 5% of them underflows give a tau of 0, not that fallback (issue #287).
 
     A conversion rate has no unit, so an absolute floor of 1e-6 is harmless. It only matters
     when both rates are (nearly) 0, and taking the maximum keeps tau continuous there.
@@ -2395,7 +2396,9 @@ def default_sequential_tau(
     average_scale = 0.05 * (abs(control_mean) + abs(treatment_mean))
     if metric == "conversion_rate":
         return max(average_scale, 1e-6)
-    return average_scale or 0.1 * se
+    if control_mean == 0 and treatment_mean == 0:
+        return 0.1 * se
+    return average_scale
 
 
 def default_sequential_tau_is_degenerate(
