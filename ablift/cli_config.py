@@ -1004,8 +1004,8 @@ def _validate_analyze_method_flags(
         )
     if force and effective_method == "bayesian":
         raise click.UsageError(
-            "--force does not apply to --method bayesian: its state file only records looks, "
-            "and has no check to override."
+            "--force does not apply to --method bayesian: a Bayesian state file's checks "
+            "cannot be overridden."
         )
     if effective_method == "group-sequential":
         if state_path is None and not validate_only:

@@ -18,7 +18,14 @@ def decode_utf8(data: bytes) -> str:
     Raise ``ValueError`` naming the encoding problem and how to re-save the file: UTF-16
     (Excel's "Unicode Text", found by its byte-order mark or a NUL byte in the first
     character) or any other byte that is not UTF-8, such as a Windows-1252 accent, by its line.
+    An Excel workbook (a zip archive) is named as such.
     """
+    if data.startswith(b"PK\x03\x04"):
+        raise ValueError(
+            "Input is an Excel workbook, not CSV or JSON text. Pass the .xlsx file as the input "
+            "without --input-format csv (workbooks cannot be piped on stdin), or export the "
+            "sheet as CSV."
+        )
     if data.startswith(_UTF16_BOMS) or b"\0" in data[:2]:
         raise ValueError(
             "Input is UTF-16 text (Excel's 'Unicode Text'), not UTF-8. Re-save it as "

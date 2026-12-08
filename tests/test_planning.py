@@ -1,6 +1,7 @@
 import unittest
 
 import numpy as np
+import pytest
 
 from ablift.engine import msprt_statistic, two_proportion_test
 from ablift.planning import (
@@ -78,6 +79,26 @@ class PlanningTests(unittest.TestCase):
         )
         self.assertIsNone(one_day.estimated_days)
         self.assertIsNone(one_day.diagnostics["assurance_at_selected_day"])
+        self.assertIsNone(one_day.diagnostics["assurance_mc_se"])
+        self.assertIsNone(one_day.diagnostics["assurance_sims_at_selected_day"])
+
+    def test_bayesian_duration_reports_monte_carlo_error_of_selected_day(self):
+        plan = bayesian_duration_conversion(0.04, 0.08, 60000, max_days=30, sims=120)
+        d = plan.diagnostics
+        a, n = d["assurance_at_selected_day"], d["assurance_sims_at_selected_day"]
+        self.assertGreaterEqual(n, 120)
+        self.assertAlmostEqual(d["assurance_mc_se"], (a * (1 - a) / n) ** 0.5)
+
+
+@pytest.mark.slow
+def test_bayesian_duration_does_not_stop_on_a_day_under_target():
+    # Issue #286: at 120,000 per arm (day 4) an independent Beta-posterior reference puts the
+    # true assurance at 0.7955 (95% MC interval [0.7947, 0.7963]), under the 0.8 target. With
+    # 300 sims the search used to stop there and report 0.803.
+    plan = bayesian_duration_conversion(0.04, 0.05, 60000)
+    d = plan.diagnostics
+    assert plan.estimated_days == 5.0
+    assert d["assurance_at_selected_day"] - 3 * d["assurance_mc_se"] >= 0.8
 
     def test_bayesian_simulation_size_over_the_memory_limit_is_refused(self):
         for plan in (
