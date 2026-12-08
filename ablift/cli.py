@@ -22,6 +22,7 @@ import click
 from .cli_config import (
     _OUT_OF_MEMORY,
     BAYES,
+    EXAMPLE_INPUTS,
     FIXED_SEQ,
     GROUP_SEQ,
     IMPLICIT_METHOD_WARNING,
@@ -43,7 +44,6 @@ from .cli_config import (
     _resolve_analyze_input,
     _validate_analyze_method_flags,
     _validate_sheet_option,
-    example_payload,
 )
 from .cli_config import HELP_SECTIONS as HELP_SECTIONS
 from .cli_config import SectionedOption as SectionedOption
@@ -1248,10 +1248,25 @@ def did(
     _write_outputs(writes)
 
 
-@cli.command("example-input")
-def example_input() -> None:
-    """Print an example input JSON to stdout."""
-    click.echo(json.dumps(example_payload(), indent=2))
+EXAMPLE_INPUT_EPILOG = """\b
+Examples:
+  ablift example-input | ablift analyze -
+  ablift example-input duration | ablift duration --input -
+  ablift example-input srm | ablift srm --input -
+  ablift example-input did | ablift did -
+"""
+
+
+@cli.command("example-input", epilog=EXAMPLE_INPUT_EPILOG)
+@click.argument(
+    "target", required=False, default="analyze", type=click.Choice(list(EXAMPLE_INPUTS))
+)
+def example_input(target: str) -> None:
+    """Print a starter input for TARGET (default: analyze), ready to pipe into it.
+
+    JSON for analyze, duration and srm, and a CSV panel for did.
+    """
+    click.echo(EXAMPLE_INPUTS[target])
 
 
 SCHEMA_EPILOG = (

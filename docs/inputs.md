@@ -431,6 +431,11 @@ cat examples/conversion_multivariant.csv | ablift analyze --input - --input-form
 # Plan duration from piped JSON or CSV (auto-detected if --input-format is omitted)
 echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration --input -
 cat examples/duration_inputs.csv | ablift duration --input - --input-format csv
+
+# Starter inputs for the other commands (ablift example-input TARGET)
+ablift example-input duration | ablift duration --input -
+ablift example-input srm | ablift srm --input -
+ablift example-input did | ablift did -
 ```
 
 Notes:
