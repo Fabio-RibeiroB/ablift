@@ -2,6 +2,10 @@
 
 `ablift` is a statistical analysis and planning CLI (Python 3.11+, Click, NumPy) for sequential (mSPRT), group-sequential, fixed-horizon, and Bayesian A/B/n experiments plus geo/switchback difference-in-differences (`did`), designed to be called by humans, pipelines, and AI agents.
 
+## Before you write code for an issue
+
+Other agents and contributors work here at the same time. If the issue has an assignee, a `Claiming:` comment, or an open PR that references it, it is taken: stop and report back. Otherwise assign yourself (`gh issue edit <n> --add-assignee @me`) and comment `Claiming: <scope>` before your first edit.
+
 ## Scope & Product Philosophy
 
 - **Analysis tool first:** `ablift analyze` returns statistical estimates (`comparisons`, `bayesian_arms`), data-quality checks (`srm`, `guardrails`, top-level `risk_flags`), and `secondary_metrics`.
@@ -55,7 +59,7 @@ Always use `uv` for Python commands.
 - Other agents work here in parallel: use your own worktree and leave the main checkout clean on `main`.
 - Run `git status` before branching and `git show --stat HEAD` before pushing (a stale index can silently revert others' work).
 - Never skip git hooks with `--no-verify`.
-- Claim the issue with a draft PR before starting, warn other T3 threads before merging a breaking change, and merge only your own PRs.
+- Open a draft PR with your first commit, warn other T3 threads before merging a breaking change, and merge only your own PRs.
 - Keep edits to `ablift/cli.py`, `ablift/engine.py`, and `ablift/schemas.py` small and rebase right before merging.
 </important>
 
