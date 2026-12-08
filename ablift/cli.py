@@ -55,18 +55,19 @@ from .state import LookHistory
 
 ANALYZE_EPILOG = """\b
 Examples:
-  ablift analyze experiment.csv
-  ablift analyze --input experiment.csv
+  ablift analyze experiment.csv --method sequential
+  ablift analyze --input experiment.csv --method sequential
   ablift analyze experiment.csv --method fixed
   ablift analyze experiment.csv --method fixed --correction holm
   ablift analyze day3.csv --method sequential --state checkout.state.json --experiment-name checkout
-  ablift analyze experiment.csv --expected-split 0.9,0.1
-  ablift analyze experiment.xlsx --sheet Results
-  ablift analyze export.csv --columns variant=arm,visitors=users,conversions=orders
-  ablift analyze experiment.csv --recommend --prob-threshold 0.9 --max-expected-loss 0.005
-  ablift analyze experiment.json --report report.md
-  ablift example-input | ablift analyze -
-  cat experiment.csv | ablift analyze -
+  ablift analyze day3.csv --method group-sequential --state gs.state.json --max-n-total 20000
+  ablift analyze experiment.csv --method sequential --expected-split 0.9,0.1
+  ablift analyze experiment.xlsx --method sequential --sheet Results
+  ablift analyze export.csv --method sequential --columns variant=arm,visitors=users,conversions=orders
+  ablift analyze experiment.csv --method bayesian --recommend --prob-threshold 0.9 --max-expected-loss 0.005
+  ablift analyze experiment.json --method sequential --report report.md
+  ablift example-input | ablift analyze - --method bayesian
+  cat experiment.csv | ablift analyze - --method sequential
 """
 
 
@@ -349,10 +350,7 @@ cli.add_command(power)
     required=False,
     default=None,
     type=click.Path(exists=True, dir_okay=False, allow_dash=True),
-    help=(
-        "Path to input .json, .csv, .xlsx, or .xlsm, or '-' to read from stdin "
-        "(alias for positional INPUT)."
-    ),
+    help="Input .json/.csv/.xlsx/.xlsm file, or '-' for stdin (alias for INPUT).",
 )
 @_option(
     IO,
@@ -373,17 +371,14 @@ cli.add_command(power)
     "--columns",
     "columns",
     default=None,
-    help=(
-        "Map CSV/XLSX headers to roles, e.g. 'variant=arm,visitors=users,conversions=orders' "
-        "or 'variant=arm,outcome=revenue'. Other columns are ignored."
-    ),
+    help="Map CSV/XLSX headers as role=header,... (e.g. 'variant=arm,outcome=revenue').",
 )
 @_option(
     IO,
     "--experiment-name",
     required=False,
     default=None,
-    help="Optional experiment name override (applies to JSON, CSV/XLSX, and stdin inputs).",
+    help="Experiment name override (JSON, CSV/XLSX, or stdin).",
 )
 @_option(
     IO,
@@ -391,9 +386,8 @@ cli.add_command(power)
     type=str,
     default=None,
     help=(
-        "Optional caller-supplied identifier for this analysis look (e.g. 'day-2'); echoed in "
-        "analysis_settings.look_id and excluded from input_hash. Adds "
-        "'fixed_horizon_peeking' to risk_flags with --method fixed."
+        "Caller-supplied look label (e.g. 'day-2'); flags 'fixed_horizon_peeking' with "
+        "--method fixed."
     ),
 )
 @_option(
@@ -402,10 +396,8 @@ cli.add_command(power)
     type=click.Choice(["bayesian", "sequential", "fixed", "group-sequential"]),
     default=None,
     help=(
-        "Statistical method: 'bayesian', 'sequential' (always-valid mSPRT), "
-        "'fixed' (fixed-horizon frequentist, valid only for a single planned look), or "
-        "'group-sequential' (a few planned looks with alpha-spending boundaries; needs "
-        "--state). [default: bayesian]"
+        "Statistical method ('group-sequential' needs --state). Default 'bayesian' "
+        "fallback is deprecated (warns on stderr, removed in 1.0)."
     ),
 )
 @_option(
@@ -414,8 +406,8 @@ cli.add_command(power)
     type=click.Choice(["conversion_rate", "arpu", "ratio", "quantile"]),
     default=None,
     help=(
-        "Primary metric override (applies to JSON, CSV/XLSX, and stdin inputs). 'quantile' "
-        "needs row-level values, --quantile, and --method fixed. [default: conversion_rate]"
+        "Primary metric ('quantile': row-level, --quantile, --method fixed). "
+        "[default: conversion_rate]"
     ),
 )
 @_option(
@@ -423,30 +415,21 @@ cli.add_command(power)
     "--quantile",
     type=float,
     default=None,
-    help=(
-        "Quantile level in (0, 1) for --primary-metric quantile, e.g. 0.95 for p95 or 0.5 "
-        "for the median."
-    ),
+    help="Quantile in (0, 1) for --primary-metric quantile (e.g. 0.95 for p95).",
 )
 @_option(
     METHOD,
     "--validate-only",
     "validate_only",
     is_flag=True,
-    help=(
-        "Validate input and run data-quality checks (SRM, CUPED, ARPU tail diagnostics) without "
-        "running statistical inference or writing --state."
-    ),
+    help="Run input validation and data-quality checks only (no inference; does not write --state).",
 )
 @_option(
     METHOD,
     "--aa",
     "aa",
     is_flag=True,
-    help=(
-        "Run A/A pre-period validation (checks SRM, CUPED covariate balance, and null preservation "
-        "across arms; disables recommendations)."
-    ),
+    help="Run A/A pre-period checks (SRM, balance, null preservation; disables --recommend).",
 )
 @_option(
     METHOD,
@@ -454,21 +437,14 @@ cli.add_command(power)
     "aa_resamples",
     type=int,
     default=None,
-    help=(
-        "With --aa on row-level input: reassign rows to arms at random this many times "
-        "(>= 100, seeded by --random-seed) and report the false-positive rate and p-value "
-        "uniformity of the configured analysis in aa_check.resampling."
-    ),
+    help="Random-reassignment count (>= 100) for row-level --aa calibration (uses --random-seed).",
 )
 @_option(
     ROBUST,
     "--winsorize",
     type=float,
     default=None,
-    help=(
-        "Upper quantile cap in (0.5, 1.0) for pooled row-level ARPU winsorization (e.g. 0.99). "
-        "Rejected on aggregated or non-ARPU inputs."
-    ),
+    help="Upper quantile cap in (0.5, 1.0) for row-level ARPU only (e.g. 0.99).",
 )
 @_option(
     ROBUST,
@@ -476,10 +452,7 @@ cli.add_command(power)
     "winsorize_covariates",
     is_flag=True,
     default=None,
-    help=(
-        "With --winsorize and --covariate-column, also cap each CUPED covariate at its own "
-        "pooled quantile (0/1 covariates are left as they are)."
-    ),
+    help="Also cap each non-binary CUPED covariate at the --winsorize quantile.",
 )
 @_option(
     ROBUST,
@@ -495,50 +468,35 @@ cli.add_command(power)
     "--covariate-column",
     type=str,
     default=None,
-    help=(
-        "Pre-experiment covariate column name(s) or 1-based column index(es) for CUPED "
-        "variance reduction on row-level conversion_rate or arpu CSV/XLSX input. Pass a "
-        "comma-separated list (e.g. 'pre_spend,pre_sessions') for multivariate CUPED. "
-        "With --columns, pass header name(s); a single covariate is the same as covariate=NAME."
-    ),
+    help="CUPED covariate name(s) or 1-based index(es), comma-separated (row-level CSV/XLSX).",
 )
 @_option(
     VR,
     "--cuped-folds",
     type=int,
     default=None,
-    help=(
-        "Optional K-fold cross-fitting folds (>= 2) for row-level CUPED: fits theta "
-        "out-of-fold (using --random-seed) to prevent overfitting with multiple covariates. "
-        "Requires --covariate-column."
-    ),
+    help="Cross-fitting folds (>= 2) for row-level CUPED (requires --covariate-column).",
 )
 @_option(
     VR,
     "--cuped-missing",
     type=click.Choice(["error", "indicator"]),
     default=None,
-    help=(
-        "What to do with blank row-level covariate cells: 'error', or 'indicator' to fill them "
-        "with 0 and add a 0/1 covariate marking them (missing-indicator CUPED). [default: error]"
-    ),
+    help="Blank covariates: 'error' or 'indicator' (0-fill + flag). [default: error]",
 )
 @_option(
     RECS,
     "--recommend/--no-recommend",
     "recommend",
     default=None,
-    help=(
-        "Opt in to (or disable) automated ship/wait/rollback recommendation output "
-        "(off by default across all methods; overrides input and config)."
-    ),
+    help="Enable or disable ship/wait/rollback recommendations. [default: off]",
 )
 @_option(
     RECS,
     "--prob-threshold",
     type=float,
     default=None,
-    help="Bayesian probability-to-win threshold for recommendations (implies --recommend). [default: 0.95]",
+    help="Bayesian prob-to-win threshold (implies --recommend). [default: 0.95]",
 )
 @_option(
     RECS,
@@ -546,8 +504,8 @@ cli.add_command(power)
     type=float,
     default=None,
     help=(
-        "Bayesian expected-loss threshold for recommendations, in metric units (implies "
-        "--recommend). [default: 0.001]"
+        "Bayesian expected-loss limit, in metric units "
+        "(implies --recommend; not with --max-relative-expected-loss). [default: 0.001]"
     ),
 )
 @_option(
@@ -556,7 +514,7 @@ cli.add_command(power)
     type=float,
     default=None,
     help=(
-        "Bayesian expected-loss threshold as a fraction of |control value|, e.g. 0.01 for 1% "
+        "Bayesian expected-loss limit as fraction of |control|, e.g. 0.01 "
         "(implies --recommend; not with --max-expected-loss)."
     ),
 )
@@ -586,10 +544,7 @@ cli.add_command(power)
     "--alpha",
     type=float,
     default=None,
-    help=(
-        "Family-wise alpha override (overrides input and config); Bayesian credible "
-        "intervals are 1 - alpha. [default: 0.05]"
-    ),
+    help="Significance level; Bayesian credible intervals are 1 - alpha. [default: 0.05]",
 )
 @_option(
     FIXED_SEQ,
@@ -597,10 +552,8 @@ cli.add_command(power)
     type=click.Choice(["none", "bonferroni", "holm", "bh", "ebh"]),
     default=None,
     help=(
-        "Multiple-comparison correction across treatments: 'bonferroni' or 'holm' (family-wise "
-        "error rate; Holm is never less powerful), 'bh' (Benjamini-Hochberg false discovery "
-        "rate), 'ebh' (e-BH on mSPRT e-values; sequential only), or 'none'. Not used by "
-        "--method bayesian, which accepts only 'none'. [default: bonferroni]"
+        "Multiplicity correction ('ebh' sequential only; Bayesian accepts 'none' only). "
+        "[default: bonferroni]"
     ),
 )
 @_option(
@@ -608,10 +561,7 @@ cli.add_command(power)
     "--sequential-tau",
     type=float,
     default=None,
-    help=(
-        "mSPRT mixing parameter (prior std on effect size; sequential only). Defaults to 10% of "
-        "the average of the two arms' rates or means."
-    ),
+    help="mSPRT mixing scale (sequential only; default: 10% of mean arm rate/ARPU).",
 )
 @_option(
     SEQ,
@@ -620,11 +570,8 @@ cli.add_command(power)
     default=None,
     type=click.Path(dir_okay=False, allow_dash=False),
     help=(
-        "JSON file that records every look of this sequential test (created on the first "
-        "look). Rejects a look whose counts went down or whose settings changed, keeps tau "
-        "fixed, and keeps a crossed threshold significant. With an explicit --method bayesian "
-        "it only records each look, and adds 'bayesian_repeated_looks' to risk_flags from the "
-        "second look on. See docs/methods.md."
+        "Look-history JSON for sequential, group-sequential, or explicit bayesian runs. "
+        "See docs/methods.md."
     ),
 )
 @_option(
@@ -633,38 +580,28 @@ cli.add_command(power)
     "max_n_total",
     type=click.IntRange(min=2),
     default=None,
-    help=(
-        "Planned maximum visitors across all arms (n_total from 'ablift duration --method "
-        "group-sequential'); each look's information fraction is its visitors over it. Needed "
-        "at the first look, then recorded in --state."
-    ),
+    help="Planned total visitors across arms; required at look 1, then saved in --state.",
 )
 @_option(
     GROUP_SEQ,
     "--spending",
     type=click.Choice(["obrien-fleming", "pocock"]),
     default=None,
-    help=(
-        "Lan-DeMets alpha-spending function, fixed at the first look: 'obrien-fleming' spends "
-        "almost nothing early, 'pocock' evenly. [default: obrien-fleming]"
-    ),
+    help="Alpha-spending function, fixed at look 1. [default: obrien-fleming]",
 )
 @_option(
     SEQ,
     "--force",
     "force",
     is_flag=True,
-    help=(
-        "Record a look that --state would reject (decreasing counts, changed settings); it is "
-        "flagged state_mismatch. Requires --state."
-    ),
+    help="Override --state mismatch rejections (flags 'state_mismatch'; requires --state).",
 )
 @_option(
     BAYES,
     "--samples",
     type=int,
     default=None,
-    help="Bayesian posterior sample count override, at least 1000. [default: 50000]",
+    help="Bayesian posterior draws (>= 1000). [default: 50000]",
 )
 @_option(
     BAYES,
@@ -681,51 +618,35 @@ cli.add_command(power)
     "--prior-beta",
     type=str,
     default=None,
-    help=(
-        "Custom Beta(alpha, beta) prior for Bayesian conversion_rate as 'ALPHA,BETA' "
-        "(e.g. '2,18'; default: '1,1')."
-    ),
+    help="Bayesian conversion_rate Beta prior as 'ALPHA,BETA' (not with --prior-nig). [default: 1,1]",
 )
 @_option(
     BAYES,
     "--prior-nig",
     type=str,
     default=None,
-    help=(
-        "Custom Normal-Inverse-Gamma prior for Bayesian ARPU or CUPED as "
-        "'MU0,KAPPA0,ALPHA0,BETA0' (e.g. '10,1,2,50')."
-    ),
+    help="Bayesian ARPU/CUPED NIG prior as 'MU0,KAPPA0,ALPHA0,BETA0' (not with --prior-beta).",
 )
 @_option(
     METHOD,
     "--expected-split",
     type=str,
     default=None,
-    help=(
-        "Expected traffic split weights for SRM check, as comma-separated numbers "
-        "(e.g. '0.9,0.1' or '90,10') or name=weight pairs (e.g. 'control=0.8,v1=0.2')."
-    ),
+    help="Expected SRM traffic weights as '0.9,0.1' or 'control=0.8,v1=0.2'. [default: equal]",
 )
 @_option(
     METHOD,
     "--stratum-column",
     type=str,
     default=None,
-    help=(
-        "Stratum (subgroup) column name or 1-based column index for stratified analysis and "
-        "interaction tests on CSV/XLSX input. With --columns, a header name, the same as "
-        "stratum=NAME."
-    ),
+    help="Subgroup column name or 1-based index for stratified CSV/XLSX analysis.",
 )
 @_option(
     IO,
     "--no-config",
     "no_config",
     is_flag=True,
-    help=(
-        "Ignore [tool.ablift] in ./pyproject.toml. Without it, analysis_settings.config_source "
-        "reports the config file that was applied."
-    ),
+    help="Ignore [tool.ablift] defaults in ./pyproject.toml.",
 )
 @_option(
     IO,
@@ -741,10 +662,7 @@ cli.add_command(power)
     "report_path",
     required=False,
     type=click.Path(allow_dash=True),
-    help=(
-        "Optional path to markdown report output, or '-' to print to stdout "
-        "(requires --output FILE for the JSON)."
-    ),
+    help="Markdown report path, or '-' for stdout (requires --output FILE for the JSON).",
 )
 def analyze(
     input_arg: str | None,
@@ -1264,7 +1182,10 @@ Examples:
     "report_path",
     type=click.Path(allow_dash=True),
     default=None,
-    help="Optional path to output Markdown report ('-' for stdout).",
+    help=(
+        "Optional path to output Markdown report, or '-' for stdout "
+        "(requires --output FILE for the JSON)."
+    ),
 )
 def did(
     input_arg: str | None,
@@ -1327,21 +1248,12 @@ def example_input() -> None:
     click.echo(json.dumps(example_payload(), indent=2))
 
 
-SCHEMA_EPILOG = """\b
-Examples:
-  ablift schema analyze-input
-  ablift schema analyze-output
-  ablift schema duration-input
-  ablift schema duration-output
-  ablift schema power-output
-  ablift schema srm-output
-  ablift schema did-output
-  ablift schema did-validate-output
-  ablift schema sequential-state
-  ablift schema bayesian-state
-  ablift schema --all
-  ablift schema analyze-input --output analyze-input.schema.json
-"""
+SCHEMA_EPILOG = (
+    "\b\nExamples:\n"
+    + "".join(f"  ablift schema {name}\n" for name in SCHEMA_NAMES)
+    + "  ablift schema --all\n"
+    + "  ablift schema analyze-input --output analyze-input.schema.json\n"
+)
 
 
 @cli.command(epilog=SCHEMA_EPILOG)
