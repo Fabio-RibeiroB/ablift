@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ from typing import Any, NoReturn
 import numpy as np
 
 from .frequentist import SRM_THRESHOLD, interval_alpha
+from .jsonio import decode_utf8
 from .models import CrossFitCupedPayload, RowArpuMomentsPayload, RowCupedMomentsPayload
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
@@ -148,6 +150,7 @@ def read_csv_text(
     """Read CSV text; with a ``mapping``, only its columns (see ``read_table``)."""
     # Strip a leading UTF-8 BOM if present (e.g. Excel "CSV UTF-8" piped via stdin).
     cleaned = text.lstrip("\ufeff")
+    _reject_non_csv(cleaned)
     try:
         data = cleaned.encode("utf-8")
     except UnicodeEncodeError:  # lone surrogates
@@ -184,20 +187,13 @@ def read_table(
     variants = variants or roles is not None
 
     if suffix == ".csv":
-        # Decode as utf-8-sig does: drop one byte-order mark, which Excel adds to "CSV UTF-8".
-        data = p.read_bytes().removeprefix(b"\xef\xbb\xbf")
-        try:
-            if not data.isascii():
-                data.decode("utf-8")  # read_plain_csv needs valid UTF-8
-        except UnicodeDecodeError:
-            # Decode line by line instead, so the error names the byte position it always has.
-            with p.open("r", encoding="utf-8-sig", newline="") as f:
-                return _read_csv_lines(f, roles, variants=variants)
-        rows = read_plain_csv(data, roles, variants=variants)
+        data = p.read_bytes()
+        text = decode_utf8(data)  # read_plain_csv needs valid UTF-8
+        _reject_non_csv(text)
+        rows = read_plain_csv(data.removeprefix(b"\xef\xbb\xbf"), roles, variants=variants)
         if rows is not None:
             return rows
-        text = io.StringIO(data.decode("utf-8"), newline="")
-        return _read_csv_lines(text, roles, variants=variants)
+        return _read_csv_lines(io.StringIO(text, newline=""), roles, variants=variants)
 
     if suffix in {".xlsx", ".xlsm"}:
         rows = _read_sheet_rows(path, sheet)
@@ -219,6 +215,37 @@ def read_table(
         return drop_blank_rows(Table(columns, len(body), roles), variants=variants)
 
     raise ValueError("Unsupported file type. Use .csv or .xlsx/.xlsm")
+
+
+_DELIMITERS = {";": "semicolons", "\t": "tabs", "|": "pipes"}
+
+
+def _reject_non_csv(text: str) -> None:
+    """Reject text that is not a comma-separated table: JSON, or another delimiter.
+
+    Read as CSV, JSON becomes a header with no rows, and a semicolon- or tab-delimited
+    table becomes one column, so the errors that follow blame the table's size or layout.
+    """
+    if text.lstrip().startswith(("{", "[")):
+        try:
+            json.loads(text)
+        except ValueError:
+            pass
+        else:
+            raise ValueError(
+                "Input is JSON, not CSV. Give a JSON file a .json extension, or pass "
+                "--input-format json to analyze or duration."
+            )
+    end = text.find("\n")
+    header = text if end < 0 else text[:end]
+    if "," not in header:
+        for delimiter, name in _DELIMITERS.items():
+            if delimiter in header:
+                raise ValueError(
+                    f"The header line is separated by {name}, not commas, and ablift reads "
+                    "comma-separated files only. Re-save the file as 'CSV UTF-8 (Comma "
+                    "delimited)', or replace the separators with commas."
+                )
 
 
 def _read_sheet_rows(path: str, sheet: str | None) -> list[tuple[Any, ...]]:
@@ -311,10 +338,21 @@ def _read_csv_lines(
                 if all(map(is_blank, record)):
                     skipped.append(position)
                     continue
+                if any(cells and cells[0].lstrip().startswith("#") for cells in (header, record)):
+                    fix = (
+                        "Lines starting with '#' look like comments, which CSV has no syntax "
+                        "for: delete them."
+                    )
+                elif len(record) < width:
+                    fix = "Fill in the missing cells, or delete the row."
+                elif all(map(is_blank, record[width:])):
+                    fix = "The extra cells are blank: delete the trailing comma(s) on that line."
+                else:
+                    fix = "Quote any cell that contains a comma."
+                cells = f"{len(record)} cell{'' if len(record) == 1 else 's'}"
                 raise ValueError(
                     "Every row needs one cell per header: "
-                    f"line {reader.line_num} has {len(record)} cells but the header has {width}. "
-                    "Quote any cell that contains a comma."
+                    f"line {reader.line_num} has {cells} but the header has {width}. " + fix
                 )
             for j in spare:
                 if not is_blank(record[j]):
@@ -346,7 +384,9 @@ def _is_blank_row(row: dict[str, Any]) -> bool:
 
 def _to_int(value: Any, field_name: str, row: int | None = None) -> int:
     if value is None or value == "":
-        raise ValueError(f"Missing required integer field '{field_name}'.")
+        if row is None:
+            raise ValueError(f"Missing required integer field '{field_name}'.")
+        raise ValueError(f"Row {row} has a blank '{field_name}' cell: fill in a whole number.")
     number = _to_float_or_none(value, field_name, row)
     assert number is not None
     if number != int(number):
@@ -768,12 +808,35 @@ def detect_input_shape(
             "name, outcome [, is_control] plus stratum column. For aggregated input, combine rows "
             "so each (stratum, variant) appears once.\n" + AGGREGATED_LAYOUT_HELP
         )
+    stray = _stray_columns(table, data_cols[2:])
+    if stray:
+        raise ValueError(
+            f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
+            "so this is row-level input (name, outcome [, is_control]), but "
+            f"{' and '.join(stray)}, which is neither an outcome nor is_control. Delete the "
+            "column." + _POSITIONAL_HINT
+        )
     raise ValueError(
         f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, but "
         f"the table has {len(data_cols) - 1} value columns. Row-level input must be exactly: "
         "name, outcome [, is_control]. For aggregated input, combine rows so each variant "
         "appears once.\n" + AGGREGATED_LAYOUT_HELP
     )
+
+
+def _stray_columns(table: Table, cols: Sequence[str]) -> list[str]:
+    """Describe each of ``cols`` that has no header or holds text, so no value can be read."""
+    order = list(table.columns)
+    notes = []
+    for col in cols:
+        column = table.columns[col]
+        values = column.distinct if isinstance(column, Factor) else []
+        text = next((v for v in values if not is_blank(v) and parse_number(v) is None), None)
+        if text is None and col.strip():
+            continue
+        where = f"column {order.index(col) + 1} " + (f"('{col}')" if col.strip() else "(no header)")
+        notes.append(where + ("" if text is None else f" holds text such as {str(text)!r}"))
+    return notes
 
 
 def default_control(names: Sequence[str]) -> str:
@@ -1539,6 +1602,29 @@ def _pool_aggregated_strata_variants(
     return pooled
 
 
+def _reject_blank_revenue_cells(table: Table, revenue_cols: tuple[str, str]) -> None:
+    """Name the row of a blank revenue cell, or the column when it is blank in every row."""
+    for field, col in zip(("revenue_sum", "revenue_sum_squares"), revenue_cols, strict=True):
+        blank = table.blank_rows([col])
+        if blank.all():
+            fix = (
+                " If the table holds conversions, not revenue, delete the empty column so it is "
+                "read as name, visitors, conversions."
+                if table.roles is None
+                else ""
+            )
+            raise ValueError(
+                f"Column '{col}' ({field}) is blank in every row, and ARPU from aggregated data "
+                f"needs it.{fix}\n" + AGGREGATED_LAYOUT_HELP
+            )
+        if blank.any():
+            number = int(table.row_numbers[np.flatnonzero(blank)[0]])
+            raise ValueError(
+                f"Row {number} has a blank '{col}' cell ({field}). ARPU from aggregated data "
+                "needs revenue_sum and revenue_sum_squares in every row: fill it in."
+            )
+
+
 def _build_payload_from_aggregated(
     rows: Sequence[dict[str, Any]], defaults: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -1604,14 +1690,23 @@ def _build_payload_from_aggregated(
         for number, row in zip(table.row_numbers.tolist(), rows, strict=True):
             value = _to_float_or_none(row.get(conversions_col), conversions_col, number)
             visitors = _to_float_or_none(row.get(visitors_col), visitors_col, number)
-            if value is None or visitors is None:
-                continue
-            if value != int(value) or value > visitors:
-                raise ValueError(
-                    f"Column '{conversions_col}' looks like revenue, not conversions. ARPU from "
-                    "aggregated data also needs a revenue_sum_squares column to estimate "
-                    "variance; alternatively provide row-level data.\n" + AGGREGATED_LAYOUT_HELP
+            if value is None or visitors is None or visitors < 0:
+                continue  # parsing names the blank cell or the negative count
+            if value != int(value):
+                problem = f"holds {row.get(conversions_col)!r}, but conversions are whole counts"
+            elif value > visitors:
+                problem = (
+                    f"holds {int(value)} conversions but column '{visitors_col}' only "
+                    f"{int(visitors)} visitors, and conversions cannot exceed visitors. Count "
+                    "visitors who converted, not conversion events"
                 )
+            else:
+                continue
+            raise ValueError(
+                f"Row {number}: column '{conversions_col}' {problem}. If the column is revenue, "
+                "ARPU from aggregated data also needs a revenue_sum_squares column to estimate "
+                "variance; alternatively provide row-level data.\n" + AGGREGATED_LAYOUT_HELP
+            )
     elif len(metric_cols) == 2:
         if table.roles is None:
             _check_positional_arpu_headers(variant_col, visitors_col, metric_cols)
@@ -1650,6 +1745,8 @@ def _build_payload_from_aggregated(
             "primary_metric 'arpu' needs revenue_sum and revenue_sum_squares columns.\n"
             + AGGREGATED_LAYOUT_HELP
         )
+    if primary_metric == "arpu" and revenue_cols is not None:
+        _reject_blank_revenue_cells(table, revenue_cols)
     if primary_metric == "conversion_rate" and conversions_col is None:
         raise ValueError(
             "primary_metric 'conversion_rate' needs a conversions column.\n"
