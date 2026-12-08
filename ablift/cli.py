@@ -1055,9 +1055,10 @@ def analyze(
                     seed=aa_seed,
                 )
         else:
-            from .engine import effective_correction
+            from .engine import effective_correction, validate_input
 
             history = load_history()
+            validate_input(inp)
             history.check(inp, correction=effective_correction(inp), force=force)
             result = run_analysis(inp, history=history)
             state_json = history.record(inp, result, correction=effective_correction(inp))
