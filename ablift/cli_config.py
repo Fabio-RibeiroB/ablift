@@ -16,7 +16,7 @@ from typing import Any
 
 import click
 
-from .jsonio import loads_json
+from .jsonio import decode_utf8, loads_json
 
 # A tabular input's rows, and how to build the analysis payload from them (or from the same
 # rows reassigned to arms, for --aa-resamples).
@@ -355,10 +355,29 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
 
 
 def _read_stdin() -> str:
-    raw = click.get_text_stream("stdin").read().lstrip("\ufeff")
+    raw = decode_utf8(click.get_binary_stream("stdin").read()).lstrip("\ufeff")
     if not raw.strip():
         raise ValueError("Stdin input is empty.")
     return raw
+
+
+def _read_csv_file(path: str) -> str:
+    return decode_utf8(Path(path).read_bytes())
+
+
+def loads_json_input(raw: str) -> Any:
+    """``loads_json`` for an input table, naming CSV that was read as JSON as such."""
+    try:
+        return loads_json(raw)
+    except json.JSONDecodeError as exc:
+        head = raw.lstrip()
+        first_line = head[: head.find("\n")] if "\n" in head else head
+        if exc.pos == len(raw) - len(head) and "," in first_line:
+            raise ValueError(
+                f"Input is not JSON: it starts with {first_line[:60]!r}, which looks like CSV. "
+                "Pass --input-format csv, or give the file a .csv extension."
+            ) from exc
+        raise
 
 
 def _validate_sheet_option(
@@ -655,7 +674,7 @@ def _load_analysis_payload(
 
     def load_json(raw: str) -> dict[str, Any]:
         _reject_row_only_options_for_json(_deep_merge(config_payload, defaults))
-        input_payload = loads_json(raw)
+        input_payload = loads_json_input(raw)
         input_method = input_payload.get("method") if isinstance(input_payload, dict) else None
         method = str(
             defaults.get("method") or input_method or config_payload.get("method") or "bayesian"
@@ -788,8 +807,7 @@ def _load_analysis_payload(
     _validate_tabular_cuped_folds(mapping)
     check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
     if input_format == "csv":
-        text = Path(input_path).read_text(encoding="utf-8-sig")
-        rows = read_csv_text(text, mapping, variants=check_variants)
+        rows = read_csv_text(_read_csv_file(input_path), mapping, variants=check_variants)
     elif suffix in {".csv", ".xlsx", ".xlsm"}:
         rows = read_table(input_path, sheet=sheet, mapping=mapping, variants=check_variants)
     else:
@@ -813,7 +831,7 @@ def _load_duration_request(
     if input_path == "-":
         raw = _read_stdin()
         if _stdin_format(raw, input_format) == "json":
-            return build_duration_request_from_dict(loads_json(raw))
+            return build_duration_request_from_dict(loads_json_input(raw))
         return build_duration_request_from_rows(read_csv_text(raw))
 
     suffix = Path(input_path).suffix.lower()
@@ -821,11 +839,9 @@ def _load_duration_request(
         raw = Path(input_path).read_text(encoding="utf-8-sig")
         if not raw.strip():
             raise ValueError("Duration input file is empty.")
-        return build_duration_request_from_dict(loads_json(raw))
+        return build_duration_request_from_dict(loads_json_input(raw))
     if input_format == "csv":
-        return build_duration_request_from_rows(
-            read_csv_text(Path(input_path).read_text(encoding="utf-8-sig"))
-        )
+        return build_duration_request_from_rows(read_csv_text(_read_csv_file(input_path)))
     return build_duration_request_from_rows(read_table(input_path, sheet=sheet))
 
 

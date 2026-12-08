@@ -252,9 +252,10 @@ class DegenerateData(unittest.TestCase):
         control[:100] = 10.00
         treatment = np.full(n, 9.99)
         treatment[:110] = 10.00
+        # Exact sums: np.sum's rounding varies across numpy versions, enough to move p by ~2e-6.
         arms = [
-            var("control", n, n, True, rev=float(control.sum()), sq=float((control**2).sum())),
-            var("v1", n, n, rev=float(treatment.sum()), sq=float((treatment**2).sum())),
+            var("control", n, n, True, rev=math.fsum(control), sq=math.fsum(control**2)),
+            var("v1", n, n, rev=math.fsum(treatment), sq=math.fsum(treatment**2)),
         ]
         expected = ttest_ind(treatment, control, equal_var=False).pvalue
         fixed = run(arms, primary_metric="arpu", method="fixed").comparisons[0]

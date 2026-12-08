@@ -79,7 +79,7 @@ Bayesian defaults:
 
 Opt-in recommendations:
 - `--recommend` / `--no-recommend` enables or disables automated recommendation output (works with `bayesian`, `sequential`, and `fixed`).
-- In Bayesian mode, passing `--prob-threshold` (default `0.95`), `--max-expected-loss` (default `0.001`, in metric units) or `--max-relative-expected-loss` (a fraction of `|control value|`, e.g. `0.01`) also implies `--recommend`. Pass at most one of the two expected-loss flags (both exit `2`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds).
+- In Bayesian mode, passing `--prob-threshold` (default `0.95`), `--max-expected-loss` (in metric units; defaults to `0.001` for `conversion_rate`) or `--max-relative-expected-loss` (a fraction of `|control value|`; defaults to `0.01` for `arpu` and `ratio`) also implies `--recommend`. Pass at most one of the two expected-loss flags (both exit `2`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds).
 
 Sequential defaults:
 - `alpha` defaults to `0.05`
@@ -123,8 +123,8 @@ Top-level fields:
 - `decision_policy` (optional, opt-in across all methods):
   - `enabled` (bool, default `false` when omitted)
   - `bayes_prob_beats_control` (Bayesian mode only, default `0.95`)
-  - `max_expected_loss` (Bayesian mode only, default `0.001`, in metric units)
-  - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1%. Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
+  - `max_expected_loss` (Bayesian mode only, in metric units; defaults to `0.001` for `conversion_rate`)
+  - `max_relative_expected_loss` (Bayesian mode only): expected-loss cap as a fraction of `|control value|`, e.g. `0.01` for 1% (default `0.01` for `arpu` and `ratio`). Not with `max_expected_loss` (exit `1`); see [Expected-loss thresholds](methods.md#expected-loss-thresholds)
   - Any other field is rejected (exit `1`). Threshold fields sit directly in `decision_policy`, not under a nested `thresholds` object as in `analysis_settings.decision_policy` output
 - `samples` (default `50000`, at least `1000`, Bayesian mode only; rejected for `sequential` and `fixed`). Lower values, including zero and negative ones, are rejected (see [exit codes](agents.md#exit-codes)). More draws steady results near a decision threshold or at small `alpha`; see [Methods](methods.md)
 - `random_seed` (non-negative integer, default `7`, Bayesian mode only; rejected for `sequential` and `fixed`). On the CLI, `--random-seed` also seeds the row-level ARPU `--bootstrap-samples` CI, `--cuped-folds` cross-fitting and `--aa-resamples` reassignments for any method.
@@ -179,7 +179,7 @@ Guardrails (`ablift example-input` prints a full multi-metric example). Statisti
 }
 ```
 
-  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation instead of passing. Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority conversion guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
+  By default a statistical guardrail fails only when the data show a regression beyond the margin, so a guardrail with too little data passes. Set `"test": "non_inferiority"` to require the opposite proof: the guardrail passes only when the data rule out a regression beyond the margin, and an inconclusive result holds that variant's ship recommendation (in `fixed` mode, excluding it so a guardrail-clean qualifying runner-up can ship). Every method tests each arm one-sided at `alpha`, uncorrected across arms; plan a non-inferiority guardrail's sample size for its margin. With `direction: "increase"`, a non-inferiority conversion guardrail needs `max_relative_change` below 1. See [Statistical guardrails](methods.md#statistical-guardrails).
 
 - **Statistical quantile guardrail** (`fixed` only): for a percentile such as p95 latency, give each arm's row-level `values` and the level in `quantile`. By default the guardrail fails only when the data show the p95 rose by more than the allowed change, so a noisy 5.1% rise measured on a few hundred users passes, while a 7% rise measured on a million users per arm fails. `"test": "non_inferiority"` works for quantiles too. Each arm needs at least 73 values for a p95 (the example below is cut short; [examples/latency_guardrail.json](../examples/latency_guardrail.json) has a full input):
 
@@ -271,6 +271,8 @@ Sequential ARPU example (re-run it on cumulative data whenever new data arrives)
 By default `ablift analyze` reads CSV and XLSX files using **positional columns**: column names are ignored, column order determines the role. The first row must be a header row. In `.xlsx`/`.xlsm` files, `--sheet` names the worksheet to read. Without it, ablift reads the only sheet that has data; a workbook with more than one such sheet is an input error (exit code 1) that lists their names, since the tab that was active when the file was saved is not a reliable choice. A header row or a note counts as data and so does a hidden sheet; chart sheets and sheets with only formatting or blank text do not. For wide exports with extra columns, name the columns you need with [`--columns`](#named-columns-for-wide-exports) instead.
 
 Each header must be distinct (blank header cells may repeat if the extra columns are empty), and in CSV every row must have one cell per header, so an unquoted comma (such as a thousands separator in `50,000`) cannot drop or shift a cell. A repeated header, or a row with too many or too few cells, exits with code 1; the row error names its line. Quote any cell that contains a comma. These rules also apply to `ablift duration --input` and `ablift did`.
+
+CSV files and piped CSV must be UTF-8 (in Excel, save as "CSV UTF-8 (Comma delimited)") and comma-separated, with the header on line 1. A UTF-16 or Windows-1252 file, a semicolon-, tab- or pipe-separated header, `#` comment lines, and a JSON document read as CSV each exit with code 1 and a message that names the problem and how to re-save the file.
 
 Rows with no data at all, such as blank CSV lines or empty spreadsheet rows, are skipped. A row that has data but an empty variant cell is an input error (exit code 1) in CSV and XLSX alike, with or without `--columns`: the message names the first such row, numbered as in a spreadsheet with the header as row 1, so you can fill in the name or delete the row.
 

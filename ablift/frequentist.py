@@ -933,19 +933,141 @@ def risk_ratio_score_interval(
 def fisher_exact_p_value(x1: int, n1: int, x2: int, n2: int) -> float:
     """Two-sided Fisher exact p-value for a 2x2 table, summing tables no likelier than observed."""
     successes = x1 + x2
-    total = n1 + n2
+    k_min, k_max = max(0, successes - n1), min(successes, n2)
+    if k_min == k_max:
+        return 1.0
 
     def log_prob(k: int) -> float:  # P(arm 2 has k successes | margins)
-        return _log_comb(n2, k) + _log_comb(n1, successes - k) - _log_comb(total, successes)
+        return _log_hypergeom_pmf(k, n2, n1, successes)
 
-    k_min, k_max = max(0, successes - n1), min(successes, n2)
-    observed = log_prob(x2)
-    p = sum(math.exp(lp) for k in range(k_min, k_max + 1) if (lp := log_prob(k)) <= observed + 1e-7)
+    threshold = log_prob(x2) + 1e-7
+    mode = _hypergeom_mode(n2, n1, successes)
+    # The pmf rises to its mode and falls after it, so the tables no likelier than observed
+    # are one tail on each side. Bisect for where each tail starts, then sum it outward: a
+    # huge, imbalanced table can span 10^7 values of k.
+    p = 0.0
+    for start, stop, step in ((mode, k_min, -1), (mode + 1, k_max, 1)):
+        if step * (stop - start) < 0 or log_prob(stop) > threshold:
+            continue
+        lo, hi = 0, step * (stop - start)  # steps from start to the first k in the tail
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if log_prob(start + step * mid) <= threshold:
+                hi = mid
+            else:
+                lo = mid + 1
+        p += _falling_tail_sum(log_prob, start + step * lo, stop, step)
     return min(1.0, p)
 
 
-def _log_comb(n: int, k: int) -> float:
-    return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+def fisher_one_sided_p_value(x1: int, n1: int, x2: int, n2: int, *, higher: bool) -> float:
+    """One-sided Fisher exact p-value: P(arm 2 has at least (``higher``) or at most x2 successes).
+
+    A tail that starts past the mode is summed outward; one that holds the mode is one minus
+    the opposite tail, so neither walks the whole support.
+    """
+    successes = x1 + x2
+    k_min, k_max = max(0, successes - n1), min(successes, n2)
+    if k_min == k_max:
+        return 1.0
+
+    def log_prob(k: int) -> float:
+        return _log_hypergeom_pmf(k, n2, n1, successes)
+
+    mode = _hypergeom_mode(n2, n1, successes)
+    step, end, other_end = (1, k_max, k_min) if higher else (-1, k_min, k_max)
+    if step * (x2 - mode) >= 0:
+        return min(1.0, _falling_tail_sum(log_prob, x2, end, step))
+    if x2 == other_end:
+        return 1.0
+    other = _falling_tail_sum(log_prob, x2 - step, other_end, -step)
+    return min(1.0, max(0.0, 1.0 - other))
+
+
+# Past this many nats below a tail's first term, the rest of the tail is too small to change
+# its sum: the pmf falls at least geometrically there, and e^-60 is about 1e-26.
+_NEGLIGIBLE_LOG_TERM = 60.0
+
+
+def _falling_tail_sum(log_prob: Callable[[int], float], start: int, stop: int, step: int) -> float:
+    """Sum ``exp(log_prob(k))`` from ``start`` to ``stop`` where the pmf only falls, until the
+    terms are negligible."""
+    first = log_prob(start)
+    total = 0.0
+    for k in range(start, stop + step, step):
+        lp = log_prob(k)
+        total += math.exp(lp)
+        if lp < first - _NEGLIGIBLE_LOG_TERM:
+            break
+    return total
+
+
+def _hypergeom_mode(white: int, black: int, drawn: int) -> int:
+    return (drawn + 1) * (white + 1) // (white + black + 2)
+
+
+_LN_2PI = math.log(2.0 * math.pi)
+
+
+def _log_hypergeom_pmf(k: int, white: int, black: int, drawn: int) -> float:
+    """``log P(k white)`` drawing ``drawn`` balls from ``white`` white and ``black`` black.
+
+    Loader's (2000) saddle-point form, as in R's ``dhyper``: it stays accurate to about 1e-14
+    relative at 10^15 balls, where a difference of ``lgamma`` values loses ``eps * n log n``
+    (several nats).
+    """
+    total = white + black
+    p = drawn / total
+    q = (total - drawn) / total
+    return (
+        _log_binom_pmf(k, white, p, q)
+        + _log_binom_pmf(drawn - k, black, p, q)
+        - _log_binom_pmf(drawn, total, p, q)
+    )
+
+
+def _log_binom_pmf(x: int, n: int, p: float, q: float) -> float:
+    """``log P(X = x)`` for ``X ~ Binomial(n, p)`` and ``q = 1 - p`` (R's ``dbinom_raw``)."""
+    if x == 0:
+        if n == 0:
+            return 0.0
+        return -_bd0(n, n * q) - n * p if p < 0.1 else n * math.log(q)
+    if x == n:
+        return -_bd0(n, n * p) - n * q if q < 0.1 else n * math.log(p)
+    lc = _stirlerr(n) - _stirlerr(x) - _stirlerr(n - x) - _bd0(x, n * p) - _bd0(n - x, n * q)
+    return lc - 0.5 * (_LN_2PI + math.log(x) + math.log(n - x) - math.log(n))
+
+
+def _stirlerr(n: int) -> float:
+    """``log(n!) - log(sqrt(2 pi n) (n / e)^n)``, Stirling's formula's error, for ``n >= 1``."""
+    if n <= 15:
+        return math.lgamma(n + 1.0) - (n + 0.5) * math.log(n) + n - 0.5 * _LN_2PI
+    nn = float(n) * n
+    s0, s1, s2, s3, s4 = 1 / 12, 1 / 360, 1 / 1260, 1 / 1680, 1 / 1188
+    if n > 500:
+        return (s0 - s1 / nn) / n
+    if n > 80:
+        return (s0 - (s1 - s2 / nn) / nn) / n
+    if n > 35:
+        return (s0 - (s1 - (s2 - s3 / nn) / nn) / nn) / n
+    return (s0 - (s1 - (s2 - (s3 - s4 / nn) / nn) / nn) / nn) / n
+
+
+def _bd0(x: float, m: float) -> float:
+    """``x log(x / m) + m - x``, by a series when ``x`` is near ``m`` to avoid cancellation."""
+    if abs(x - m) < 0.1 * (x + m):
+        v = (x - m) / (x + m)
+        s = (x - m) * v
+        ej = 2.0 * x * v
+        j = 1
+        while True:
+            ej *= v * v
+            s1 = s + ej / (2 * j + 1)
+            if s1 == s:
+                return s1
+            s = s1
+            j += 1
+    return x * math.log(x / m) + m - x
 
 
 def _default_tau_is_pinnable(

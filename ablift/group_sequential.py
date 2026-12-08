@@ -615,6 +615,13 @@ class GroupSequentialHistory(LookHistory):
                     "Every look must analyze the cumulative data of the same experiment with the "
                     "same settings, or the boundaries no longer control the type I error."
                 )
+            if len(self.looks) >= MAX_LOOKS:
+                raise StateError(
+                    f"The test in {self.path} has had {MAX_LOOKS} looks, the most a "
+                    "group-sequential test supports: its boundaries are for a few scheduled "
+                    "looks. To check results continuously, start a new state file with "
+                    "--method sequential, which stays valid at any number of looks."
+                )
             last = self.looks[-1]
             if last["final_look"]:
                 raise StateError(
@@ -865,6 +872,8 @@ def _validate(data: Any, path: str) -> None:
     looks: Any = data["looks"]
     if not isinstance(looks, list) or not looks:
         raise fail("looks must be a non-empty list.")
+    if len(looks) > MAX_LOOKS:
+        raise fail(f"it records {len(looks)} looks, more than the {MAX_LOOKS} supported.")
     arms = [data["control_variant"], *data["treatments"]]
     for i, look in enumerate(cast("list[Any]", looks)):
         problem = _look_problem(look, i + 1, arms)
