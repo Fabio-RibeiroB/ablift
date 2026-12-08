@@ -362,6 +362,7 @@ printf '{"method":"fixed","strata":[{"name":"mobile","variants":[{"name":"contro
 ```
 
 - `--stratum-column` is rejected on JSON inputs (use top-level `strata` instead) and cannot be combined with `--state`, `--covariate-column`, `--cuped-folds`, `--winsorize`, or `--bootstrap-samples` (exit code 2).
+- Every pair of strata gets an interaction contrast per treatment, so `strata × (strata − 1) / 2 × treatments` may not exceed 50,000 (at most 316 strata with one treatment, or 141 with five); more exits `1`. Merge strata into broader groups, and check that a `--stratum-column` holds a low-cardinality segment such as platform or country, not a unit ID.
 
 `ablift duration` does not take `--columns`: its input is a one-row table whose columns are already named (see [Duration planning](duration.md)).
 
@@ -396,11 +397,13 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 
 Columns with these names are used as they are; map other headers with `--columns role=header,...`. Every unit needs exactly one row for every period. An XLSX workbook with more than one sheet holding data needs `--sheet`, as in [CSV/XLSX input](#csvxlsx-input).
 
+The [leave-one-out check](methods.md#difference-in-differences-for-geo-and-switchback-panels) refits the panel once per unit, so its work grows with units² × periods. A panel over 1,000,000,000 (about 3,200 units over 100 periods, or 1,001 units over 1,000 periods) exits `1`, with or without `--validate-only`, whatever its treatment schedule: aggregate units into larger clusters or periods into coarser ones.
+
 ```bash
 ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live
 ```
 
-Add `--validate-only` to check the panel and its [pre-flight diagnostics](methods.md#difference-in-differences-for-geo-and-switchback-panels) without estimating the effect, or `--report report.md` for a Markdown summary beside the JSON.
+Add `--validate-only` to check the panel and its [pre-flight diagnostics](methods.md#difference-in-differences-for-geo-and-switchback-panels) without estimating the effect, `--report report.md` for a Markdown summary beside the JSON, or `--text` to print the summary to stdout instead of the JSON.
 
 ### Bundled examples
 

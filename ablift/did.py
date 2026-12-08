@@ -36,6 +36,10 @@ _FEW_UNITS = 5
 _FEW_DF = 4.0
 # Small randomized switchbacks often reach a few percent by chance; flag only more than that.
 _NEGATIVE_WEIGHT_SHARE = 0.05
+# Leave-one-out refits a (units - 1) x periods panel for every unit, so its work grows with
+# units^2 x periods whatever the schedule. 3,200 units over 100 periods reach 1e9: about a minute
+# for a random switchback, which also rebuilds the design per schedule, and less for a geo panel.
+MAX_LEAVE_ONE_OUT_CELLS = 1_000_000_000
 _TREATED_WORDS = {"1": True, "true": True, "yes": True, "y": True}
 _UNTREATED_WORDS = {"0": False, "false": False, "no": False, "n": False}
 
@@ -180,6 +184,18 @@ def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -
         y[i, j] = outcomes[n]
         d[i, j] = treated[n]
     return Panel(unit_names, [label_of[key] for key in ordered], y, d)
+
+
+def _check_leave_one_out_size(panel: Panel) -> None:
+    n_units, n_periods = panel.treated.shape
+    cells = n_units * n_units * n_periods
+    if cells > MAX_LEAVE_ONE_OUT_CELLS:
+        raise ValueError(
+            f"The leave-one-out check would refit the panel once per unit: {n_units:,} refits "
+            f"of {n_units - 1:,} units x {n_periods:,} periods ({cells:,} cells in all), over the "
+            f"limit of {MAX_LEAVE_ONE_OUT_CELLS:,}. Aggregate units into fewer, larger clusters "
+            "or periods into coarser ones (for example hours into days)."
+        )
 
 
 def _demean(a: np.ndarray) -> np.ndarray:
@@ -503,6 +519,7 @@ def validate_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     ``zero_variance`` is raised here only when all units move identically over time;
     ``analyze_panel`` also raises it when the model fits the panel exactly with the treatment.
     """
+    _check_leave_one_out_size(panel)
     panel, scale = _normalise(panel, alpha)
     design = _design(panel)
     weights = _design_weights(panel)
@@ -636,6 +653,7 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
 
 def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
     """The ``ablift did`` result for a validated panel (``ablift schema did-output``)."""
+    _check_leave_one_out_size(panel)
     raw = panel
     panel, scale = _normalise(panel, alpha)
     design = _design(panel)
