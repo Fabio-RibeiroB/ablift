@@ -1,11 +1,11 @@
-<img src="https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/docs/logo.svg" alt="ablift logo" width="80" align="right">
+<img src="https://raw.githubusercontent.com/ablift/ablift/main/docs/logo.svg" alt="ablift logo" width="80" align="right">
 
 # ablift
 
 [![PyPI](https://img.shields.io/pypi/v/ablift?label=PyPI)](https://pypi.org/project/ablift/)
-[![CI](https://github.com/Fabio-RibeiroB/ablift/actions/workflows/ci.yml/badge.svg)](https://github.com/Fabio-RibeiroB/ablift/actions/workflows/ci.yml)
+[![CI](https://github.com/ablift/ablift/actions/workflows/ci.yml/badge.svg)](https://github.com/ablift/ablift/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/pypi/pyversions/ablift)](https://pypi.org/project/ablift/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/Fabio-RibeiroB/ablift/blob/main/LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ablift/ablift/blob/main/LICENSE)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 
@@ -78,30 +78,30 @@ Pick by how you'll look at results: continuously, at a few planned points, once,
 
 | Method (`--method`) | Look cadence | Primary statistics | Metrics |
 |---|---|---|---|
-| `sequential` | Continuously on cumulative data ([`--state`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#sequential-looks---state)) | mSPRT e-values, always-valid p-values & CIs | Conversion, ARPU, Ratio |
-| `group-sequential` | Few planned looks; ~3% larger max sample than `fixed` with the default O'Brien-Fleming boundary ([how](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#group-sequential-tests)) | Lan-DeMets boundaries, repeated CIs | Conversion, ARPU, Ratio |
+| `sequential` | Continuously on cumulative data ([`--state`](https://github.com/ablift/ablift/blob/main/docs/methods.md#sequential-looks---state)) | mSPRT e-values, always-valid p-values & CIs | Conversion, ARPU, Ratio |
+| `group-sequential` | Few planned looks; ~3% larger max sample than `fixed` with the default O'Brien-Fleming boundary ([how](https://github.com/ablift/ablift/blob/main/docs/methods.md#group-sequential-tests)) | Lan-DeMets boundaries, repeated CIs | Conversion, ARPU, Ratio |
 | `fixed` | Single pre-committed read at planned end | z / Fisher exact, Welch t, quantiles | Conversion, ARPU, Ratio, Quantile |
 | `bayesian` | Planned read; repeated looks are flagged (`bayesian_repeated_looks`) | Posterior probabilities, expected loss, `probability_best`, ROPE, credible intervals | Conversion, ARPU, Ratio |
 
 ### What else is built in
 
-- **Data-quality gates:** SRM, covariate balance/leakage, duplicate units, differential blank outcomes, compromised sequential state, and A/A checks in `risk_flags` ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md)).
-- **Multi-variant & stratified:** Multiple comparisons, interaction tests, secondary metrics, and non-inferiority guardrails ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#multiple-comparisons)).
-- **Variance reduction:** Univariate and multivariate CUPED/CUPAC with cross-fitting and external ML predictions ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#cuped-and-cupac-variance-reduction)).
-- **Messy metrics & clusters:** Winsorization, bootstrap intervals, ratio components, cluster-robust SEs, and quantiles ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#cluster-randomized-tests)).
-- **Planning:** Sample size, whole-week schedules, power, and MDE with unequal splits, CUPED, and clusters ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md)).
-- **Difference-in-differences (`ablift did`):** Balanced-panel geo and switchback designs with CR2 SEs, pre-trend checks, and leave-one-out refits ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md#difference-in-differences-for-geo-and-switchback-panels)).
+- **Data-quality gates:** SRM, covariate balance/leakage, duplicate units, differential blank outcomes, compromised sequential state, and A/A checks in `risk_flags` ([details](https://github.com/ablift/ablift/blob/main/docs/agents.md)).
+- **Multi-variant & stratified:** Multiple comparisons, interaction tests, secondary metrics, and non-inferiority guardrails ([details](https://github.com/ablift/ablift/blob/main/docs/methods.md#multiple-comparisons)).
+- **Variance reduction:** Univariate and multivariate CUPED/CUPAC with cross-fitting and external ML predictions ([details](https://github.com/ablift/ablift/blob/main/docs/methods.md#cuped-and-cupac-variance-reduction)).
+- **Messy metrics & clusters:** Winsorization, bootstrap intervals, ratio components, cluster-robust SEs, and quantiles ([details](https://github.com/ablift/ablift/blob/main/docs/methods.md#cluster-randomized-tests)).
+- **Planning:** Sample size, whole-week schedules, power, and MDE with unequal splits, CUPED, and clusters ([details](https://github.com/ablift/ablift/blob/main/docs/duration.md)).
+- **Difference-in-differences (`ablift did`):** Balanced-panel geo and switchback designs with CR2 SEs, pre-trend checks, and leave-one-out refits ([details](https://github.com/ablift/ablift/blob/main/docs/methods.md#difference-in-differences-for-geo-and-switchback-panels)).
 
 ## For AI agents and pipelines
 
 - **Schemas:** `ablift schema --all` prints Draft 2020-12 JSON Schemas for all inputs, outputs, and state files.
 - **Dry runs & isolation:** `--validate-only` checks inputs and SRM without inference; `--no-config` ignores `[tool.ablift]`.
-- **Exit codes:** `0` valid run (check `srm.passed` and `risk_flags`), `1` data/state error, `2` CLI error ([details](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md#exit-codes)).
+- **Exit codes:** `0` valid run (check `srm.passed` and `risk_flags`), `1` data/state error, `2` CLI error ([details](https://github.com/ablift/ablift/blob/main/docs/agents.md#exit-codes)).
 - **Opt-in verdicts:** `recommendation` is `null` by default; pass `--recommend` for rule-based actions.
 
 ### Give it to your agent
 
-Install the [`skills/ablift/`](https://github.com/Fabio-RibeiroB/ablift/tree/main/skills/ablift) folder (`SKILL.md` plus the `references/` it loads on demand) for [Claude Code](https://code.claude.com/docs/en/skills), [Codex](https://developers.openai.com/codex/skills), or [Cursor](https://cursor.com/docs/context/skills) (Cursor reads `.agents/skills/` and `.cursor/skills/`):
+Install the [`skills/ablift/`](https://github.com/ablift/ablift/tree/main/skills/ablift) folder (`SKILL.md` plus the `references/` it loads on demand) for [Claude Code](https://code.claude.com/docs/en/skills), [Codex](https://developers.openai.com/codex/skills), or [Cursor](https://cursor.com/docs/context/skills) (Cursor reads `.agents/skills/` and `.cursor/skills/`):
 
 ```bash
 # Claude Code: .claude/skills/ablift (or ~/.claude/skills/ablift)
@@ -111,13 +111,13 @@ for f in SKILL.md references/did.md references/flag-combinations.md references/i
   references/metrics-and-cuped.md references/planning.md references/srm-and-data-quality.md \
   references/state-and-peeking.md; do
   curl -fsSL --create-dirs -o "$dest/$f" \
-    "https://raw.githubusercontent.com/Fabio-RibeiroB/ablift/main/skills/ablift/$f"
+    "https://raw.githubusercontent.com/ablift/ablift/main/skills/ablift/$f"
 done
 ```
 
 ## How the math is verified
 
-Runtime stays lean (`click` + `numpy`), while CI cross-checks estimators against `scipy` and `statsmodels` ([`test_stats_reference.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_stats_reference.py), [`test_fixed_horizon.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_fixed_horizon.py), [`test_did.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_did.py)), calibrates Type-I error and coverage via Monte Carlo ([`test_sequential_tau.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_sequential_tau.py), [`test_group_sequential.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_group_sequential.py), [`test_quantile_metrics.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_quantile_metrics.py)), and runs property-based tests ([`test_properties.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_properties.py), [`test_scale_invariance.py`](https://github.com/Fabio-RibeiroB/ablift/blob/main/tests/test_scale_invariance.py)). Full derivations and citations are in [`docs/methods.md`](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md).
+Runtime stays lean (`click` + `numpy`), while CI cross-checks estimators against `scipy` and `statsmodels` ([`test_stats_reference.py`](https://github.com/ablift/ablift/blob/main/tests/test_stats_reference.py), [`test_fixed_horizon.py`](https://github.com/ablift/ablift/blob/main/tests/test_fixed_horizon.py), [`test_did.py`](https://github.com/ablift/ablift/blob/main/tests/test_did.py)), calibrates Type-I error and coverage via Monte Carlo ([`test_sequential_tau.py`](https://github.com/ablift/ablift/blob/main/tests/test_sequential_tau.py), [`test_group_sequential.py`](https://github.com/ablift/ablift/blob/main/tests/test_group_sequential.py), [`test_quantile_metrics.py`](https://github.com/ablift/ablift/blob/main/tests/test_quantile_metrics.py)), and runs property-based tests ([`test_properties.py`](https://github.com/ablift/ablift/blob/main/tests/test_properties.py), [`test_scale_invariance.py`](https://github.com/ablift/ablift/blob/main/tests/test_scale_invariance.py)). Full derivations and citations are in [`docs/methods.md`](https://github.com/ablift/ablift/blob/main/docs/methods.md).
 
 ## Commands
 
@@ -134,14 +134,14 @@ Runtime stays lean (`click` + `numpy`), while CI cross-checks estimators against
 
 ## Documentation
 
-- [Inputs](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/inputs.md) — metric models, formats, `--columns`, and config
-- [Reference SQL](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/sql.md) — ANSI SQL for aggregated CSV and CUPED JSON
-- [Statistical methods](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/methods.md) — estimators, guardrails, CUPED, and DiD
-- [Duration and power](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/duration.md) — sample size, schedules, power, MDE, and bounds
-- [Agents and automation](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/agents.md) — schemas, playbook, exit codes, and output contract
-- [Agent skill (`SKILL.md`)](https://github.com/Fabio-RibeiroB/ablift/blob/main/skills/ablift/SKILL.md) — operational guide for AI agents
-- [End-to-end pipeline example](https://github.com/Fabio-RibeiroB/ablift/blob/main/docs/pipeline-example.md) — dbt, S3, LangGraph, and `--state`
-- [Changelog](https://github.com/Fabio-RibeiroB/ablift/blob/main/CHANGELOG.md)
+- [Inputs](https://github.com/ablift/ablift/blob/main/docs/inputs.md) — metric models, formats, `--columns`, and config
+- [Reference SQL](https://github.com/ablift/ablift/blob/main/docs/sql.md) — ANSI SQL for aggregated CSV and CUPED JSON
+- [Statistical methods](https://github.com/ablift/ablift/blob/main/docs/methods.md) — estimators, guardrails, CUPED, and DiD
+- [Duration and power](https://github.com/ablift/ablift/blob/main/docs/duration.md) — sample size, schedules, power, MDE, and bounds
+- [Agents and automation](https://github.com/ablift/ablift/blob/main/docs/agents.md) — schemas, playbook, exit codes, and output contract
+- [Agent skill (`SKILL.md`)](https://github.com/ablift/ablift/blob/main/skills/ablift/SKILL.md) — operational guide for AI agents
+- [End-to-end pipeline example](https://github.com/ablift/ablift/blob/main/docs/pipeline-example.md) — dbt, S3, LangGraph, and `--state`
+- [Changelog](https://github.com/ablift/ablift/blob/main/CHANGELOG.md)
 
 ## Limitations
 
@@ -156,4 +156,4 @@ Runtime stays lean (`click` + `numpy`), while CI cross-checks estimators against
 uv sync && uv run pytest -n auto && make lint && make demo
 ```
 
-See [CONTRIBUTING.md](https://github.com/Fabio-RibeiroB/ablift/blob/main/CONTRIBUTING.md) and [LICENSE](https://github.com/Fabio-RibeiroB/ablift/blob/main/LICENSE) (MIT).
+See [CONTRIBUTING.md](https://github.com/ablift/ablift/blob/main/CONTRIBUTING.md) and [LICENSE](https://github.com/ablift/ablift/blob/main/LICENSE) (MIT).
