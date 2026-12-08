@@ -1050,7 +1050,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "Opt-in recommendation policy. Set enabled=true for any method to emit a "
                     "recommendation; threshold fields apply in Bayesian mode. Set at most one "
                     "of max_expected_loss and max_relative_expected_loss; with neither, "
-                    "max_expected_loss defaults to 0.001."
+                    "conversion_rate defaults to max_expected_loss=0.001 while arpu and ratio "
+                    "default to max_relative_expected_loss=0.01."
                 ),
                 "properties": {
                     "enabled": {"type": "boolean", "default": True},
@@ -1063,16 +1064,19 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "max_expected_loss": {
                         "type": ["number", "null"],
                         "minimum": 0,
-                        "default": 0.001,
-                        "description": "Absolute expected-loss cap, in metric units.",
+                        "description": (
+                            "Absolute expected-loss cap, in metric units (defaults to 0.001 for "
+                            "conversion_rate when neither expected-loss field is set)."
+                        ),
                     },
                     "max_relative_expected_loss": {
                         "type": ["number", "null"],
                         "minimum": 0,
                         "description": (
                             "Expected-loss cap as a fraction of |control value| (e.g. 0.01 = "
-                            "1% of the observed control rate, mean or ratio). Never met when "
-                            "the control value is 0."
+                            "1% of the observed control rate, mean or ratio; defaults to 0.01 "
+                            "for arpu and ratio when neither expected-loss field is set). Never "
+                            "met when the control value is 0."
                         ),
                     },
                 },
@@ -1635,7 +1639,8 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                             "max_relative_expected_loss": {
                                                 "type": ["number", "null"],
                                                 "description": (
-                                                    "Relative threshold as given, or null when "
+                                                    "Relative threshold applied (explicit or "
+                                                    "default 0.01 for arpu/ratio), or null when "
                                                     "the absolute threshold applied."
                                                 ),
                                             },
