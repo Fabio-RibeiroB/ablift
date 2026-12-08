@@ -68,6 +68,7 @@ class SecondaryMetricInput:
 
 
 DEFAULT_MAX_EXPECTED_LOSS = 0.001
+DEFAULT_MAX_RELATIVE_EXPECTED_LOSS = 0.01
 
 
 @dataclass
@@ -76,16 +77,13 @@ class DecisionThresholds:
 
     Expected loss is capped either absolutely (``max_expected_loss``, in metric units) or
     relative to ``|control value|`` (``max_relative_expected_loss``), never both. With
-    neither set, the absolute default applies.
+    neither set, ``conversion_rate`` uses the absolute default (``0.001``) and ``arpu`` /
+    ``ratio`` use the relative default (``0.01``, i.e. 1% of ``|control value|``).
     """
 
     bayes_prob_beats_control: float = 0.95
     max_expected_loss: float | None = None
     max_relative_expected_loss: float | None = None
-
-    def __post_init__(self) -> None:
-        if self.max_expected_loss is None and self.max_relative_expected_loss is None:
-            self.max_expected_loss = DEFAULT_MAX_EXPECTED_LOSS
 
 
 @dataclass

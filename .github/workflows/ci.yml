@@ -68,6 +68,10 @@ jobs:
   # macOS and Windows on one Python version (#230). A separate job so the Linux
   # Python-version matrix above stays independent of the OS coverage.
   test-os:
+    # Branch protection requires PRs to be up to date with main, so the merged
+    # tree already passed here on its PR; skipping the push re-run frees the
+    # scarce macOS runners for the next PR in the merge queue.
+    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:

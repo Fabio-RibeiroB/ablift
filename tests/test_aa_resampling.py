@@ -301,7 +301,7 @@ def test_cuped_and_winsorize_run_in_every_resample(tmp_path):
     ("extra", "code", "message"),
     [
         (["--aa-resamples", "200"], 2, "--aa-resamples requires --aa"),
-        (["--aa", "--aa-resamples", "99"], 1, "must be an integer >= 100"),
+        (["--aa", "--aa-resamples", "99"], 1, "must be an integer from 100 to 10,000"),
     ],
 )
 def test_usage_errors(tmp_path, extra, code, message):
