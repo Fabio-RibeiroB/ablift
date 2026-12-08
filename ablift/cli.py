@@ -468,7 +468,10 @@ cli.add_command(power)
     "--covariate-column",
     type=str,
     default=None,
-    help="CUPED covariate name(s) or 1-based index(es), comma-separated (row-level CSV/XLSX).",
+    help=(
+        "CUPED covariate name(s) or 1-based index(es), comma-separated "
+        "(row-level conversion_rate/arpu CSV/XLSX)."
+    ),
 )
 @_option(
     VR,
@@ -580,7 +583,10 @@ cli.add_command(power)
     "max_n_total",
     type=click.IntRange(min=2),
     default=None,
-    help="Planned total visitors across arms; required at look 1, then saved in --state.",
+    help=(
+        "Planned total visitors across arms (n_total from 'ablift duration --method "
+        "group-sequential'); required at look 1, then saved in --state."
+    ),
 )
 @_option(
     GROUP_SEQ,
