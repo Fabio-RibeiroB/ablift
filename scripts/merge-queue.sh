@@ -3,13 +3,19 @@
 # the combined code, and squash-merge only when the required checks are green.
 # Run from a clone of <owner/repo>.
 # Usage: scripts/merge-queue.sh <owner/repo> <pr>[@<reviewed-sha>] ...
-# With @sha, a PR whose head moved since review (other than our own sync) is skipped.
+# With @sha, a PR is skipped if its own changed lines differ from the reviewed
+# commit's; a rebase by the author or our own sync with main is fine.
 # Auto-merge is only ever enabled while the PR is in the queue; every non-merged
 # exit disables it again.
 set -u
 repo=$1; shift
 log() { echo "[$(date +%H:%M)] $*"; }
 view() { gh pr view "$1" -R "$repo" --json state,mergeStateStatus,headRefOid --jq '"\(.state) \(.mergeStateStatus) \(.headRefOid)"'; }
+# The PR's own added and removed lines, order-independent, so a rebase that
+# only moves context keeps the same fingerprint.
+fingerprint() {
+  git diff "$(git merge-base origin/main "$1")" "$1" | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | sort | sha1sum
+}
 git_sync() {
   local branch dir rc
   branch=$(gh pr view "$1" -R "$repo" --json headRefName --jq .headRefName)
@@ -30,7 +36,16 @@ for item in "$@"; do
   ok=""
   for _ in $(seq 1 90); do   # up to ~90 min per PR
     read -r state mss head < <(view "$n")
-    if [[ -n $want && $head != $want* ]]; then bail "$n" "new commits since review ($head)"; continue 2; fi
+    if [[ -n $want && $head != $want* ]]; then
+      # A rebase onto a moved main keeps the PR's own changed lines; only skip
+      # when those lines differ from the reviewed version.
+      git fetch -q origin main "+refs/pull/$n/head:refs/mq/$n" 2>/dev/null
+      if [[ $(fingerprint "$want") == $(fingerprint "refs/mq/$n") ]]; then
+        log "#$n rebased by author, same changes as reviewed"; want=$head
+      else
+        bail "$n" "changes differ from review ($head)"; continue 2
+      fi
+    fi
     case "$state/$mss" in
       MERGED/*) log "#$n MERGED"; ok=1; break ;;
       CLOSED/*) bail "$n" "closed"; continue 2 ;;
