@@ -79,7 +79,7 @@ class CliMethodScopedSettingsTests(unittest.TestCase):
         settings = json.loads(res.stdout)["analysis_settings"]
         self.assertIsNone(settings["samples"])
         self.assertIsNone(settings["random_seed"])
-        self.assertEqual(settings["config_source"], str(self.dir / "pyproject.toml"))
+        self.assertEqual(settings["config_source"], str((self.dir / "pyproject.toml").resolve()))
 
     def test_repo_root_has_no_tool_ablift_config(self):
         # Running from the repo checkout must behave like a run anywhere else (#319).
