@@ -616,6 +616,29 @@ def test_cli_errors(tmp_path, args, code, message):
     assert res.exit_code == code and message in res.output
 
 
+@pytest.mark.parametrize(
+    "panel",
+    [
+        # 3,201^2 x 100 cells: one refit per unit, whether the units share a schedule or not.
+        _geo(np.random.default_rng(0), n_treated=1600, n_control=1601, pre=50, post=50),
+        _switchback(np.random.default_rng(0), n=3201, t=100),
+    ],
+    ids=["one_rollout_date", "random_switchback"],
+)
+def test_pathological_leave_one_out_is_refused_before_any_fit(panel):
+    for run in (analyze_panel, validate_panel):
+        with pytest.raises(ValueError, match=r"1,024,640,100 cells in all\), over the limit"):
+            run(panel)
+
+
+def test_cli_exits_1_when_the_panel_is_over_the_leave_one_out_limit(monkeypatch):
+    monkeypatch.setattr("ablift.did.MAX_LEAVE_ONE_OUT_CELLS", 100)
+    for extra in ([], ["--validate-only"]):
+        res = CliRunner().invoke(cli, [*GEO_ARGS, *extra])
+        assert res.exit_code == 1
+        assert "leave-one-out" in res.output and "Traceback" not in res.output
+
+
 def test_staggered_rollback_is_rejected_but_a_crossover_is_not():
     off, on = [0, 0, 0, 0], [1, 1, 1, 1]
     _design_error([[1, 0, 0, 0], [1, 1, 0, 0], off, off], "Staggered")
