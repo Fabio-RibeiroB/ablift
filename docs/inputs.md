@@ -395,7 +395,7 @@ The JSON output records what was detected in `analysis_settings.input_interpreta
 
 Columns with these names are used as they are; map other headers with `--columns role=header,...`. Every unit needs exactly one row for every period. An XLSX workbook with more than one sheet holding data needs `--sheet`, as in [CSV/XLSX input](#csvxlsx-input).
 
-The [leave-one-out check](methods.md#difference-in-differences-for-geo-and-switchback-panels) refits the panel once per unit, so its work grows with distinct treatment schedules × units × periods. A panel over 1,000,000,000 such cells exits `1`, with or without `--validate-only`: aggregate units into larger clusters or periods into coarser ones. A random switchback, where nearly every unit has its own schedule, reaches the limit at about 3,200 units over 100 periods; a geo panel with one rollout date stays far below it.
+The [leave-one-out check](methods.md#difference-in-differences-for-geo-and-switchback-panels) refits the panel once per unit, so its work grows with units² × periods. A panel over 1,000,000,000 (about 3,200 units over 100 periods, or 1,000 units over 1,000 periods) exits `1`, with or without `--validate-only`, whatever its treatment schedule: aggregate units into larger clusters or periods into coarser ones.
 
 ```bash
 ablift did examples/geo_panel.csv --columns unit=region,period=week,outcome=sales,treated=live

@@ -1379,6 +1379,15 @@ def validate_input(inp: AnalysisInput) -> None:
         raise ValueError("samples must be positive.")
     if not _is_integer(inp.random_seed) or inp.random_seed < 0:
         raise ValueError(f"random_seed must be a non-negative integer, got {inp.random_seed!r}.")
+    if inp.strata:
+        n_strata, n_treatments = len(inp.strata), len(inp.variants) - 1
+        contrasts = n_strata * (n_strata - 1) // 2 * n_treatments
+        if contrasts > MAX_INTERACTION_CONTRASTS:
+            raise ValueError(
+                f"{n_strata:,} strata and {n_treatments} treatment(s) give {contrasts:,} pairwise "
+                f"interaction contrasts, over the limit of {MAX_INTERACTION_CONTRASTS:,}. Merge "
+                "strata into fewer, broader segments such as platform or country."
+            )
     if inp.method == "bayesian" and inp.samples * len(inp.variants) > MAX_POSTERIOR_DRAWS:
         limit = MAX_POSTERIOR_DRAWS // len(inp.variants)
         raise ValueError(
@@ -1397,15 +1406,6 @@ def validate_input(inp: AnalysisInput) -> None:
             f"{len(inp.strata)} strata exceeds the {MAX_POSTERIOR_DRAWS:,} posterior-draw "
             f"memory limit; use at most {limit:,}."
         )
-    if inp.strata:
-        n_strata, n_treatments = len(inp.strata), len(inp.variants) - 1
-        contrasts = n_strata * (n_strata - 1) // 2 * n_treatments
-        if contrasts > MAX_INTERACTION_CONTRASTS:
-            raise ValueError(
-                f"{n_strata:,} strata and {n_treatments} treatment(s) give {contrasts:,} pairwise "
-                f"interaction contrasts, over the limit of {MAX_INTERACTION_CONTRASTS:,}. Merge "
-                "strata into fewer, broader groups; a --stratum-column needs few distinct values."
-            )
 
     if inp.method not in _METHODS:
         raise ValueError("method must be 'bayesian', 'sequential', 'fixed', or 'group-sequential'.")

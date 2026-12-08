@@ -35,9 +35,9 @@ _FEW_UNITS = 5
 _FEW_DF = 4.0
 # Small randomized switchbacks often reach a few percent by chance; flag only more than that.
 _NEGATIVE_WEIGHT_SHARE = 0.05
-# Leave-one-out refits a (units - 1) x periods panel for every unit and rebuilds the design for
-# each distinct treatment schedule, so its work grows with schedules x units x periods. A random
-# switchback of 3,200 units over 100 periods reaches 1e9 and takes about a minute.
+# Leave-one-out refits a (units - 1) x periods panel for every unit, so its work grows with
+# units^2 x periods whatever the schedule. 3,200 units over 100 periods reach 1e9: about a minute
+# for a random switchback, which also rebuilds the design per schedule, and less for a geo panel.
 MAX_LEAVE_ONE_OUT_CELLS = 1_000_000_000
 _TREATED_WORDS = {"1": True, "true": True, "yes": True, "y": True}
 _UNTREATED_WORDS = {"0": False, "false": False, "no": False, "n": False}
@@ -166,12 +166,11 @@ def build_panel(rows: Sequence[Mapping[str, Any]], columns: Mapping[str, str]) -
 
 def _check_leave_one_out_size(panel: Panel) -> None:
     n_units, n_periods = panel.treated.shape
-    schedules = len(np.unique(panel.treated, axis=0))
-    cells = schedules * n_units * n_periods
+    cells = n_units * n_units * n_periods
     if cells > MAX_LEAVE_ONE_OUT_CELLS:
         raise ValueError(
-            f"The leave-one-out check would refit {n_units:,} units x {n_periods:,} periods for "
-            f"each of {schedules:,} distinct treatment schedules ({cells:,} cells), over the "
+            f"The leave-one-out check would refit the panel once per unit: {n_units:,} refits "
+            f"of {n_units - 1:,} units x {n_periods:,} periods ({cells:,} cells in all), over the "
             f"limit of {MAX_LEAVE_ONE_OUT_CELLS:,}. Aggregate units into fewer, larger clusters "
             "or periods into coarser ones (for example hours into days)."
         )

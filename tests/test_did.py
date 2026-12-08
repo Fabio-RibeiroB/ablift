@@ -520,11 +520,18 @@ def test_cli_errors(tmp_path, args, code, message):
     assert res.exit_code == code and message in res.output
 
 
-def test_pathological_leave_one_out_is_refused_before_any_fit():
-    # A random switchback gives nearly every unit its own schedule: ~3,200 x 3,200 x 320 cells.
-    panel = _switchback(np.random.default_rng(0), n=3200, t=320)
+@pytest.mark.parametrize(
+    "panel",
+    [
+        # 3,201^2 x 100 cells: one refit per unit, whether the units share a schedule or not.
+        _geo(np.random.default_rng(0), n_treated=1600, n_control=1601, pre=50, post=50),
+        _switchback(np.random.default_rng(0), n=3201, t=100),
+    ],
+    ids=["one_rollout_date", "random_switchback"],
+)
+def test_pathological_leave_one_out_is_refused_before_any_fit(panel):
     for run in (analyze_panel, validate_panel):
-        with pytest.raises(ValueError, match=r"over the limit of 1,000,000,000"):
+        with pytest.raises(ValueError, match=r"1,024,640,100 cells in all\), over the limit"):
             run(panel)
 
 
