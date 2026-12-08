@@ -202,7 +202,7 @@ ablift analyze examples/sequential_looks/day2.csv --method bayesian --experiment
 
 Bayesian analyses support custom conjugate priors and an optional Region of Practical Equivalence (ROPE) on the primary metric (see [Inputs](inputs.md) for JSON, CLI, and `[tool.ablift]` configuration).
 
-- **Conjugate Beta prior (`conversion_rate` without CUPED):** configured via `priors.beta` (`0 < alpha_prior, beta_prior <= 1e15`) or `--prior-beta ALPHA,BETA`. A pseudo-count above `1e15` outweighs any experiment's data and exits `1`. With observed `conversions = k` out of `visitors = n`, each arm's posterior is `Beta(alpha_prior + k, beta_prior + n - k)`. Omitting it uses the uniform `Beta(1, 1)` default.
+- **Conjugate Beta prior (`conversion_rate` without CUPED):** configured via `priors.beta` (`0 < alpha_prior, beta_prior <= 1e15`) or `--prior-beta ALPHA,BETA`. A pseudo-count above `1e15` swamps realistic data and can collapse the posterior draws, so it exits `1`. With observed `conversions = k` out of `visitors = n`, each arm's posterior is `Beta(alpha_prior + k, beta_prior + n - k)`. Omitting it uses the uniform `Beta(1, 1)` default.
 - **Conjugate Normal-Inverse-Gamma prior (`arpu`, and CUPED-adjusted `conversion_rate` or `arpu`):** configured via `priors.nig` (`mu0`, `0 < kappa0, alpha0 <= 1e15`, `beta0 > 0`) or `--prior-nig MU0,KAPPA0,ALPHA0,BETA0`. For an arm with `n` visitors, sample mean `x_bar`, and within-arm sum of squared deviations `SS = sum((x_i - x_bar)^2)`, the conjugate update is:
   - `kappa_n = kappa0 + n`
   - `mu_n = (kappa0 * mu0 + n * x_bar) / kappa_n`

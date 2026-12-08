@@ -61,7 +61,7 @@ def _fails(result: Result, phrase: str, exit_code: int = 1) -> None:
 )
 @pytest.mark.parametrize("alpha", ["1e-17", "1e-11"])
 def test_alpha_below_the_floor_names_the_normal_quantile(args, alpha):
-    _fails(_run(*args, "--alpha", alpha), f"alpha {alpha} is too small for the normal quantile")
+    _fails(_run(*args, "--alpha", alpha), f"alpha {alpha} is below the supported minimum of 1e-10")
 
 
 def test_did_alpha_below_the_floor_names_the_normal_quantile():
@@ -70,7 +70,7 @@ def test_did_alpha_below_the_floor_names_the_normal_quantile():
         ["did", str(ROOT / "examples" / "geo_panel.csv"),
          "--columns", "unit=region,period=week,outcome=sales,treated=live", "--alpha", "1e-17"],
     )  # fmt: skip
-    _fails(result, "alpha 1e-17 is too small for the normal quantile")
+    _fails(result, "alpha 1e-17 is below the supported minimum of 1e-10")
 
 
 def test_alpha_at_the_floor_still_analyzes():
@@ -194,7 +194,7 @@ def test_validate_only_accepts_no_recommend():
 )
 def test_absurd_prior_pseudo_counts_are_rejected(args, field):
     result = _run("analyze", *args, "--method", "bayesian")
-    _fails(result, f"{field} is a prior worth more than 1e15 observations")
+    _fails(result, f"{field} exceeds the supported pseudo-count limit of 1e15")
 
 
 def test_prior_pseudo_count_at_the_cap_still_analyzes():

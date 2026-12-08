@@ -16,7 +16,8 @@ from .models import VariantInput
 MAX_AGGREGATE_MAGNITUDE = 1e150
 
 # Smallest supported significance level. Quantiles are taken at 1 - alpha / 2, which rounds
-# to 1 below about 2e-16 and keeps under 6 accurate digits of the tail below about 1e-10.
+# to 1 below about 2e-16 and loses tail precision well before that (relative error near 1e-5
+# at 1e-10 after a 19-way Bonferroni split, 1e-1 at 1e-15).
 MIN_ALPHA = 1e-10
 
 
@@ -24,9 +25,9 @@ def check_alpha_floor(alpha: float) -> None:
     """Reject an ``alpha`` (already in (0, 1)) too small for the normal and t quantiles."""
     if alpha < MIN_ALPHA:
         raise ValueError(
-            f"alpha {alpha:g} is too small for the normal quantile at 1 - alpha/2, which "
-            "floating point cannot compute accurately that close to 1. Use an alpha of at "
-            f"least {MIN_ALPHA:g}."
+            f"alpha {alpha:g} is below the supported minimum of {MIN_ALPHA:g}: the normal and t "
+            "quantiles at 1 - alpha/2 lose precision that far into the tail, and fail below "
+            f"about 2e-16. Use an alpha of at least {MIN_ALPHA:g}."
         )
 
 

@@ -57,8 +57,8 @@ _METHODS = {"bayesian", "sequential", "fixed", "group-sequential"}
 # Posterior draws held in memory at once (samples x arms). 20M float64 draws is about 160 MB
 # per array; the default of 50,000 samples is far below this.
 MAX_POSTERIOR_DRAWS = 20_000_000
-# Largest prior pseudo-count (Beta alpha/beta, NIG kappa0/alpha0). A prior worth more
-# observations outweighs any experiment's data; near 1e29 the posterior draws collapse to ties.
+# Largest prior pseudo-count (Beta alpha/beta, NIG kappa0/alpha0). A stronger prior swamps any
+# realistic experiment; a symmetric Beta(1e29, 1e29) already ties 4% of its posterior draws.
 MAX_PRIOR_PSEUDO_COUNT = 1e15
 # A floor against degenerate estimates (1 or 2 draws can only give 0, 0.5 or 1), not a
 # guarantee of stable decisions: a probability or loss near its cutoff can still flip between
@@ -358,9 +358,9 @@ def _require_finite_float(value: object, label: str, *, positive: bool = False) 
 def _require_pseudo_count(value: object, label: str) -> None:
     if _require_finite_float(value, label, positive=True) > MAX_PRIOR_PSEUDO_COUNT:
         raise ValueError(
-            f"{label} {value!r} is a prior worth more than 1e15 observations, which outweighs "
-            "any experiment's data and, from about 1e29, collapses the posterior draws in "
-            "floating point. Use a pseudo-count of at most 1e15 (--prior-beta, --prior-nig)."
+            f"{label} {value!r} exceeds the supported pseudo-count limit of 1e15: a prior that "
+            "strong swamps realistic data and can collapse the posterior draws in floating "
+            "point. Use a pseudo-count of at most 1e15 (--prior-beta, --prior-nig)."
         )
 
 
