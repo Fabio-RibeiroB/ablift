@@ -57,9 +57,12 @@ def _parse_positional_expected_split(raw: str) -> list[float]:
     return parsed
 
 
-_METHOD_HINT = (
-    "Use 'sequential' if you'll check results as they come in, 'fixed' for a single planned look"
-)
+_METHOD_HINTS = {
+    "sequential": "'sequential' if you'll check results as they come in",
+    "fixed": "'fixed' for a single planned look",
+    "bayesian": "'bayesian' to plan a Bayesian analysis",
+    "group-sequential": "'group-sequential' for a few planned looks",
+}
 
 
 def _missing_method_error(
@@ -67,9 +70,7 @@ def _missing_method_error(
 ) -> click.ClickException:
     """Planning commands have no default method, so a plan never silently switches framework."""
     where = " (as a flag or a 'method' input field)" if from_input else ""
-    hint = _METHOD_HINT + (
-        ", 'bayesian' to plan a Bayesian analysis." if "bayesian" in choices else "."
-    )
+    hint = "Use " + ", ".join(_METHOD_HINTS[c] for c in choices) + "."
     msg = f"Missing --method{where}. Choose one of: {', '.join(repr(c) for c in choices)}. {hint}"
     return click.ClickException(msg) if exit_one else click.UsageError(msg)
 
@@ -860,7 +861,7 @@ def power(
     output_path: str | None,
     no_config: bool,
 ) -> None:
-    """Power for a given sample size, or the smallest lift it can detect."""
+    """Power for a sample size, or the smallest lift it detects."""
     from .planning import _resolve_split
     from .power import power_analysis
 

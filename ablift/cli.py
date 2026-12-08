@@ -334,7 +334,8 @@ def run_doctor() -> dict:
 def cli() -> None:
     """The A/B testing maths toolkit for agents: analysis, power, sample size and data-quality checks.
 
-    Bayesian, sequential (mSPRT) and fixed-horizon methods, with JSON in and JSON out.
+    Sequential (mSPRT), group-sequential, fixed-horizon and Bayesian methods, with JSON in and
+    JSON out.
     """
 
 
@@ -1061,7 +1062,7 @@ def analyze(
     "--json-output", "json_output", is_flag=True, hidden=True
 )  # deprecated no-op; remove next release
 def doctor(strict: bool, text: bool, json_output: bool) -> None:
-    """Run environment and dependency checks for agents/CI (JSON by default)."""
+    """Check the environment and dependencies (JSON by default)."""
     if json_output:
         if text:
             raise click.UsageError("--json-output and --text conflict; drop --json-output.")
@@ -1136,7 +1137,10 @@ def srm(
     input_path: str | None,
     output_path: str | None,
 ) -> None:
-    """Check visitor counts for a sample ratio mismatch (the SRM check in analyze)."""
+    """Check visitor counts for a sample ratio mismatch (SRM).
+
+    This is the same SRM check that analyze runs.
+    """
     from .connectors import build_srm_request_from_dict, parse_visitor_counts
     from .engine import evaluate_srm
 
@@ -1247,7 +1251,10 @@ def did(
     output_path: str | None,
     report_path: str | None,
 ) -> None:
-    """Difference-in-differences for geo and switchback panels (one row per unit and period)."""
+    """Difference-in-differences for geo and switchback panels.
+
+    The input has one row per unit and period.
+    """
     _default_to_one_blas_thread()
     from .connectors import ColumnMapping, parse_column_mapping, read_csv_text, read_table
     from .did import PANEL_ROLES, analyze_panel, build_panel, validate_panel
@@ -1310,9 +1317,9 @@ Examples:
     "target", required=False, default="analyze", type=click.Choice(list(EXAMPLE_INPUTS))
 )
 def example_input(target: str) -> None:
-    """Print a starter input for TARGET (default: analyze), ready to pipe into it.
+    """Print a starter input for TARGET, ready to pipe into it.
 
-    JSON for analyze, duration and srm, and a CSV panel for did.
+    TARGET defaults to analyze. JSON for analyze, duration and srm, and a CSV panel for did.
     """
     click.echo(EXAMPLE_INPUTS[target])
 
@@ -1341,7 +1348,7 @@ SCHEMA_EPILOG = (
     help="Path to write JSON Schema output. If omitted or '-', writes to stdout.",
 )
 def schema(target: str | None, show_all: bool, output_path: str | None) -> None:
-    """Print JSON Schema (Draft 2020-12) for ablift input and output contracts."""
+    """Print JSON Schema (Draft 2020-12) for inputs and outputs."""
     if show_all and target is not None:
         raise click.UsageError("Specify either a schema target or --all, not both.")
     if not show_all and target is None:

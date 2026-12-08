@@ -100,3 +100,16 @@ class HelpHygieneTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_root_help_names_every_method_and_fits_80_columns():
+    result = CliRunner().invoke(cli, ["--help"], terminal_width=80)
+    assert result.exit_code == 0, result.output
+    commands = result.output.split("Commands:")[1]
+    assert "..." not in commands, commands
+    method = next(p for p in cli.commands["analyze"].params if p.name == "method")
+    assert isinstance(method.type, click.Choice)
+    flat = " ".join(result.output.split()).lower()
+    for choice in method.type.choices:
+        name = "fixed-horizon" if choice == "fixed" else str(choice)
+        assert name in flat, choice

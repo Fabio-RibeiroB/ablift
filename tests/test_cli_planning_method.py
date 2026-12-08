@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import click
 from click.testing import CliRunner
 
 from ablift.cli import cli
@@ -45,3 +46,12 @@ def test_duration_input_without_method_exits_1():
     result = CliRunner().invoke(cli, ["duration", "--input", "-"], input=payload)
     assert result.exit_code == 1
     assert "Missing --method" in result.output
+
+
+def test_duration_without_method_explains_every_choice():
+    result = CliRunner().invoke(cli, ["duration", *DURATION_ARGS])
+    method = next(p for p in cli.commands["duration"].params if p.name == "method")
+    assert isinstance(method.type, click.Choice)
+    for choice in method.type.choices:
+        # Once in the list of choices, once in the sentence saying when to use it.
+        assert result.output.count(f"'{choice}'") == 2, choice

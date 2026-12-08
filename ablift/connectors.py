@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import re
+import shlex
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -498,6 +499,16 @@ _POSITIONAL_HINT = (
 )
 
 
+class _NotANumberCell(ValueError):
+    """A table cell that holds no number, in the column headed ``column``."""
+
+    def __init__(self, column: str, value: Any, row: int | None) -> None:
+        super().__init__(not_a_number(column, value, row))
+        self.column = column
+        self.value = value
+        self.row = row
+
+
 def _is_blank_row(row: dict[str, Any]) -> bool:
     return all(is_blank(v) for v in row.values())
 
@@ -524,8 +535,9 @@ def _to_float_or_none(value: Any, field_name: str, row: int | None = None) -> fl
     number = parse_number(value)
     if number is None:
         # A huge JSON integer is a number in the right column, so the layout hint would mislead.
-        hint = "" if type(value) is int else _POSITIONAL_HINT
-        raise ValueError(not_a_number(field_name, value, row) + hint)
+        if type(value) is int:
+            raise ValueError(not_a_number(field_name, value, row))
+        raise _NotANumberCell(field_name, value, row)
     return number
 
 
@@ -951,7 +963,7 @@ def detect_input_shape(
             f"Variant name(s) {', '.join(_repeated_names(table))} appear in more than one row, "
             "so this is row-level input (name, outcome [, is_control]), but "
             f"{' and '.join(stray)}, which is neither an outcome nor is_control. Delete the "
-            "column." + _POSITIONAL_HINT
+            "column." + _mapping_hint(list(table.columns))
         )
     raise ValueError(
         hint
@@ -2481,9 +2493,68 @@ def build_payload_from_rows(
         covariate_column=covariate_column,
         stratum_column=stratum_column,
     )
-    if shape == "row_level":
-        return _build_payload_from_row_level(table, defaults)
-    return _build_payload_from_aggregated(table, defaults)
+    try:
+        if shape == "row_level":
+            return _build_payload_from_row_level(table, defaults)
+        return _build_payload_from_aggregated(table, defaults)
+    except _NotANumberCell as exc:
+        raise ValueError(_positional_number_error(list(table.columns), exc)) from exc
+
+
+# Common row-level export headers, compared with case, spaces, hyphens and underscores removed.
+# (An aggregated export with named headers is caught by _check_positional_arpu_headers.)
+_SUGGESTED_ROLES: dict[str, str] = {
+    **dict.fromkeys(
+        ("unit", "unitid", "user", "userid", "visitorid", "customerid", "accountid", "sessionid"),
+        "unit",
+    ),
+    **dict.fromkeys(("variant", "variation", "arm", "group", "bucket", "name"), "variant"),
+    **dict.fromkeys(
+        ("outcome", "converted", "conversion", "revenue", "purchased", "clicked", "value"),
+        "outcome",
+    ),
+}
+_SUGGESTED_LAYOUTS = ({"variant", "outcome"}, {"unit", "variant", "outcome"})
+
+
+def _suggested_role(header: str) -> str | None:
+    return _SUGGESTED_ROLES.get(re.sub(r"[\s_\-]+", "", header.lower()))
+
+
+def _suggested_columns(headers: Sequence[str]) -> str | None:
+    """A ``--columns`` value mapping ``headers`` by name, if they name one whole layout."""
+    pairs = []
+    for header in headers:
+        role = _suggested_role(header)
+        if role is not None:
+            pairs.append((role, header))
+    roles = [role for role, _ in pairs]
+    if len(set(roles)) != len(roles) or set(roles) not in _SUGGESTED_LAYOUTS:
+        return None
+    return shlex.quote(",".join(f"{role}={header}" for role, header in pairs))
+
+
+def _mapping_hint(headers: Sequence[str]) -> str:
+    """The --columns mapping the header names, else the general positional hint."""
+    columns = _suggested_columns(headers)
+    if columns is None:
+        return _POSITIONAL_HINT
+    return f" Or map the columns by header:\n  --columns {columns}"
+
+
+def _positional_number_error(headers: Sequence[str], exc: _NotANumberCell) -> str:
+    """A positional read's not-a-number error, led by the --columns fix when the header says so."""
+    if _suggested_role(exc.column) not in {"unit", "variant"}:
+        return f"{exc}{_POSITIONAL_HINT}"
+    where = "" if exc.row is None else f" and row {exc.row} holds {exc.value!r}"
+    lead = (
+        f"Columns without --columns are read by position, so column '{exc.column}' was read "
+        f"as a number{where}."
+    )
+    columns = _suggested_columns(headers)
+    if columns is None:
+        return f"{lead} Map the columns by header with --columns role=header,... (see --help)."
+    return f"{lead} Map the columns by header instead:\n  --columns {columns}"
 
 
 _DURATION_FIELDS: dict[str, type] = {
