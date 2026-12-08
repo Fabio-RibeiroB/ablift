@@ -690,7 +690,7 @@ def sequential_duration_conversion(
 
 
 _ASSURANCE_Z = 3.0
-_MAX_ASSURANCE_BATCHES = 32
+_MAX_ASSURANCE_BATCHES = 16
 
 
 @dataclass(frozen=True)
