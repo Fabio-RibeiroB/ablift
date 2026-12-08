@@ -89,11 +89,6 @@ extra-paths = ["scripts"]
 [tool.ty.src]
 include = ["ablift", "scripts", "tests"]
 
-[tool.ablift]
-method = "bayesian"
-samples = 50000
-random_seed = 7
-
 [tool.towncrier]
 # Each PR adds changes/<issue>.<type>.md (or changes/+<slug>.<type>.md with no issue)
 # instead of editing CHANGELOG.md, so parallel PRs never conflict.

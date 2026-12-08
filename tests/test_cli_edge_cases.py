@@ -63,7 +63,9 @@ class OutputFileTests(TmpDirCase):
     def test_output_writes_json_file_and_silences_stdout(self):
         src = self.write("in.csv", CSV_BASIC)
         out = self.dir / "a" / "b" / "result.json"
-        result = self.run_cli(["analyze", "--input", src, "--output", out, "--samples", 2000])
+        result = self.run_cli(
+            ["analyze", "--input", src, "--method", "bayesian", "--output", out, "--samples", 2000]
+        )
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(result.output.strip(), "")
         data = json.loads(out.read_text(encoding="utf-8"))

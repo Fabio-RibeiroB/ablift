@@ -68,14 +68,26 @@ class CliMethodScopedSettingsTests(unittest.TestCase):
         with chdir(cwd):
             return CliRunner().invoke(cli, ["analyze", *map(str, args)])
 
-    def test_repo_pyproject_defaults_do_not_block_sequential(self):
-        # This repo's own pyproject sets samples and random_seed under [tool.ablift].
-        res = self.invoke(["--input", "examples/checkout_test.csv", "--method", "sequential"], ROOT)
+    def test_bayesian_pyproject_defaults_do_not_block_sequential(self):
+        (self.dir / "pyproject.toml").write_text(
+            '[tool.ablift]\nmethod = "bayesian"\nsamples = 50000\nrandom_seed = 7\n',
+            encoding="utf-8",
+        )
+        (self.dir / "in.csv").write_text(CSV_BASIC, encoding="utf-8")
+        res = self.invoke(["--input", "in.csv", "--method", "sequential"], self.dir)
         self.assertEqual(res.exit_code, 0, res.output)
         settings = json.loads(res.stdout)["analysis_settings"]
         self.assertIsNone(settings["samples"])
         self.assertIsNone(settings["random_seed"])
-        self.assertEqual(settings["config_source"], str(ROOT / "pyproject.toml"))
+        self.assertEqual(settings["config_source"], str((self.dir / "pyproject.toml").resolve()))
+
+    def test_repo_root_has_no_tool_ablift_config(self):
+        # Running from the repo checkout must behave like a run anywhere else (#319).
+        res = self.invoke(["--input", "examples/checkout_test.csv", "--samples", "2000"], ROOT)
+        self.assertEqual(res.exit_code, 0, res.output)
+        settings = json.loads(res.stdout)["analysis_settings"]
+        self.assertIsNone(settings["config_source"])
+        self.assertIn("no method given", res.stderr)
 
     def test_pyproject_method_scoped_defaults_never_trigger_rejection(self):
         (self.dir / "pyproject.toml").write_text(
