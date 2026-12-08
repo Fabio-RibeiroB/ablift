@@ -1110,13 +1110,20 @@ def _recommend(
                 if rope_ctx is not None and winner.probability_above_rope is not None
                 else ""
             )
+            rope_inconclusive_note = (
+                f" The posterior median cleared the upper bound of {_rope_label()} "
+                "(P(above ROPE) >= 0.5), but the credible interval still overlaps the ROPE "
+                "(rope_status is inconclusive)."
+                if rope_ctx is not None and winner.rope_status == "inconclusive"
+                else ""
+            )
             return Recommendation(
                 action=f"ship_{winner.treatment}",
                 rationale=(
                     f"{winner.treatment} passes Bayesian thresholds "
                     f"(P(win)={winner.probability_beats_control:.3f}, "
                     f"expected_loss={winner.expected_loss:.6f}{multi_arm_detail}{rope_detail})."
-                    f"{excluded_note}"
+                    f"{rope_inconclusive_note}{excluded_note}"
                 ),
                 evidence=DecisionEvidence(
                     "probability_beats_control", float(winner.probability_beats_control or 0.0)
@@ -1294,11 +1301,16 @@ def _recommend(
 
     if winners:
         winner = max(winners, key=lambda x: x.absolute_lift)
-        rope_cleared = (
-            f" Lift also cleared the upper bound of {_rope_label()}."
-            if rope_ctx is not None
-            else ""
-        )
+        if rope_ctx is None:
+            rope_cleared = ""
+        elif winner.rope_status == "inconclusive":
+            rope_cleared = (
+                f" The point estimate cleared the upper bound of {_rope_label()}, "
+                "but the confidence interval still overlaps the ROPE "
+                "(rope_status is inconclusive)."
+            )
+        else:
+            rope_cleared = f" Lift also cleared the upper bound of {_rope_label()}."
         evidence = (
             f"Fixed-horizon significance reached for {winner.treatment} "
             f"(adjusted p={winner.p_value:.6g} <= alpha={inp.alpha:g}).{rope_cleared} "

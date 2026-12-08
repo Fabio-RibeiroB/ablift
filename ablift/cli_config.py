@@ -176,8 +176,11 @@ def _parse_rope_option(raw: str, *, flag: str = "--rope") -> list[float]:
     if len(parts) == 2:
         low = _parse_finite_cli_float(parts[0], f"low bound in {flag}")
         high = _parse_finite_cli_float(parts[1], f"high bound in {flag}")
-        if low >= high:
-            raise ValueError(f"{flag} requires LOW < HIGH, got [{low}, {high}].")
+        if not (low <= 0.0 < high):
+            raise ValueError(
+                f"{flag} requires LOW <= 0 < HIGH (practical equivalence around 0 with a positive "
+                f"minimum meaningful lift), got [{low}, {high}]."
+            )
         return [low, high]
     raise ValueError(f"Malformed {flag} {raw!r}: expected 'HALF' or 'LOW,HIGH'.")
 

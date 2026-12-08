@@ -45,6 +45,30 @@ def test_lift_clearing_the_rope_ships(method: str) -> None:
     data = payload(run(LARGE, "--method", method, "--relative-rope", "0.05"))
     assert data["recommendation"]["action"] == "ship_treatment"
     assert data["analysis_settings"]["relative_rope"] == [-0.05, 0.05]
+    if data["comparisons"][0]["rope_status"] == "above_rope":
+        assert "overlaps the ROPE" not in data["recommendation"]["rationale"]
+
+
+# 3.0% vs 3.6% on 40k per arm (+20% relative lift): significant and clears +16% on the
+# estimate / posterior median, while the 95% / always-valid interval still overlaps [-16%, +16%].
+INCONCLUSIVE_SHIP = "variant,visitors,conversions\ncontrol,40000,1200\ntreatment,40000,1440\n"
+
+
+@pytest.mark.parametrize("method", ["bayesian", "fixed", "sequential"])
+def test_inconclusive_ship_notes_interval_overlap_in_rationale(method: str) -> None:
+    extra = ["--samples", "5000", "--random-seed", "7"] if method == "bayesian" else []
+    data = payload(run(INCONCLUSIVE_SHIP, "--method", method, "--relative-rope", "0.16", *extra))
+    assert data["comparisons"][0]["rope_status"] == "inconclusive"
+    assert data["recommendation"]["action"] == "ship_treatment"
+    rationale = data["recommendation"]["rationale"]
+    assert "overlaps the ROPE" in rationale
+    assert "inconclusive" in rationale.lower()
+
+    # Also verify an above_rope ship does not carry the overlap note.
+    clear = payload(run(INCONCLUSIVE_SHIP, "--method", method, "--relative-rope", "0.05", *extra))
+    assert clear["comparisons"][0]["rope_status"] == "above_rope"
+    assert clear["recommendation"]["action"] == "ship_treatment"
+    assert "overlaps the ROPE" not in clear["recommendation"]["rationale"]
 
 
 @pytest.mark.parametrize("method", ["bayesian", "fixed", "sequential"])
@@ -92,7 +116,45 @@ def test_rope_and_relative_rope_together_exit_2() -> None:
 def test_malformed_relative_rope_exits_1() -> None:
     result = run(TRIVIAL, "--method", "fixed", "--relative-rope", "0.05,0.01")
     assert result.exit_code == 1
-    assert "--relative-rope requires LOW < HIGH" in result.output
+    assert "--relative-rope requires LOW <= 0 < HIGH" in result.output
+
+
+@pytest.mark.parametrize("flag", ["--rope", "--relative-rope"])
+@pytest.mark.parametrize("bounds", ["-0.05,-0.01", "-0.05,0", "0.01,0.05"])
+def test_rope_bounds_outside_zero_straddle_exit_1(flag: str, bounds: str) -> None:
+    result = run(TRIVIAL, "--method", "fixed", f"{flag}={bounds}")
+    assert result.exit_code == 1, result.output
+    assert "LOW <= 0 < HIGH" in result.output
+
+
+@pytest.mark.parametrize("field", ["rope", "relative_rope"])
+@pytest.mark.parametrize("bounds", [[-0.05, -0.01], [-0.05, 0.0], [0.01, 0.05]])
+def test_json_rope_bounds_outside_zero_straddle_exit_1(field: str, bounds: list[float]) -> None:
+    raw = json.dumps(
+        {
+            "experiment_name": "rope_bounds",
+            "method": "fixed",
+            "primary_metric": "conversion_rate",
+            field: bounds,
+            "variants": [
+                {"name": "control", "visitors": 1000, "conversions": 50, "is_control": True},
+                {"name": "treatment", "visitors": 1000, "conversions": 70, "is_control": False},
+            ],
+        }
+    )
+    result = CliRunner().invoke(cli, ["analyze", "-", "--no-config"], input=raw)
+    assert result.exit_code == 1, result.output
+    assert "low <= 0 < high" in result.output
+
+
+@pytest.mark.parametrize("flag", ["--rope", "--relative-rope"])
+@pytest.mark.parametrize(
+    "bounds,expected", [("0,0.05", [0.0, 0.05]), ("-0.01,0.05", [-0.01, 0.05])]
+)
+def test_valid_rope_bounds_are_accepted(flag: str, bounds: str, expected: list[float]) -> None:
+    data = payload(run(TRIVIAL, "--method", "fixed", f"{flag}={bounds}"))
+    key = "rope" if flag == "--rope" else "relative_rope"
+    assert data["analysis_settings"][key] == expected
 
 
 def test_relative_rope_from_config_gates_fixed(tmp_path: Path, monkeypatch) -> None:
