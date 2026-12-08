@@ -1678,10 +1678,61 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                 "description": (
                                     "Present when row-level rows were skipped because their "
                                     "outcome (or ratio numerator or denominator) was blank: "
-                                    "the number skipped per variant. Adds the blank_outcomes "
-                                    "risk flag, which does not gate."
+                                    "the number skipped per variant. Adds the diagnostic "
+                                    "blank_outcomes risk flag; when the blank rate differs "
+                                    "across arms (blank_outcome_check.passed is false), "
+                                    "blank_outcome_imbalance gates --recommend and fails --aa."
                                 ),
                                 "additionalProperties": {"type": "integer", "minimum": 0},
+                            },
+                            "blank_outcome_check": {
+                                "type": "object",
+                                "description": (
+                                    "Present alongside blank_outcomes when at least two arms "
+                                    "exist: a 2xK Pearson chi-square test (no Yates correction) "
+                                    "of whether the blank-outcome rate differs across arms at "
+                                    "p < 0.001 (matching SRM). When passed is false, emits "
+                                    "blank_outcome_imbalance, gates --recommend to "
+                                    "investigate_data_quality, and fails --aa."
+                                ),
+                                "properties": {
+                                    "passed": {"type": "boolean"},
+                                    "p_value": {"type": "number", "minimum": 0, "maximum": 1},
+                                    "chi2_statistic": {"type": "number", "minimum": 0},
+                                    "degrees_of_freedom": {"type": "integer", "minimum": 1},
+                                    "threshold": {
+                                        "type": "number",
+                                        "exclusiveMinimum": 0,
+                                        "exclusiveMaximum": 1,
+                                    },
+                                    "blank_counts": {
+                                        "type": "object",
+                                        "additionalProperties": {"type": "integer", "minimum": 0},
+                                    },
+                                    "total_rows": {
+                                        "type": "object",
+                                        "additionalProperties": {"type": "integer", "minimum": 1},
+                                    },
+                                    "blank_rates": {
+                                        "type": "object",
+                                        "additionalProperties": {
+                                            "type": "number",
+                                            "minimum": 0,
+                                            "maximum": 1,
+                                        },
+                                    },
+                                },
+                                "required": [
+                                    "passed",
+                                    "p_value",
+                                    "chi2_statistic",
+                                    "degrees_of_freedom",
+                                    "threshold",
+                                    "blank_counts",
+                                    "total_rows",
+                                    "blank_rates",
+                                ],
+                                "additionalProperties": False,
                             },
                         },
                     },
@@ -1856,8 +1907,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "(group-sequential, from the alpha-spending boundary) are adjusted p-values "
                     "from 'comparisons'; 'srm_p_value' is the SRM test's. A p-value is not the "
                     "probability that the effect is real. 'rule' means a failed guardrail, unit "
-                    "check or balance check decided the action, not one statistic; its value is "
-                    "null and the details are in 'rationale', 'guardrails' and 'risk_flags'."
+                    "check, balance check (stratum SRM, covariate imbalance/leakage, differential "
+                    "blank outcomes), or compromised --state history decided the action, not one "
+                    "statistic; its value is null and the details are in 'rationale', 'guardrails' "
+                    "and 'risk_flags'."
                 ),
                 "oneOf": [
                     {
@@ -2310,12 +2363,15 @@ def build_analyze_output_schema() -> dict[str, Any]:
                 "items": {"type": "string"},
                 "description": (
                     "Experiment and data-quality risk flags (always present, possibly empty, even when "
-                    "recommendation is null). Flags meaning the data is broken, namely "
-                    "'srm_detected', 'stratum_srm_detected', 'duplicate_units', "
-                    "'cross_arm_units', 'covariate_imbalance' and 'covariate_leakage_suspected' "
-                    "(a CUPED covariate copies the outcome, or the covariates explain at least "
-                    "99% of its variance, as a value measured after assignment would), make an "
-                    "opted-in recommendation 'investigate_data_quality' and fail --aa."
+                    "recommendation is null). Flags meaning assignment, data or validity is broken — "
+                    "'srm_detected', 'stratum_srm_detected', 'duplicate_units', 'cross_arm_units', "
+                    "'covariate_imbalance', 'covariate_leakage_suspected' (a CUPED covariate copies "
+                    "the outcome, or the covariates explain at least 99% of its variance, as a value "
+                    "measured after assignment would), 'blank_outcome_imbalance' (differential blank "
+                    "outcome rates across arms at p < 0.001), and 'state_mismatch' (a --state history "
+                    "compromised by --force) — make an opted-in recommendation "
+                    "'investigate_data_quality'; all except 'state_mismatch' (which cannot combine "
+                    "with --aa) also fail --aa."
                 ),
             },
             "recommendation": _nullable({"$ref": "#/$defs/Recommendation"}),

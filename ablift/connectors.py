@@ -11,11 +11,12 @@ from typing import Any, NoReturn
 
 import numpy as np
 
-from .frequentist import interval_alpha
+from .frequentist import SRM_THRESHOLD, interval_alpha
 from .models import CrossFitCupedPayload, RowArpuMomentsPayload, RowCupedMomentsPayload
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
+    chi2_contingency_2xk,
     compute_cross_fitted_cuped,
     interval_level,
     row_centred_ss,
@@ -70,7 +71,9 @@ def _skip_blank_outcomes(
     """The rows to analyze: named rows with no blank cell in ``outcome_cols``.
 
     A blank outcome is unmeasured, not 0, so its row is skipped on every metric. When any is,
-    ``interpretation["blank_outcomes"]`` gets the count per variant.
+    ``interpretation["blank_outcomes"]`` gets the count per variant, and when at least two
+    arms exist ``interpretation["blank_outcome_check"]`` records the 2xK chi-square test of
+    equal blank rates across arms at ``SRM_THRESHOLD`` (p < 0.001).
     """
     named = codes < len(names)
     blank = named & table.blank_rows(outcome_cols)
@@ -83,7 +86,24 @@ def _skip_blank_outcomes(
                     f"Variant {name!r} has a blank outcome in all {n_rows:,} of its rows, so "
                     "none can be analyzed. Fill the blanks with 0 if blank means no outcome."
                 )
-        interpretation["blank_outcomes"] = dict(zip(names, counts, strict=True))
+        blank_counts = dict(zip(names, counts, strict=True))
+        interpretation["blank_outcomes"] = blank_counts
+        if len(names) >= 2:
+            kept_counts = [n_rows - n_blank for n_blank, n_rows in zip(counts, rows, strict=True)]
+            chi2_stat, p_value = chi2_contingency_2xk(counts, kept_counts)
+            interpretation["blank_outcome_check"] = {
+                "passed": bool(p_value >= SRM_THRESHOLD),
+                "p_value": float(p_value),
+                "chi2_statistic": float(chi2_stat),
+                "degrees_of_freedom": len(names) - 1,
+                "threshold": float(SRM_THRESHOLD),
+                "blank_counts": dict(blank_counts),
+                "total_rows": dict(zip(names, rows, strict=True)),
+                "blank_rates": {
+                    name: float(n_blank / n_rows)
+                    for name, n_blank, n_rows in zip(names, counts, rows, strict=True)
+                },
+            }
     return named & ~blank
 
 

@@ -531,6 +531,7 @@ def _analyze(
             decision_e_values=decision_e_values,
             stratified=stratified_result,
             cuped=cuped_diag,
+            state_compromised=history is not None and history.compromised,
         )
     )
 
