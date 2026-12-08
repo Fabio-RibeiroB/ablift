@@ -50,11 +50,11 @@ lint = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Fabio-RibeiroB/ablift"
-Repository = "https://github.com/Fabio-RibeiroB/ablift"
-Documentation = "https://github.com/Fabio-RibeiroB/ablift/tree/main/docs"
-Changelog = "https://github.com/Fabio-RibeiroB/ablift/blob/main/CHANGELOG.md"
-Issues = "https://github.com/Fabio-RibeiroB/ablift/issues"
+Homepage = "https://github.com/ablift/ablift"
+Repository = "https://github.com/ablift/ablift"
+Documentation = "https://github.com/ablift/ablift/tree/main/docs"
+Changelog = "https://github.com/ablift/ablift/blob/main/CHANGELOG.md"
+Issues = "https://github.com/ablift/ablift/issues"
 
 [project.scripts]
 ablift = "ablift.cli:cli"
@@ -96,7 +96,7 @@ directory = "changes"
 filename = "CHANGELOG.md"
 start_string = "<!-- towncrier release notes start -->\n"
 title_format = "## [{version}] - {project_date}"
-issue_format = "[#{issue}](https://github.com/Fabio-RibeiroB/ablift/issues/{issue})"
+issue_format = "[#{issue}](https://github.com/ablift/ablift/issues/{issue})"
 
 [[tool.towncrier.type]]
 directory = "added"

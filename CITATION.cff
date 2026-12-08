@@ -4,7 +4,7 @@ title: "ablift: an A/B testing maths toolkit for agents and pipelines"
 type: software
 authors:
   - name: Fabio-RibeiroB
-repository-code: https://github.com/Fabio-RibeiroB/ablift
+repository-code: https://github.com/ablift/ablift
 license: MIT
 keywords:
   - ab-testing
