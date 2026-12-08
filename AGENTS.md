@@ -74,10 +74,12 @@ Always use `uv` for Python commands.
 - `tests/test_docs.py` (also a pre-commit hook) fails on undocumented options, documented commands that no longer run, broken links, a stale install line, or drifted README demo output.
 </important>
 
-<important if="you are opening or reviewing a PR from an outside contributor">
+<important if="you are opening or reviewing a PR">
 - Contributions and ideas are welcome at any stage. One issue per PR. A PR that settles an open design question (an issue labelled `needs-decision`) stays open until the maintainer decides on the issue.
 - Reviews check correctness and fit with the Scope section above, and say when a PR should wait rather than close. Only the maintainer merges.
-- Fork PRs run CI on GitHub; read `gh pr checks <n>` instead of running the full suite locally.
+- PRs run CI on GitHub; read `gh pr checks <n>` instead of running the full suite locally, and focus local checks on real-CLI scenarios.
+- On statistics PRs with a `CHANGES REQUESTED` review, wait for an explicit re-`APPROVE` before merging.
+- Rebase only when a PR has merge conflicts; the merge queue syncs behind-`main` PRs automatically.
 </important>
 
 <important if="you are preparing a PR that changes ablift/ or user-facing behavior">
@@ -91,9 +93,10 @@ Always use `uv` for Python commands.
 </important>
 
 <important if="you are cutting a release or tagging a new version">
-1. Bump `version` in `pyproject.toml`, run `uv lock`, then `uv run towncrier build --version X.Y.Z --yes` to move `changes/` fragments into `CHANGELOG.md`.
-2. Above the generated sections, write a short summary that lists only the behaviour changes users must act on when upgrading.
-3. Merge to `main`. The maintainer decides when to tag, then pushes a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-4. `.github/workflows/release.yml` checks the tag matches the version, tests, builds, smoke-tests the wheel, publishes to PyPI (trusted publishing, environment `pypi`), and creates the GitHub release from the changelog section.
-5. Pre-releases: use a PEP 440 version such as `0.5.0a1` or `1.0.0rc1` and tag `v0.5.0a1`. The workflow marks the GitHub release as a pre-release; `pip install ablift` ignores it unless `--pre` is passed. Keep pre-releases sparing during `0.x`.
+1. Batch merged PRs into one release and run a docs and skill drift audit against real CLI behaviour (`README.md`, `docs/`, `skills/ablift/`, schemas).
+2. Bump `version` in `pyproject.toml`, run `uv lock`, then `uv run towncrier build --version X.Y.Z --yes` to move `changes/` fragments into `CHANGELOG.md`.
+3. Above the generated sections, write a short summary that lists only the behaviour changes users must act on when upgrading.
+4. Merge to `main`. The maintainer decides when to tag, then pushes a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+5. `.github/workflows/release.yml` checks the tag matches the version, tests, builds, smoke-tests the wheel, publishes to PyPI (trusted publishing, environment `pypi`), and creates the GitHub release from the changelog section.
+6. Pre-releases: use a PEP 440 version such as `0.5.0a1` or `1.0.0rc1` and tag `v0.5.0a1`. The workflow marks the GitHub release as a pre-release; `pip install ablift` ignores it unless `--pre` is passed. Keep pre-releases sparing during `0.x`.
 </important>
