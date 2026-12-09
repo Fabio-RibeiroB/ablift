@@ -1485,15 +1485,15 @@ def _betainc(x: float, a: float, b: float) -> float:
     return min(max(1.0 - bt * _betacf(1.0 - x, b, a) / b, 0.0), 1.0)
 
 
-# Measured against mpmath: below this many denominator degrees of freedom the incomplete beta
-# is accurate to about 2e-8, and above it x = df2 / (df2 + z) rounds towards 1 and the beta
-# degrades (wrong in the first digit by df2 = 1e15). The shifted chi-square limit is accurate
-# to 1e-8 from here and to 1e-13 from df2 = 1e10.
+# Measured against mpmath for df1 <= 30: below this many denominator degrees of freedom the
+# incomplete beta is accurate to about 1e-7, and above it x = df2 / (df2 + z) rounds towards 1
+# and the beta degrades (wrong in the first digit by df2 = 1e15). The shifted chi-square limit
+# is accurate to 3e-8 from here and to 1e-13 from df2 = 1e10; its error grows with df1.
 _F_LARGE_DF2 = 4e6
 
 
 def f_survival(f_stat: float, df1: int, df2: float) -> float:
-    """Upper-tail probability ``P(F_{df1, df2} >= f_stat)``, to a relative accuracy of about 2e-8."""
+    """Upper-tail probability ``P(F_{df1, df2} >= f_stat)``, to about 1e-7 relative for ``df1 <= 30``."""
     if f_stat <= 0.0:
         return 1.0
     if df1 <= 0 or df2 <= 0.0:

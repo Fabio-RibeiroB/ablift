@@ -22,6 +22,7 @@ from ablift.frequentist import (
     two_proportion_test,
 )
 from ablift.models import VariantInput
+from ablift.state import _is_sparse
 from ablift.stats import chi2_survival, f_survival
 
 
@@ -54,7 +55,17 @@ def _msprt_log_closed_form(delta_hat: float, se: float, tau: float) -> float:
 
 @pytest.mark.parametrize(
     ("delta_hat", "se", "tau"),
-    [(1.0, 1e-150, 1e155), (1e-300, 1e-300, 1e10), (40.0 * 1e-200, 1e-200, 1e100)],
+    [
+        (1.0, 1e-150, 1e155),
+        (1e-300, 1e-300, 1e10),
+        (40.0 * 1e-200, 1e-200, 1e100),
+        # The exponent a^2 / 2 just below and just above the cap of 700, with shrink 1 / sqrt(2).
+        (37.41 * math.sqrt(2.0), 1.0, 1.0),
+        (37.43 * math.sqrt(2.0), 1.0, 1.0),
+        # shrink = se / tau just above and just below the smallest normal double.
+        (30.0 * 1e-300, 1e-300, 4e7),
+        (30.0 * 1e-300, 1e-300, 5e7),
+    ],
 )
 def test_msprt_statistic_matches_closed_form_where_shrink_and_effect_are_extreme(
     delta_hat: float, se: float, tau: float
@@ -114,7 +125,22 @@ def test_sparse_table_counts_rare_failures_exactly() -> None:
     assert _is_sparse_table(control, sparse)
 
 
-# scipy agrees with a 60-digit mpmath betainc to 5e-14 across this grid. 3.9e6 and 4e6
+@pytest.mark.parametrize("treatment_failures", [5, 0])
+def test_state_sparse_check_matches_the_engine(treatment_failures: int) -> None:
+    n = 10**17
+    control = VariantInput(name="control", visitors=n, conversions=n - 5)
+    treatment = VariantInput(name="t", visitors=n, conversions=n - treatment_failures)
+    look = {
+        "arms": {
+            "control": {"visitors": n, "conversions": n - 5},
+            "t": {"visitors": n, "conversions": n - treatment_failures},
+        },
+        "comparisons": {"t": {}},
+    }
+    assert _is_sparse(look, "t") == _is_sparse_table(control, treatment)
+
+
+# scipy agrees with a 60-digit mpmath betainc to 3e-9 across this grid. 3.9e6 and 4e6
 # straddle the switch from the incomplete beta to the shifted chi-square limit.
 @pytest.mark.parametrize("df1", [1, 2, 5, 20])
 @pytest.mark.parametrize("df2", [1e6, 3.9e6, 4e6, 1e8, 1e10, 1e12, 1e15, 1e18])

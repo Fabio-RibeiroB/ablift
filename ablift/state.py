@@ -813,8 +813,8 @@ def _is_sparse(look: dict[str, Any], treatment: str) -> bool:
     if "conversions" not in c or "conversions" not in t:
         return False
     n1, n2 = c["visitors"], t["visitors"]
-    pooled = (c["conversions"] + t["conversions"]) / max(n1 + n2, 1)
-    return min(n1, n2) * min(pooled, 1.0 - pooled) < 5.0
+    successes = c["conversions"] + t["conversions"]
+    return min(n1, n2) * min(successes, n1 + n2 - successes) / max(n1 + n2, 1) < 5.0
 
 
 def _look_problem(look: Any, number: int) -> str | None:
