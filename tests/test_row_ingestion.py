@@ -5,6 +5,7 @@ import io
 import random
 import subprocess
 import sys
+import tracemalloc
 import unittest
 from unittest.mock import patch
 
@@ -92,6 +93,19 @@ class PlainCsvMatchesDictReader(unittest.TestCase):
         cells = ["+1", "1e3", " 4", "1_000", "nan", "inf", "-", ".", "1.2.3", "1234567890123456"]
         text = "variant,x\n" + "".join(f"v,{cell}\n" for cell in cells)
         self.assertEqual(read_csv_text(text), dict_reader_rows(text))
+
+    def test_one_long_cell_costs_memory_in_proportion_to_the_input(self):
+        # Fixed-width factoring once padded every row to the longest cell (issue #405).
+        text = "variant,x\n" + "A,1\n" * 999 + "B" * 80_000 + ",0\n" + "A,2\n"
+        tracemalloc.start()
+        try:
+            table = read_plain_csv(text.encode())
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertIsNotNone(table)
+        self.assertEqual(table, dict_reader_rows(text))
+        self.assertLess(peak, 20 * len(text))
 
 
 class SameResultsAsPerRowReading(unittest.TestCase):
