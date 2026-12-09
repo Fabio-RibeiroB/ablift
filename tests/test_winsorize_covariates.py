@@ -214,3 +214,76 @@ def test_winsorize_covariates_works_with_cuped_missing_indicator() -> None:
     assert interp["cuped_missing"]["covariates"]["pre_spend"]["missing_count"] == 10
     assert list(interp["winsorization"]["covariates"].keys()) == ["pre_spend"]
     assert interp["winsorization"]["covariates"]["pre_spend"]["capped_count"] >= 1
+
+
+def _with_blanks(tmp_path: Path) -> tuple[Path, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Pre-period spend that is blank for 40% of users and negative for some (refunds)."""
+    rng = np.random.default_rng(406)
+    n = 400
+    s = np.exp(rng.normal(1, 1.2, 2 * n))
+    x = np.round(s * np.exp(rng.normal(0, 0.4, 2 * n)) - 3.0, 4)
+    y = np.round(s * np.exp(rng.normal(0, 0.4, 2 * n)), 4)
+    arm = np.repeat(["control", "treatment"], n)
+    blank = rng.random(2 * n) < 0.4
+    cap = np.quantile(x[~blank], 0.95)  # the cap on observed cells, as the user would set it
+    rows = [
+        [a, yy, None if b else xx, None if b else min(xx, cap)]
+        for a, yy, xx, b in zip(arm, y, x, blank, strict=True)
+    ]
+    path = _write_csv(
+        tmp_path / "blanks.csv", ["arm", "revenue", "pre_spend", "pre_spend_capped"], rows
+    )
+    return path, arm, y, np.where(blank, np.nan, x), blank
+
+
+def test_winsorize_covariates_caps_observed_cells_before_blanks_are_filled(tmp_path: Path) -> None:
+    """Issue #406: the cap comes from the observed covariate values, not the synthetic 0s."""
+    path, arm, y, x, blank = _with_blanks(tmp_path)
+    observed = x[~blank]
+    cap = float(np.quantile(observed, 0.95))
+    indicator = ("--cuped-missing", "indicator", "--winsorize", "0.95")
+
+    capped_here = _ok(path, *indicator, "--winsorize-covariates", "--covariate-column", "pre_spend")
+    upstream = _ok(path, *indicator, "--covariate-column", "pre_spend_capped")
+    _assert_same_estimates(capped_here, upstream)
+
+    cov = _interpretation(capped_here)["winsorization"]["covariates"]["pre_spend"]
+    assert cov["cap_value"] == pytest.approx(cap, rel=1e-12)
+    assert cov["capped_count"] == int(np.sum(observed > cap))
+    assert cov["capped_rate"] == pytest.approx(np.mean(observed > cap))
+    missing = _interpretation(capped_here)["cuped_missing"]["covariates"]["pre_spend"]
+    assert missing["missing_count"] == int(blank.sum())
+
+    # The lift is the arm coefficient of y ~ arm * (X - X_bar) (statsmodels), with X the capped,
+    # 0-filled covariate and its missing indicator, and y the outcome capped at its own quantile.
+    sm = pytest.importorskip("statsmodels.api")
+    y_capped = np.minimum(y, np.quantile(y, 0.95))
+    covs = np.column_stack([np.where(blank, 0.0, np.minimum(x, cap)), blank.astype(float)])
+    centred = covs - covs.mean(axis=0)
+    t = (arm == "treatment").astype(float)
+    design = sm.add_constant(np.column_stack([t, centred, t[:, None] * centred]))
+    fit = sm.OLS(y_capped, design).fit()
+    lift = capped_here["comparisons"][0]["absolute_lift"]
+    assert lift == pytest.approx(fit.params[1], rel=1e-9)
+
+
+def test_a_covariate_mostly_blank_is_capped_on_its_observed_values(tmp_path: Path) -> None:
+    """The issue's repro: 96 of 100 cells blank used to put the cap at the synthetic 0."""
+    rows = []
+    observed = {0: 10, 1: 11, 50: 60, 51: 61}
+    for i in range(100):
+        rows.append(["control" if i < 50 else "treatment", 20 + (i * 37) % 50, observed.get(i)])
+    path = _write_csv(tmp_path / "cuped_win.csv", ["arm", "revenue", "pre_rev"], rows)
+    out = _ok(
+        path,
+        "--cuped-missing",
+        "indicator",
+        "--winsorize",
+        "0.95",
+        "--winsorize-covariates",
+        "--covariate-column",
+        "pre_rev",
+    )
+    cov = _interpretation(out)["winsorization"]["covariates"]["pre_rev"]
+    assert cov["cap_value"] == pytest.approx(np.quantile([10, 11, 60, 61], 0.95))
+    assert cov["capped_count"] == 1
