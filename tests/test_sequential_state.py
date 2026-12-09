@@ -406,6 +406,17 @@ class TestStickyStopping:
         assert b["significant"] is False
         assert b["raw_p_value"] == pytest.approx(min(1.0, 1.0 / b["e_value"]))
 
+    def test_not_sticky_when_this_look_has_zero_lift(self, tmp_path):
+        args = ("--sequential-tau", "0.02", "--correction", "holm")
+        ok(run_look(tmp_path, {"control": (10000, 1000), "B": (10000, 1135)}, *args))
+        out = ok(run_look(tmp_path, {"control": (40000, 4400), "B": (40000, 4400)}, *args))
+        b = out["comparisons"][0]
+        assert b["absolute_lift"] == 0
+        assert out["analysis_settings"]["sequential_state"]["decision_e_values"] == {
+            "B": b["e_value"]
+        }
+        assert b["significant"] is False
+
     def test_sticky_when_the_running_max_had_the_same_sign(self, tmp_path):
         """The #400 guard only drops a running max whose sign differs from this look's."""
         args = ("--sequential-tau", "0.02", "--correction", "holm")
