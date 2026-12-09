@@ -287,3 +287,32 @@ def test_a_covariate_mostly_blank_is_capped_on_its_observed_values(tmp_path: Pat
     cov = _interpretation(out)["winsorization"]["covariates"]["pre_rev"]
     assert cov["cap_value"] == pytest.approx(np.quantile([10, 11, 60, 61], 0.95))
     assert cov["capped_count"] == 1
+
+
+def test_a_negative_covariate_with_blanks_is_still_capped(tmp_path: Path) -> None:
+    """Filled 0s sat above every negative value, so the cap used to land on 0 and cap nothing."""
+    rng = np.random.default_rng(7)
+    x = -np.round(np.exp(rng.normal(1, 1, 200)), 4)
+    rows = [
+        [
+            "control" if i < 100 else "treatment",
+            round(5 - xx + rng.normal(), 4),
+            None if i % 4 == 0 else xx,
+        ]
+        for i, xx in enumerate(x)
+    ]
+    path = _write_csv(tmp_path / "neg.csv", ["arm", "revenue", "pre_refunds"], rows)
+    observed = np.array([r[2] for r in rows if r[2] is not None])
+    out = _ok(
+        path,
+        "--cuped-missing",
+        "indicator",
+        "--winsorize",
+        "0.9",
+        "--winsorize-covariates",
+        "--covariate-column",
+        "pre_refunds",
+    )
+    cov = _interpretation(out)["winsorization"]["covariates"]["pre_refunds"]
+    assert cov["cap_value"] == pytest.approx(np.quantile(observed, 0.9))
+    assert cov["capped_count"] == int(np.sum(observed > np.quantile(observed, 0.9))) > 0
