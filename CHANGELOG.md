@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 <!-- towncrier release notes start -->
 
+## [0.11.0] - 2026-12-09
+
+Behaviour changes to act on when upgrading:
+
+- **Markdown report text:** conversion-rate absolute lifts and intervals now print in percentage points (`+0.70 pp`), and a single-comparison run shows "none needed (1 comparison)" on the multiple-comparisons line. Update anything that parses the Markdown report; JSON output is unchanged.
+- **`did` `influential_unit`:** the flag now also fires when the full result is inconclusive but dropping one unit makes it significant. Pipelines that alert on this diagnostic flag will see it in more runs; it still never gates.
+
+### Added
+
+- `ablift analyze --method bayesian --state --force` records a look whose visitors went down because counts were restated (deduplication, bot filtering), instead of requiring a new state file. Only that look gets `state_mismatch`, which gates `--recommend`; later looks continue from its counts, and a changed metric or control still exits `1`. ([#354](https://github.com/ablift/ablift/issues/354))
+
+### Changed
+
+- The Markdown report now prints every conversion-rate absolute lift and absolute interval in percentage points (`+0.60 pp`, `[+0.04 pp, +1.16 pp]`), matching the executive summary: in Variant Comparisons, the Stratified Analysis tables, a rate guardrail's interval and the `--state` interval across looks. ARPU, ratio, quantile and JSON output are unchanged. ([#317](https://github.com/ablift/ablift/issues/317))
+- The repository moved to the `ablift` GitHub organisation: https://github.com/ablift/ablift. Old `Fabio-RibeiroB/ablift` links and git remotes redirect; `pip install ablift` is unchanged.
+
+### Fixed
+
+- `ablift did` now sets `influential_unit` when the full result is not significant but dropping one unit makes it significant with an interval that excludes the full-panel estimate, and names that unit in `leave_one_out.overturning_units`. Previously the flag fired only when dropping a unit overturned a significant result. The `--report` warning now says which way the result moves without the unit. ([#310](https://github.com/ablift/ablift/issues/310))
+- The Markdown report's multiple-comparisons line shows a single-comparison run as "none needed (1 comparison)" instead of naming a correction such as `bonferroni`, which divides alpha by one and corrects nothing. JSON output is unchanged. ([#317](https://github.com/ablift/ablift/issues/317))
+- On Windows, writing `--output`, `--report` or a `--state` file no longer fails with "Access is denied" when another program, such as an antivirus scan, briefly holds the file open. The write is retried for about a second before it fails. ([#377](https://github.com/ablift/ablift/issues/377))
+
+
 ## [0.10.0] - 2026-12-08
 
 Behaviour changes to act on when upgrading:
