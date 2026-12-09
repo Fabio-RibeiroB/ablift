@@ -19,6 +19,21 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  pr-title:
+    # The PR title becomes the squash commit message, so it must follow Conventional Commits.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Check the PR title is type(scope): summary"
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|refactor|chore|test|ci|perf|build|style|revert)\([a-z0-9][a-z0-9,._/-]*\)!?: .+'
+          if ! printf '%s' "$TITLE" | grep -qE "$pattern"; then
+            echo "PR title '$TITLE' is not 'type(scope): summary', e.g. 'fix(reporting): print pp units'." >&2
+            exit 1
+          fi
+
   lint:
     runs-on: ubuntu-latest
     steps:
