@@ -98,7 +98,7 @@ GROUP BY exposure_week, variant
 ORDER BY exposure_week, CASE WHEN variant = 'control' THEN 0 ELSE 1 END;
 ```
 
-The `WHERE` filters units, not orders, so it is safe here; the window on orders stays in the `ON` condition. `DATE_TRUNC` and interval syntax differ between warehouses. For a test shorter than three weeks, truncate to `'day'` instead so there are enough cohorts to compare. Pass the result with `--stratum-column exposure_week`.
+The `WHERE` filters units, not orders, so it is safe here; the window on orders stays in the `ON` condition. `DATE_TRUNC` and interval syntax differ between warehouses. For a test shorter than three weeks, truncate to `'day'` instead so there are enough cohorts to compare. Pass the result to `ablift analyze` with `--method fixed --stratum-column exposure_week`.
 
 ## Piping CSV into `ablift analyze`
 
