@@ -635,6 +635,15 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
             moved = not refit["significant"] and abs(refit["estimate"]) < margin
             if flipped or moved:
                 overturning.append(refit["unit"])
+    elif effect["p_value"] is not None:
+        # The other direction: an inconclusive result that one unit decides (#310). Dropping
+        # one of many ordinary units nudges a borderline p-value below alpha by chance, so a
+        # significant refit counts only when its interval also excludes the full-panel estimate.
+        for refit in refits:
+            low, high = refit["ci_low"], refit["ci_high"]
+            excludes = low is not None and high is not None and not low <= estimate <= high
+            if refit["significant"] and excludes:
+                overturning.append(refit["unit"])
     return {
         "n_refits": len(refits),
         "skipped_units": skipped,
@@ -684,13 +693,7 @@ def analyze_panel(panel: Panel, *, alpha: float = 0.05) -> dict[str, Any]:
             raise ValueError(f"The panel is too extreme to analyse: {name} is not finite.")
 
     leave_one_out = _leave_one_out(raw, effect, alpha)
-    # Both directions matter: a significant result that one unit overturns, and an
-    # inconclusive one that becomes significant without that unit (#310). Only the first
-    # was flagged, so an agent gating on risk_flags missed a conclusion that rests on one
-    # unit just as completely.
-    if leave_one_out["overturning_units"] or (
-        not effect["significant"] and any(refit["significant"] for refit in leave_one_out["refits"])
-    ):
+    if leave_one_out["overturning_units"]:
         flags.append("influential_unit")
 
     return {
