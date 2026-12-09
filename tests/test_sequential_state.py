@@ -381,6 +381,56 @@ class TestStickyStopping:
         assert comp["significant"] is False
         assert comp["raw_p_value"] == pytest.approx(min(1.0, 1.0 / comp["e_value"]))
 
+    def test_not_sticky_when_the_running_max_had_the_other_sign(self, tmp_path):
+        """Regression for #400: B's running max came from a positive look that Holm did not
+        reject; once C crosses, Holm's threshold for B halves, but B's lift is now negative."""
+        args = ("--sequential-tau", "0.02", "--correction", "holm")
+        look_1 = {"control": (10000, 1000), "B": (10000, 1135), "C": (10000, 1000)}
+        first = ok(run_look(tmp_path, look_1, *args))
+        b_first = first["comparisons"][0]
+        assert b_first["absolute_lift"] > 0
+        assert b_first["significant"] is False  # e ~20.4: below Holm's top threshold of 40
+        assert b_first["e_value"] > 20  # but above the second threshold
+
+        look_2 = {"control": (40000, 4400), "B": (40000, 4200), "C": (40000, 5000)}
+        out = ok(run_look(tmp_path, look_2, *args))
+
+        b, c = out["comparisons"]
+        seq = out["analysis_settings"]["sequential_state"]
+        assert c["significant"] is True
+        assert b["absolute_lift"] < 0
+        # The running max is still reported (from look 1) but not decided on.
+        assert seq["running_max_e_values"]["B"] == b_first["e_value"]
+        assert seq["running_max_look_numbers"]["B"] == 1
+        assert seq["decision_e_values"]["B"] == b["e_value"]
+        assert b["significant"] is False
+        assert b["raw_p_value"] == pytest.approx(min(1.0, 1.0 / b["e_value"]))
+
+    def test_not_sticky_when_this_look_has_zero_lift(self, tmp_path):
+        args = ("--sequential-tau", "0.02", "--correction", "holm")
+        ok(run_look(tmp_path, {"control": (10000, 1000), "B": (10000, 1135)}, *args))
+        out = ok(run_look(tmp_path, {"control": (40000, 4400), "B": (40000, 4400)}, *args))
+        b = out["comparisons"][0]
+        assert b["absolute_lift"] == 0
+        assert out["analysis_settings"]["sequential_state"]["decision_e_values"] == {
+            "B": b["e_value"]
+        }
+        assert b["significant"] is False
+
+    def test_sticky_when_the_running_max_had_the_same_sign(self, tmp_path):
+        """The #400 guard only drops a running max whose sign differs from this look's."""
+        args = ("--sequential-tau", "0.02", "--correction", "holm")
+        look_1 = {"control": (10000, 1000), "B": (10000, 1135), "C": (10000, 1000)}
+        first = ok(run_look(tmp_path, look_1, *args))
+        look_2 = {"control": (40000, 4400), "B": (40000, 4440), "C": (40000, 5000)}
+        out = ok(run_look(tmp_path, look_2, *args))
+        b = out["comparisons"][0]
+        seq = out["analysis_settings"]["sequential_state"]
+        assert b["absolute_lift"] > 0
+        assert b["e_value"] < 20  # this look alone would not reject
+        assert seq["decision_e_values"]["B"] == first["comparisons"][0]["e_value"]
+        assert b["significant"] is True
+
     @pytest.mark.parametrize("correction", ["bh"])
     def test_fdr_corrections_decide_on_the_current_look(self, tmp_path, correction):
         args = ("--sequential-tau", TAU, "--correction", correction)
