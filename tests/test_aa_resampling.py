@@ -416,3 +416,24 @@ def test_each_resample_analysis_draws_with_its_own_seed(tmp_path, monkeypatch):
     assert len(first) == 101 and len(set(first[1:])) == 100
     assert seeds("--samples", "1000", "--random-seed", "11") == first
     assert seeds("--samples", "1000", "--random-seed", "12")[1:] != first[1:]
+
+
+def test_bayesian_constant_unequal_arms_pass_aa_and_resampling(tmp_path):
+    """10 x 0.1 vs 7 x 0.1: the arm means differ by float rounding only (#399).
+
+    The tie snapping set the interval to [0, 0], but the lift kept the rounding residue, so
+    every resample read as P(beats control) = 0 and was flagged.
+    """
+    rows = ["control,0.1"] * 10 + ["treatment,0.1"] * 7
+    path = _write_rows(tmp_path / "const.csv", "variant,arpu", rows)
+    data = _run(
+        [path, "--method", "bayesian", "--primary-metric", "arpu", "--expected-split", "10,7"]
+        + ["--aa", "--aa-resamples", "100", "--samples", "1000", "--random-seed", "42"]
+    )
+    [comp] = data["comparisons"]
+    assert (comp["absolute_lift"], comp["ci_low"], comp["ci_high"]) == (0.0, 0.0, 0.0)
+    assert comp["relative_lift"] == 0.0
+    assert data["aa_check"]["passed"] is True
+    resampling = data["aa_check"]["resampling"]
+    assert resampling["passed"] is True
+    assert resampling["flagged_resamples"] == 0

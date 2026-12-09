@@ -34,17 +34,27 @@ def _finite_or_none(values: np.ndarray) -> list[float | None]:
     return [float(v) if math.isfinite(v) else None for v in values]
 
 
+def _within_rounding(a: float, b: float, n_a: int, n_b: int) -> bool:
+    """Whether means of ``n_a`` and ``n_b`` values differ by float summation rounding only."""
+    return abs(a - b) <= (n_a + n_b) * _EPS * max(abs(a), abs(b))
+
+
 def _snap_zero_variance_ties(
     ordered_variants: list[VariantInput],
+    rates: list[float],
     draws: list[np.ndarray],
-) -> list[np.ndarray]:
-    """Align zero-variance arm draws whose means agree within float summation rounding.
+) -> tuple[list[float], list[np.ndarray]]:
+    """Align zero-variance arm draws, and rates, whose means agree within float summation rounding.
 
     Under the exact reference prior (or zero-variance ratio draws), an arm where every user
     has the same value produces a constant posterior draw array. Two arms with the same
     constant value and different sizes (e.g. 1000 x 0.70 vs 999 x 0.70, or equal means
     rescaled by a non-power-of-two currency factor) can differ by a few ulps, turning a tie
     into ``probability_beats_control = 1.0``. Matches ``frequentist._mean_rounding_error``.
+
+    A tied arm's rate is aligned too when it is also within rounding, so the reported lift is
+    exactly 0 inside its ``[0, 0]`` interval rather than a residue A/A checks read as a
+    difference (#399).
     """
     const_vals: list[float | None] = [
         float(d[0])
@@ -54,7 +64,8 @@ def _snap_zero_variance_ties(
     ]
     const_indices = [i for i, v in enumerate(const_vals) if v is not None]
     if len(const_indices) < 2:
-        return draws
+        return rates, draws
+    snapped_rates = list(rates)
     snapped = list(draws)
     for pos, idx in enumerate(const_indices[1:], start=1):
         val = const_vals[idx]
@@ -64,11 +75,12 @@ def _snap_zero_variance_ties(
             ref = const_vals[earlier]
             assert ref is not None
             n_i = ordered_variants[earlier].visitors
-            tol = (n_i + n_j) * _EPS * max(abs(ref), abs(val))
-            if abs(val - ref) <= tol:
+            if _within_rounding(ref, val, n_i, n_j):
                 snapped[idx] = snapped[earlier]
+                if _within_rounding(snapped_rates[earlier], rates[idx], n_i, n_j):
+                    snapped_rates[idx] = snapped_rates[earlier]
                 break
-    return snapped
+    return snapped_rates, snapped
 
 
 def _subset_multi_arm_expected_loss(
@@ -116,7 +128,7 @@ def _summarize_bayesian_draws(
     intervals are equal-tailed at level ``1 - alpha``.
     """
     ordered_variants = [control, *treatments]
-    draws = _snap_zero_variance_ties(ordered_variants, draws)
+    rates, draws = _snap_zero_variance_ties(ordered_variants, rates, draws)
     if snapped_draws_out is not None:
         for v, d in zip(ordered_variants, draws, strict=True):
             snapped_draws_out[v.name] = d
