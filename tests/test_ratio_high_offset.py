@@ -199,7 +199,11 @@ def test_stratified_row_level_matches_exact_delta_method() -> None:
 
 
 def _aggregated(arms: dict[str, tuple[list[Any], list[Any]]]) -> dict[str, Any]:
-    """The five ratio sums of each arm, rounded to float64 as a warehouse would export them."""
+    """The five ratio sums of each arm, exact and then rounded once to float64."""
+
+    def exact(values: Any) -> float:
+        return float(sum(Fraction(v) for v in values))
+
     variants = []
     for name, (num, den) in arms.items():
         variants.append(
@@ -207,12 +211,12 @@ def _aggregated(arms: dict[str, tuple[list[Any], list[Any]]]) -> dict[str, Any]:
                 "name": name,
                 "is_control": name == "control",
                 "visitors": len(num),
-                "numerator_sum": float(sum(num)),
-                "numerator_sum_squares": float(sum(y * y for y in num)),
-                "denominator_sum": float(sum(den)),
-                "denominator_sum_squares": float(sum(x * x for x in den)),
-                "numerator_denominator_sum": float(
-                    sum(y * x for y, x in zip(num, den, strict=True))
+                "numerator_sum": exact(num),
+                "numerator_sum_squares": exact(Fraction(y) ** 2 for y in num),
+                "denominator_sum": exact(den),
+                "denominator_sum_squares": exact(Fraction(x) ** 2 for x in den),
+                "numerator_denominator_sum": exact(
+                    Fraction(y) * Fraction(x) for y, x in zip(num, den, strict=True)
                 ),
             }
         )
