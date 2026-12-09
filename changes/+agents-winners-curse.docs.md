@@ -1,0 +1,1 @@
+A new paragraph in `docs/agents.md` on the winner's curse: an agent that keeps shipping the best arm overstates its cumulative gain, and how to guard against it with a ROPE, confirmation runs and a holdout.
