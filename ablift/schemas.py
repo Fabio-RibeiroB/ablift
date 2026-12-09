@@ -256,7 +256,8 @@ def _sequential_state_settings_schema() -> dict[str, Any]:
                 "description": (
                     "The e-value each treatment's verdict was decided on: the running max "
                     "under running_max, unless the estimate changed sign since its first "
-                    "significant look; this look's e_value otherwise."
+                    "significant look or since the look the running max came from; this "
+                    "look's e_value otherwise."
                 ),
             },
             "running_intervals": {

@@ -422,13 +422,15 @@ class LookHistory:
             and look["comparisons"][treatment]["sequential_tau"] == tau
         ]
 
-    def _running_max(self, comp: ComparisonResult) -> tuple[float, int]:
-        """The running max e-value of ``comp``'s treatment and the look it was reached at."""
+    def _running_max(self, comp: ComparisonResult) -> tuple[float, int, int]:
+        """The running max e-value of ``comp``'s treatment, the look it was reached at, and
+        the sign of that look's ``absolute_lift``."""
         best, at = float(comp.e_value or 0.0), self.look_number
+        sign = _sign(comp.absolute_lift)
         for number, record in self._counted_looks(comp.treatment):
             if record["e_value"] > best:
-                best, at = record["e_value"], number
-        return best, at
+                best, at, sign = record["e_value"], number, _sign(record["absolute_lift"])
+        return best, at, sign
 
     def running_max_e_values(self, comparisons: list[ComparisonResult]) -> dict[str, float]:
         """``max_{s <= t} E_s`` per treatment over the counted earlier looks and this one."""
@@ -468,16 +470,19 @@ class LookHistory:
 
         Under a sticky stopping rule, each treatment's running maximum: a threshold crossed at
         an earlier look stays crossed. Not once the estimate has changed sign since the first
-        significant look, where this look's e-value is used instead (never less conservative).
+        significant look, or since the look the running max came from (which may not have been
+        significant: under holm a threshold can fall at a later look when another treatment
+        crosses), where this look's e-value is used instead (never less conservative).
         """
         if self.stopping_rule(correction, len(comparisons)) != "running_max":
             return None
-        running = self.running_max_e_values(comparisons)
         out = {}
         for comp in comparisons:
+            best, _, best_sign = self._running_max(comp)
+            sign = _sign(comp.absolute_lift)
             direction = self._first_significant_direction(comp.treatment)
-            flipped = direction is not None and _sign(comp.absolute_lift) != direction
-            out[comp.treatment] = float(comp.e_value or 0.0) if flipped else running[comp.treatment]
+            flipped = sign != best_sign or (direction is not None and sign != direction)
+            out[comp.treatment] = float(comp.e_value or 0.0) if flipped else best
         return out
 
     def _first_significant_direction(self, treatment: str) -> int | None:
