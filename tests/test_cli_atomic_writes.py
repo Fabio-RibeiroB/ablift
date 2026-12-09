@@ -236,3 +236,58 @@ def test_lone_surrogate_in_a_variant_name_is_escaped_in_the_report(tmp_path: Pat
     assert result.exit_code == 0, result.output
     assert "`b\\ud800`" in report.read_text(encoding="utf-8")
     assert '"b\\ud800"' in out.read_text(encoding="utf-8")
+
+
+def _deny_replace(monkeypatch: pytest.MonkeyPatch, target: Path, times: int) -> list[Path]:
+    """Make ``os.replace`` onto ``target`` fail like a Windows sharing denial ``times`` times."""
+    real_replace = os.replace
+    attempts: list[Path] = []
+
+    def replace(src, dst):
+        if Path(dst) == target:
+            attempts.append(Path(dst))
+            if len(attempts) <= times:
+                raise PermissionError(errno.EACCES, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(cli_module.os, "replace", replace)
+    monkeypatch.setattr(cli_module.time, "sleep", lambda _seconds: None)
+    return attempts
+
+
+def test_windows_replace_denied_by_a_brief_handle_is_retried(tmp_path, monkeypatch) -> None:
+    # #377: an antivirus scan or indexer holding the file for a moment must not fail the write.
+    out = existing(tmp_path / "out.json")
+    monkeypatch.setattr(cli_module.sys, "platform", "win32")
+    attempts = _deny_replace(monkeypatch, out, times=2)
+
+    result = invoke([*POWER, "--output", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert len(attempts) == 3
+    assert json.loads(out.read_text(encoding="utf-8"))["schema_version"]
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_windows_replace_that_stays_denied_fails_cleanly(tmp_path, monkeypatch) -> None:
+    out = existing(tmp_path / "out.json")
+    monkeypatch.setattr(cli_module.sys, "platform", "win32")
+    attempts = _deny_replace(monkeypatch, out, times=10_000)
+
+    result = invoke([*POWER, "--output", str(out)])
+
+    assert_write_error(result, out, "Access is denied")
+    assert 1 < len(attempts) < 100
+    assert out.read_bytes() == OLD
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_replace_denied_off_windows_is_not_retried(tmp_path, monkeypatch) -> None:
+    out = existing(tmp_path / "out.json")
+    monkeypatch.setattr(cli_module.sys, "platform", "linux")
+    attempts = _deny_replace(monkeypatch, out, times=10_000)
+
+    result = invoke([*POWER, "--output", str(out)])
+
+    assert_write_error(result, out, "Access is denied")
+    assert len(attempts) == 1
