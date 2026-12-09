@@ -29,6 +29,10 @@ class VariantInput:
     # Centred sum of squared revenue, set only from raw rows (``RowArpuMomentsPayload``), never
     # from JSON: ``revenue_sum_squares`` cannot resolve it when values sit far from zero.
     revenue_centred_ss: float | None = None
+    # Centred ratio sums ``(s_yy, s_xx, s_xy)`` of numerator and denominator, set only from raw
+    # rows (``RowRatioMomentsPayload``), never from JSON: the raw sums cannot resolve them when
+    # values sit far from zero (issue #402).
+    ratio_centred_sums: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -157,6 +161,19 @@ class RowArpuMomentsPayload:
 
     arms: dict[str, float]
     strata: dict[str, dict[str, float]]
+
+
+@dataclass(frozen=True)
+class RowRatioMomentsPayload:
+    """Internal carrier for each arm's centred ratio sums, computed from raw rows.
+
+    Instantiated only by row-level connectors, never by JSON deserialization. ``arms`` maps a
+    variant name to its ``(s_yy, s_xx, s_xy)`` centred sums of squares and cross products of
+    numerator and denominator; ``strata`` maps a stratum name to the same.
+    """
+
+    arms: dict[str, tuple[float, float, float]]
+    strata: dict[str, dict[str, tuple[float, float, float]]]
 
 
 @dataclass

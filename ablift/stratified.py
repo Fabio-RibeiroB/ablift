@@ -50,7 +50,7 @@ from .stats import (
     e_bh_adjusted_p_values,
     e_value_threshold,
     normal_two_sided_p,
-    validate_ratio_aggregates,
+    ratio_centred_sums,
 )
 
 
@@ -92,15 +92,7 @@ def _combined_stratified_ratio_mean_and_var(
         if n <= 1:
             stratum_covs.append((w_s, n, 0.0, 0.0, 0.0))
         else:
-            s_yy, s_xx, s_xy = validate_ratio_aggregates(
-                n,
-                num_sum,
-                float(v.numerator_sum_squares or 0.0),
-                den_sum,
-                float(v.denominator_sum_squares or 0.0),
-                float(v.numerator_denominator_sum or 0.0),
-                label=f"Variant '{v.name}'",
-            )
+            s_yy, s_xx, s_xy = ratio_centred_sums(v, label=f"Variant '{v.name}'")
             dof = n - 1
             stratum_covs.append((w_s, n, s_yy / dof, s_xx / dof, s_xy / dof))
     r_strat = x_bar_strat / d_bar_strat
