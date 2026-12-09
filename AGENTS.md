@@ -61,7 +61,7 @@ Always use `uv` for Python commands.
 - Never skip git hooks with `--no-verify`.
 - Open a draft PR with your first commit, warn other T3 threads before merging a breaking change, and never merge another thread's PR.
 - `main` merges through GitHub's merge queue. Maintainers queue a reviewed PR with `gh pr merge <pr> --match-head-commit <reviewed-sha>`, which refuses if the PR changed since review. The queue sets the merge method, so pass no `--squash`. The queue tests each PR on top of main and the PRs ahead of it, squash-merges it if CI passes, and drops it otherwise. A PR does not need "Update branch" first.
-- Keep edits to `ablift/cli.py`, `ablift/engine.py`, and `ablift/schemas.py` small and rebase right before merging.
+- Keep edits to `ablift/cli.py`, `ablift/engine.py`, and `ablift/schemas.py` small.
 </important>
 
 <important if="you are modifying statistical formulas, priors, sequential tests, or numerical edge cases">
