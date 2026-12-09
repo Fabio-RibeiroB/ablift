@@ -120,6 +120,8 @@ def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
     Reject H0 when this exceeds 1/alpha.
     tau is the prior standard deviation on the effect size (mixing parameter).
     """
+    if math.isnan(delta_hat):
+        return math.nan
     if se <= 0 or tau <= 0:
         return 1.0
     # sqrt(v / (v + t2)) * exp(d^2 t2 / (2 v (v + t2))) with v = se^2 and t2 = tau^2 is
@@ -131,19 +133,18 @@ def msprt_statistic(delta_hat: float, se: float, tau: float) -> float:
     if not math.isfinite(a):
         # |d| / se overflowed: in logs, a is either beyond the cap or a product of extremes.
         log_a = math.log(abs(delta_hat)) + math.log(tau) - math.log(se) - math.log(h)
-        a = math.inf if log_a > _LOG_SQRT_1400 else math.exp(log_a)
-    exponent = 0.5 * a * a if a < _SQRT_1400 else _MAX_EXPONENT
+        a = math.exp(min(log_a, _MAX_EXPONENT))
+    exponent = 0.5 * a * a
     shrink = se / h
-    if shrink >= sys.float_info.min:
+    if exponent < _MAX_EXPONENT and shrink >= sys.float_info.min:
         return shrink * math.exp(exponent)
-    # se is negligible next to tau: shrink has underflowed, but exp(exponent) may restore it.
-    return math.exp(math.log(se) - math.log(h) + exponent)
+    # The exponent is past the cap or shrink has underflowed: cap the whole log, since a tiny
+    # shrink can pull a huge exponent back below the cap.
+    return math.exp(min(math.log(se) - math.log(h) + exponent, _MAX_EXPONENT))
 
 
-# exp(700) is close to the largest double; the mSPRT exponent is capped there.
+# exp(700) is close to the largest double; the log of the mSPRT statistic is capped there.
 _MAX_EXPONENT = 700.0
-_SQRT_1400 = math.sqrt(2.0 * _MAX_EXPONENT)
-_LOG_SQRT_1400 = math.log(_SQRT_1400)
 
 
 def always_valid_ci_margin(se: float, tau: float, alpha: float) -> float:
@@ -607,20 +608,19 @@ def sequential_conversion_se(x1: int, n1: int, x2: int, n2: int) -> float:
 
 
 def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, float, float]:
-    p1 = x1 / n1
-    p2 = x2 / n2
-
-    pooled = (x1 + x2) / (n1 + n2)
-    var = pooled * (1 - pooled) * (1 / n1 + 1 / n2)
+    # Rates and their complements come from integer counts: 1 - x / n in floats cancels near
+    # 100% conversion, and p2 - p1 cancels when both rates are close.
+    n = n1 + n2
+    var = ((x1 + x2) / n) * ((n - x1 - x2) / n) * (1 / n1 + 1 / n2)
     if var == 0.0:
         # Both arms at 0% or both at 100%: identical rates, no evidence of a difference.
         return 1.0, 0.0, 0.0
     se = math.sqrt(var)
 
-    z = (p2 - p1) / se
+    z = ((x2 * n1 - x1 * n2) / (n1 * n2)) / se
     p_value = normal_two_sided_p(z)
 
-    unpooled_se = math.sqrt((p1 * (1 - p1) / n1) + (p2 * (1 - p2) / n2))
+    unpooled_se = math.sqrt((x1 / n1) * ((n1 - x1) / n1) / n1 + (x2 / n2) * ((n2 - x2) / n2) / n2)
 
     return p_value, z, unpooled_se
 
@@ -715,9 +715,11 @@ def student_t_two_sided_p(t_stat: float, df: float) -> float:
     ``df = inf``) and any ``t_stat``: it tends to 1 as ``t_stat -> 0`` and to 0 (underflowing
     to 0.0 below the smallest double) as ``|t_stat| -> inf``.
     """
+    if math.isnan(t_stat) or math.isnan(df):
+        return math.nan
     if df <= 0:
         return 1.0
-    if not math.isfinite(t_stat):
+    if math.isinf(t_stat):
         return 0.0
     t = abs(t_stat)
     if t == 0.0:
@@ -762,6 +764,8 @@ def student_t_ppf(q: float, df: float) -> float:
     """Quantile (inverse CDF) of Student's t distribution at probability ``q``."""
     if not (0.0 < q < 1.0):
         raise ValueError(f"Probability q must be in (0, 1), got {q!r}.")
+    if not df > 0.0:
+        raise ValueError(f"Degrees of freedom df must be positive, got {df!r}.")
     if q == 0.5:
         return 0.0
     if q < 0.5:
@@ -1090,5 +1094,5 @@ def _default_tau_is_pinnable(
 def _is_sparse_table(control: VariantInput, treatment: VariantInput) -> bool:
     """True when any expected 2x2 cell under the pooled null is below 5."""
     n1, n2 = control.visitors, treatment.visitors
-    pooled = (control.conversions + treatment.conversions) / (n1 + n2)
-    return min(n1, n2) * min(pooled, 1.0 - pooled) < 5.0
+    successes = control.conversions + treatment.conversions
+    return min(n1, n2) * min(successes, n1 + n2 - successes) / (n1 + n2) < 5.0
