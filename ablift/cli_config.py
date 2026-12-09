@@ -129,13 +129,6 @@ _EXCLUSIVE_PAIRS = {
 
 
 def _fold_decision_thresholds(layers: list[dict[str, Any]], method: str) -> list[dict[str, Any]]:
-    """Each layer's legacy ``decision_thresholds`` as part of its ``decision_policy``.
-
-    Merged as separate keys, any ``decision_policy`` replaced every ``decision_thresholds``
-    field, whichever layer set it. Folded per layer, a higher layer overrides only the fields
-    it sets. Only Bayesian runs read the alias, and a run with no ``decision_policy`` keeps
-    it, so ``source`` still names it.
-    """
     if method != "bayesian" or not any(
         isinstance(layer.get("decision_policy"), dict) for layer in layers
     ):

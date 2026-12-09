@@ -106,12 +106,6 @@ if __name__ == "__main__":
 
 
 class DecisionThresholdLayerTests(unittest.TestCase):
-    """Legacy ``decision_thresholds`` and ``decision_policy`` merge as one setting (#403).
-
-    Each layer (``[tool.ablift]``, the input file, CLI flags) overrides only the threshold
-    fields it sets, whichever spelling it uses.
-    """
-
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
