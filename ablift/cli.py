@@ -11,6 +11,7 @@ import os
 import re
 import stat
 import sys
+import time
 from collections.abc import Container, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict
@@ -148,12 +149,28 @@ def _write_outputs(
                     target.write_text(content, encoding="utf-8")
             for path, tmp, target in staged:
                 with _write_errors(path):
-                    os.replace(tmp, target)
+                    _replace(tmp, target)
     finally:
         for _, tmp, _ in staged:
             tmp.unlink(missing_ok=True)
     for content in to_stdout:
         click.echo(content, nl=False)
+
+
+# Windows denies a replace while another process holds the target open, as an antivirus scan
+# or the search indexer briefly does with a file just written. Retry for about a second.
+_REPLACE_RETRY_DELAYS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.4)
+
+
+def _replace(tmp: Path, target: Path) -> None:
+    """``os.replace``, retried on Windows while a brief open handle denies it."""
+    for delay in _REPLACE_RETRY_DELAYS if sys.platform == "win32" else ():
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(tmp, target)
 
 
 def _reject_path_clashes(paths: list[tuple[str, str | None]], *, reads_config: bool) -> None:
