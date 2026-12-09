@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,7 @@ def _region(i: int) -> str:
 
 
 def _rows(
-    arms: dict[str, tuple[list[int], list[int]]], *, strata: bool = False
+    arms: Mapping[str, tuple[Sequence[float], Sequence[float]]], *, strata: bool = False
 ) -> list[dict[str, Any]]:
     rows = []
     for name, (num, den) in arms.items():
@@ -66,19 +67,19 @@ def _run(rows: list[dict[str, Any]], method: str, **defaults: Any) -> dict[str, 
     return analyze(parse_payload(payload)).to_dict()
 
 
-def _centred(num: list[float], den: list[float]) -> tuple[Fraction, ...]:
+def _centred(num_values: Sequence[float], den_values: Sequence[float]) -> tuple[Fraction, ...]:
     """Exact ``(n, y_bar, x_bar, s_yy, s_xx, s_xy)`` of one arm's float64 values."""
-    n = len(num)
-    num = [Fraction(y) for y in num]
-    den = [Fraction(x) for x in den]
-    y_bar, x_bar = Fraction(sum(num), n), Fraction(sum(den), n)
+    n = len(num_values)
+    num = [Fraction.from_float(y) for y in num_values]
+    den = [Fraction.from_float(x) for x in den_values]
+    y_bar, x_bar = sum(num, Fraction(0)) / n, sum(den, Fraction(0)) / n
     s_yy = sum((y - y_bar) ** 2 for y in num)
     s_xx = sum((x - x_bar) ** 2 for x in den)
     s_xy = sum((y - y_bar) * (x - x_bar) for y, x in zip(num, den, strict=True))
     return Fraction(n), y_bar, x_bar, Fraction(s_yy), Fraction(s_xx), Fraction(s_xy)
 
 
-def _delta(num: list[float], den: list[float]) -> tuple[Fraction, Fraction]:
+def _delta(num: Sequence[float], den: Sequence[float]) -> tuple[Fraction, Fraction]:
     """Exact ratio and Delta-method variance ``(s_Y^2 - 2R s_XY + R^2 s_X^2) / (n X_bar^2)``."""
     n, y_bar, x_bar, s_yy, s_xx, s_xy = _centred(num, den)
     ratio = y_bar / x_bar
