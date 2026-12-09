@@ -101,10 +101,6 @@ class ProjectConfigTests(unittest.TestCase):
         self.assertIsNone(settings["config_source"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DecisionThresholdLayerTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -161,3 +157,17 @@ class DecisionThresholdLayerTests(unittest.TestCase):
         )
         self.write_json(decision_thresholds={"max_expected_loss": 1e-5})
         self.assertFalse(self.policy("in.json", "--method", "fixed")["enabled"])
+
+    def test_unknown_threshold_field_is_an_error_when_a_policy_is_set(self):
+        (self.dir / "pyproject.toml").write_text(
+            "[tool.ablift.decision_policy]\nbayes_prob_beats_control = 0.9\n", encoding="utf-8"
+        )
+        self.write_json(decision_thresholds={"enabled": False, "max_expected_loss": 1e-5})
+        with chdir(self.dir):
+            result = CliRunner().invoke(cli, ["analyze", "in.json"])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("Unknown decision_thresholds field(s): enabled", result.output)
+
+
+if __name__ == "__main__":
+    unittest.main()

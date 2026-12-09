@@ -135,11 +135,14 @@ def _fold_decision_thresholds(layers: list[dict[str, Any]], method: str) -> list
     )
     if alias_ignored or no_policy_to_merge_into:
         return layers
+    from .parsing import check_threshold_fields
+
     folded = []
     for layer in layers:
         thresholds = layer.get("decision_thresholds")
         policy = layer.get("decision_policy")
         if isinstance(thresholds, dict) and (policy is None or isinstance(policy, dict)):
+            check_threshold_fields(thresholds)
             layer = {k: v for k, v in layer.items() if k != "decision_thresholds"}
             layer["decision_policy"] = _deep_merge({"enabled": True, **thresholds}, policy or {})
         folded.append(layer)
