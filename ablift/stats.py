@@ -862,22 +862,36 @@ def check_arpu_precision(control: VariantInput, treatment: VariantInput, label: 
 
 
 def _hidden_ratio_variance(v: VariantInput) -> float:
-    """Delta-method variance a ratio arm's raw sums cannot resolve, from float64 rounding.
+    """Delta-method variance a ratio arm's raw sums may hide or add through float64 rounding.
 
-    Each centred sum ``sum_sq - sum**2 / n`` is uncertain by ``_ZERO_VARIANCE_ULPS`` ulps of the
-    raw sums it cancels, as in :func:`_hidden_arpu_variance`; the bound carries those through
-    the Delta-method spread. Zero for row-level arms, whose sums were centred exactly.
+    Each centred sum ``sum_sq - sum**2 / n`` is uncertain by the rounding of the raw sums it
+    cancels: about ``sqrt(n)`` ulps for ``n`` values added one at a time (a SQL ``SUM``), the
+    spread of ``n`` independent roundings. The worst case of :func:`_centred_sums`, ``2n`` ulps,
+    would reject exact sums over a billion users. Digits dropped on export are not covered. A
+    centred sum counts only when that uncertainty exceeds
+    ``_HIDDEN_SE_FRACTION`` of the sum itself (of ``sqrt(s_yy * s_xx)`` for the cross product):
+    the cancellation of a large offset. Well-resolved sums whose Delta-method spread cancels
+    (a numerator proportional to the denominator) carry real zero variance and add nothing.
+    Zero for row-level arms, whose sums were centred exactly.
     """
     n = v.visitors
     if v.ratio_centred_sums is not None or n <= 1:
         return 0.0
     num_sum, num_sq, den_sum, den_sq, _ = _ratio_sums(v)
-    y_scale = max(abs(num_sq), num_sum * (num_sum / n))
-    x_scale = max(abs(den_sq), den_sum * (den_sum / n))
+    s_yy, s_xx, _ = ratio_centred_sums(v, label=f"Variant {v.name!r}")
+    ulps = (math.sqrt(n) + _CONSISTENCY_ULPS) * _EPS
+    err_y = ulps * max(abs(num_sq), num_sum * (num_sum / n))
+    err_x = ulps * max(abs(den_sq), den_sum * (den_sum / n))
+    err_xy = math.sqrt(err_y) * math.sqrt(err_x)
     ratio = abs(num_sum / den_sum)
-    ulps = _ZERO_VARIANCE_ULPS * _EPS
-    spread = ulps * (
-        y_scale + 2.0 * ratio * math.sqrt(y_scale) * math.sqrt(x_scale) + ratio * ratio * x_scale
+
+    def unresolved(err: float, centred: float) -> float:
+        return err if err > _HIDDEN_SE_FRACTION * centred else 0.0
+
+    spread = (
+        unresolved(err_y, s_yy)
+        + 2.0 * ratio * unresolved(err_xy, math.sqrt(s_yy) * math.sqrt(s_xx))
+        + ratio * ratio * unresolved(err_x, s_xx)
     )
     return spread / (n - 1) / den_sum * n / den_sum
 
@@ -888,8 +902,8 @@ def check_ratio_precision(control: VariantInput, treatment: VariantInput, label:
     Numerators and denominators far from zero with a small spread (``1e9 + {0, 1}``) leave
     centred sums far below the rounding error of the raw sums of squares and cross products.
     Read from those sums, the Delta-method variance came out zero (p = 0 with a zero-width
-    interval) or many times too large. The rule matches :func:`check_arpu_precision`: reject
-    when the variance rounding may hide or add would move the standard error by more than
+    interval) or many times too large. As in :func:`check_arpu_precision`, reject when the
+    variance rounding may hide or add would move the standard error by more than
     ``_HIDDEN_SE_FRACTION`` of the larger of that standard error and the difference.
     """
     hidden = _hidden_ratio_variance(control) + _hidden_ratio_variance(treatment)

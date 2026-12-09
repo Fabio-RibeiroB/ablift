@@ -66,9 +66,11 @@ def _run(rows: list[dict[str, Any]], method: str, **defaults: Any) -> dict[str, 
     return analyze(parse_payload(payload)).to_dict()
 
 
-def _centred(num: list[int], den: list[int]) -> tuple[Fraction, ...]:
-    """Exact ``(n, y_bar, x_bar, s_yy, s_xx, s_xy)`` of one arm."""
+def _centred(num: list[float], den: list[float]) -> tuple[Fraction, ...]:
+    """Exact ``(n, y_bar, x_bar, s_yy, s_xx, s_xy)`` of one arm's float64 values."""
     n = len(num)
+    num = [Fraction(y) for y in num]
+    den = [Fraction(x) for x in den]
     y_bar, x_bar = Fraction(sum(num), n), Fraction(sum(den), n)
     s_yy = sum((y - y_bar) ** 2 for y in num)
     s_xx = sum((x - x_bar) ** 2 for x in den)
@@ -76,7 +78,7 @@ def _centred(num: list[int], den: list[int]) -> tuple[Fraction, ...]:
     return Fraction(n), y_bar, x_bar, Fraction(s_yy), Fraction(s_xx), Fraction(s_xy)
 
 
-def _delta(num: list[int], den: list[int]) -> tuple[Fraction, Fraction]:
+def _delta(num: list[float], den: list[float]) -> tuple[Fraction, Fraction]:
     """Exact ratio and Delta-method variance ``(s_Y^2 - 2R s_XY + R^2 s_X^2) / (n X_bar^2)``."""
     n, y_bar, x_bar, s_yy, s_xx, s_xy = _centred(num, den)
     ratio = y_bar / x_bar
@@ -107,6 +109,23 @@ def test_row_level_fixed_matches_exact_delta_method(offset: int, n: int) -> None
     assert comp["ci_high"] == pytest.approx(high, abs=tol)
     assert comp["ci_high"] - comp["ci_low"] == pytest.approx(high - low, rel=1e-6)
     assert comp["p_value"] == pytest.approx(p, rel=1e-5, abs=1e-9)
+
+
+def test_real_spread_far_from_one_matches_exact_delta_method() -> None:
+    # Revenue near 3e9 over order counts near 1e6: a ratio near 3000 with real spread.
+    rng = np.random.default_rng(7)
+    arms = {
+        name: (
+            [float(v) for v in 3e9 + rng.lognormal(3.0 + 0.05 * k, 1.0, 3000)],
+            [float(v) for v in 1e6 + rng.poisson(4.0, 3000)],
+        )
+        for k, name in enumerate(ARM_NAMES)
+    }
+    comp = _run(_rows(arms), "fixed")["comparisons"][0]
+    diff, p, low, high = _z_reference(_delta(*arms["control"]), _delta(*arms["treatment"]))
+    assert comp["absolute_lift"] == pytest.approx(diff, rel=1e-6)
+    assert comp["ci_high"] - comp["ci_low"] == pytest.approx(high - low, rel=1e-6)
+    assert comp["p_value"] == pytest.approx(p, rel=1e-5)
 
 
 def test_issue_402_aa_is_not_a_false_positive() -> None:
@@ -179,7 +198,7 @@ def test_stratified_row_level_matches_exact_delta_method() -> None:
     assert overall["p_value"] == pytest.approx(p, rel=1e-4, abs=1e-9)
 
 
-def _aggregated(arms: dict[str, tuple[list[int], list[int]]]) -> dict[str, Any]:
+def _aggregated(arms: dict[str, tuple[list[Any], list[Any]]]) -> dict[str, Any]:
     """The five ratio sums of each arm, rounded to float64 as a warehouse would export them."""
     variants = []
     for name, (num, den) in arms.items():
@@ -218,6 +237,49 @@ def test_aggregated_sums_at_a_small_offset_are_accepted() -> None:
     comp = analyze(parse_payload({**_aggregated(arms), "method": "fixed"})).comparisons[0]
     _, p, _, _ = _z_reference(_delta(*arms["control"]), _delta(*arms["treatment"]))
     assert comp.p_value == pytest.approx(p, rel=1e-6)
+
+
+@pytest.mark.parametrize("price", [1.0, 9.99])
+def test_proportional_sums_are_accepted(price: float) -> None:
+    # Numerator = price x denominator in every unit: real spread, but the Delta-method spread is
+    # exactly zero. The sums resolve it, so the arms are equal with no uncertainty.
+    rng = np.random.default_rng(3)
+    arms = {}
+    for name in ARM_NAMES:
+        den = [float(v) for v in rng.poisson(4.0, 5000) + 1]
+        arms[name] = ([price * x for x in den], den)
+    payload = _aggregated(arms)
+    comp = analyze(parse_payload({**payload, "method": "fixed"})).comparisons[0]
+    assert comp.significant is False
+
+
+def test_sums_added_in_row_order_at_large_n_are_rejected() -> None:
+    # A SQL SUM adds row by row: at 1e6 rows near 1.3e5 the sums of squares carry about 2n ulps,
+    # enough to move the standard error by tens of percent.
+    rng = np.random.default_rng(11)
+    variants = []
+    for name in ARM_NAMES:
+        num = 1.3e5 + rng.binomial(1, 0.5, 10**6).astype(float)
+        den = 1.3e5 + rng.binomial(1, 0.5, 10**6).astype(float)
+
+        def in_order(values: np.ndarray) -> float:
+            return float(np.cumsum(values)[-1])
+
+        variants.append(
+            {
+                "name": name,
+                "is_control": name == "control",
+                "visitors": num.size,
+                "numerator_sum": in_order(num),
+                "numerator_sum_squares": in_order(num * num),
+                "denominator_sum": in_order(den),
+                "denominator_sum_squares": in_order(den * den),
+                "numerator_denominator_sum": in_order(num * den),
+            }
+        )
+    payload = {"experiment_name": "in-order", "primary_metric": "ratio", "method": "fixed"}
+    with pytest.raises(ValueError, match="ratio sums cannot resolve"):
+        analyze(parse_payload({**payload, "variants": variants}))
 
 
 def test_constant_arms_at_different_ratios_are_accepted() -> None:
