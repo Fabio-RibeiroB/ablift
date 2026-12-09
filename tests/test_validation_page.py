@@ -1,0 +1,174 @@
+"""docs/validation.md (issue #373): its counts, its claims, and that they still reproduce.
+
+The fast tests read the counts embedded in the page. The slow ones rerun every (row, part)
+with ``scripts/make_validation_page.py`` and compare the counts exactly, so a change that
+moves a number must regenerate the page in the same diff.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import sys
+import zlib
+from pathlib import Path
+from statistics import NormalDist
+from typing import Any
+
+import numpy as np
+import pytest
+from scipy import stats
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import make_validation_page as page  # noqa: E402
+
+TEXT = page.PAGE.read_text(encoding="utf-8")
+DATA: dict[str, Any] = page.load(TEXT)
+COUNTS: dict[str, dict[str, dict[str, int]]] = DATA["rows"]
+
+CALIBRATED = [r for r in page.ROWS if r.method in {"fixed", "sequential", "group-sequential"}]
+CALIBRATED = [r for r in CALIBRATED if not (r.table == 2 and r.method == "fixed")]
+MISUSE = [r for r in page.ROWS if r.table == 2 and r.method in {"fixed", "bayesian"}]
+
+
+def _se(p: float, runs: int) -> float:
+    return math.sqrt(p * (1.0 - p) / runs)
+
+
+# --- Fast: the page and its rows -------------------------------------------------------------
+
+
+def test_page_is_rendered_from_its_counts() -> None:
+    assert page.render(DATA) == TEXT, "regenerate: uv run python scripts/make_validation_page.py"
+
+
+def test_page_rows_follow_the_scenario_list_in_order() -> None:
+    one_look = [(r.scenario, r.method) for r in page.ROWS if r.table == 1]
+    assert one_look == [(s, m) for s in page.SCENARIOS for m in ("fixed", "sequential", "bayesian")]
+    many = [(r.scenario, r.method) for r in page.ROWS if r.table == 2]
+    methods = ("fixed", "bayesian", "sequential", "group-sequential")
+    assert many == [(s, m) for s in ("conv-5", "revenue-heavy") for m in methods]
+    table_rows = re.findall(r"^\| `([\w-]+)` \| ([^|]+) \|", TEXT, re.M)
+    assert table_rows == [(r.scenario, r.label) for r in page.ROWS]
+    assert sorted(COUNTS) == sorted(r.id for r in page.ROWS)
+    assert {rid: sorted(parts) for rid, parts in COUNTS.items()} == {
+        r.id: [str(p) for p in r.parts] for r in page.ROWS
+    }
+
+
+def test_seeds_depend_only_on_the_scenario_and_part() -> None:
+    for scenario in page.SCENARIOS:
+        for part in (0, 1):
+            assert page.seed_sequence(scenario, part) == [
+                page.BASE,
+                zlib.crc32(scenario.encode()),
+                part,
+            ]
+    seeds = {tuple(page.seed_sequence(s, p)) for s in page.SCENARIOS for p in (0, 1)}
+    assert len(seeds) == 2 * len(page.SCENARIOS)
+    posterior = {
+        page.posterior_seed(s, p, run) for s in page.SCENARIOS for p in (0, 1) for run in range(10)
+    }
+    assert len(posterior) == 2 * len(page.SCENARIOS) * 10
+
+
+def test_every_method_sees_the_same_experiments() -> None:
+    # The one-look fixed row and the 20-look fixed row analyse the same first 1,000
+    # experiments, so the 20-look row's last look reproduces the one-look verdicts. A run
+    # flagged at its last look is flagged at some look, so the misuse row counts at least as
+    # many false positives as the one-look row over its first 1,000 runs.
+    first = page.simulate("one-look/conv-5/fixed", 0, runs=200)
+    many = page.simulate(f"{page.LOOKS}-looks/conv-5/fixed", 0, runs=200)
+    assert first["false_positives"] <= many["false_positives"]
+
+
+def test_run_counts_match_the_spec() -> None:
+    for row in page.ROWS:
+        expected = 1_000 if row.method == "bayesian" or row.table == 2 else 2_000
+        assert row.runs == expected
+        assert all(c["runs"] == expected for c in COUNTS[row.id].values())
+
+
+# --- Fast: the claims ---------------------------------------------------------------------------
+
+
+def _claim_cases() -> list[Any]:
+    cases = []
+    for row in CALIBRATED:
+        kinds = ["fp"]
+        if "1" in COUNTS[row.id]:
+            kinds += [k for k in ("abs", "rel") if f"{k}_covered" in COUNTS[row.id]["1"]]
+        for kind in kinds:
+            cases.append(pytest.param(row.id, kind, id=f"{row.id}-{kind}"))
+    return cases
+
+
+@pytest.mark.parametrize(("row_id", "kind"), _claim_cases())
+def test_calibrated_rows_meet_their_claims(row_id: str, kind: str) -> None:
+    """At most 5% false positives and at least 95% coverage, within 3 SE of the nominal rate."""
+    if kind == "fp":
+        counts = COUNTS[row_id]["0"]
+        rate = counts["false_positives"] / counts["runs"]
+        assert rate <= 0.05 + 3 * _se(0.05, counts["runs"])
+    else:
+        counts = COUNTS[row_id]["1"]
+        rate = counts[f"{kind}_covered"] / counts["runs"]
+        assert rate >= 0.95 - 3 * _se(0.05, counts["runs"])
+
+
+def test_rows_marked_approximate_are_the_rows_that_miss_a_claim() -> None:
+    lines = re.findall(r"^\| `[\w-]+` \|.*$", TEXT, re.M)
+    assert len(lines) == len(page.ROWS)
+    marked = {r.id for r, line in zip(page.ROWS, lines, strict=True) if "approximate" in line}
+    assert marked == {r.id for r in page.ROWS if page.claim_misses(r, COUNTS)}
+
+
+@pytest.mark.parametrize("row_id", [r.id for r in MISUSE])
+def test_checking_a_fixed_or_bayesian_analysis_at_every_look_inflates_false_positives(
+    row_id: str,
+) -> None:
+    counts = COUNTS[row_id]["0"]
+    assert counts["false_positives"] / counts["runs"] >= 0.10
+
+
+def _exact_size_of_pooled_z_test(n: int, p: float, alpha: float) -> float:
+    """P(|z| >= z_crit) for the pooled two-proportion z-test, summed over a +/-9 SD grid."""
+    sd = math.sqrt(n * p * (1 - p))
+    x = np.arange(max(0, math.floor(n * p - 9 * sd)), math.ceil(n * p + 9 * sd) + 1)
+    pmf = stats.binom.pmf(x, n, p)
+    x1, x2 = np.meshgrid(x, x, indexing="ij")
+    pooled = (x1 + x2) / (2 * n)
+    z = (x2 - x1) / n / np.sqrt(pooled * (1 - pooled) * 2 / n)
+    reject = np.abs(z) >= NormalDist().inv_cdf(1 - alpha / 2)
+    return float(np.sum(np.outer(pmf, pmf) * reject))
+
+
+def test_fixed_conversion_rate_matches_the_exact_size_of_the_z_test() -> None:
+    size = _exact_size_of_pooled_z_test(10_000, 0.05, 0.05)
+    assert size == pytest.approx(0.05, abs=0.002)
+    counts = COUNTS["one-look/conv-5/fixed"]["0"]
+    rate = counts["false_positives"] / counts["runs"]
+    assert abs(rate - size) <= 3 * _se(size, counts["runs"])
+
+
+def test_fixed_checked_at_20_looks_matches_armitage_mcpherson_rowe() -> None:
+    # Armitage, McPherson & Rowe (1969): 20 looks at a nominal 5% two-sided test reject a true
+    # null about 24.8% of the time (normal data, equal increments).
+    counts = COUNTS[f"{page.LOOKS}-looks/conv-5/fixed"]["0"]
+    rate = counts["false_positives"] / counts["runs"]
+    assert abs(rate - 0.248) <= 3 * _se(0.248, counts["runs"]) + 0.02
+
+
+# --- Slow: the counts still reproduce ----------------------------------------------------------
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("row_id", "part"),
+    [pytest.param(r.id, p, id=f"{r.id}-{p}") for r in page.ROWS for p in r.parts],
+)
+def test_counts_on_the_page_reproduce(row_id: str, part: int) -> None:
+    assert page.simulate(row_id, part) == COUNTS[row_id][str(part)], (
+        "the counts moved: regenerate with uv run python scripts/make_validation_page.py --jobs 2"
+    )
