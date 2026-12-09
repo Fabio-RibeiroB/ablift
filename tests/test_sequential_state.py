@@ -819,6 +819,48 @@ class TestContradictoryTau:
             0.002,
         ]
 
+    def test_an_explicit_tau_may_pin_the_value_of_an_earlier_unpinned_look(self, tmp_path):
+        # Looks 1 and 2 are too sparse to pin their default taus (0.002, then 0.00233...).
+        # Look 3 pins 0.002 explicitly: look 3 pinned it, not look 1, so look 2 broke no pin
+        # (#401).
+        ok(run_look(tmp_path, {"control": (100, 2), "B": (100, 2)}))
+        ok(run_look(tmp_path, {"control": (150, 3), "B": (150, 4)}))
+        out = ok(
+            run_look(tmp_path, {"control": (160, 3), "B": (160, 4)}, "--sequential-tau", "0.002")
+        )
+
+        assert out["analysis_settings"]["sequential_state"]["sequential_tau_pinned"] == {"B": True}
+        state = read_state(tmp_path)
+        assert state["sequential_tau"] == {"B": 0.002}
+        assert state["sequential_tau_explicit"] == ["B"]
+        assert [look["comparisons"]["B"]["sequential_tau"] for look in state["looks"]] == [
+            0.002,
+            pytest.approx(0.0023333333333333335),
+            0.002,
+        ]
+        assert validate_json_schema(state, get_schema("sequential-state")) == []
+        # The next look reuses the pin and loads the file look 3 wrote.
+        out = ok(run_look(tmp_path, {"control": (170, 3), "B": (170, 4)}))
+        assert out["analysis_settings"]["sequential_state"]["sequential_tau"] == {"B": 0.002}
+
+    def test_an_unforced_look_after_the_last_look_with_the_pinned_tau_is_rejected(self, tmp_path):
+        # Edited: look 3 ran with another tau after look 2 pinned 0.004, and no later look
+        # ran with 0.004 again.
+        for arms in (LOOK_1, LOOK_2, LOOK_3):
+            ok(run_look(tmp_path, arms, "--sequential-tau", TAU))
+        state = read_state(tmp_path)
+        state["looks"][0]["comparisons"]["B"]["sequential_tau"] = 0.5
+        state["looks"][2]["comparisons"]["B"]["sequential_tau"] = 0.5
+        (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
+        before = (tmp_path / "exp.state.json").read_bytes()
+        assert_clean_failure(
+            run_look(tmp_path, LOOK_3),
+            1,
+            "not a usable ablift state file",
+            "looks[2].comparisons.B.sequential_tau is 0.5",
+        )
+        assert (tmp_path / "exp.state.json").read_bytes() == before
+
     def test_a_forced_look_may_change_tau(self, tmp_path):
         ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))
         ok(run_look(tmp_path, LOOK_2, "--sequential-tau", "0.01", "--force"))
