@@ -315,6 +315,7 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "priors",
         "rope",
         "relative_rope",
+        "non_inferiority_margin",
         "input_interpretation",
         "look_id",
         "covariate_names",
@@ -914,6 +915,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         priors=priors,
         rope=rope,
         relative_rope=relative_rope,
+        non_inferiority_margin=payload.get("non_inferiority_margin"),
         strata=strata,
         covariate_names=payload.get("covariate_names"),
         cross_fit_cuped=cross_fit_cuped,
@@ -1208,6 +1210,60 @@ def _validate_rope(inp: AnalysisInput) -> None:
         )
 
 
+def non_inferiority_conflict(
+    *, method: str, correction: str, strata: bool, rope: bool, cli: bool
+) -> str | None:
+    """Why a non-inferiority margin cannot run with these settings, or None when it can.
+
+    The CLI reports the reason as a usage error naming its flags (``cli=True``); the engine
+    as a ``ValueError`` naming the JSON fields. Only ``fixed`` has the test (issue #372).
+    """
+    name = "--non-inferiority-margin" if cli else "non_inferiority_margin"
+    if method != "fixed":
+        fixed, other = (
+            ("--method fixed", f"--method {method}")
+            if cli
+            else ("method 'fixed'", f"method '{method}'")
+        )
+        return (
+            f"{name} only applies to {fixed}, not {other}: the non-inferiority test is built "
+            "on the fixed-horizon interval only."
+        )
+    if strata:
+        what = "--stratum-column" if cli else "strata"
+        return f"{name} cannot be combined with {what} (stratified analysis)."
+    if correction in {"holm", "bh"}:
+        what = f"--correction {correction}" if cli else f"correction '{correction}'"
+        return (
+            f"{name} cannot be combined with {what}: its intervals are Bonferroni, so the "
+            "verdict would carry the wrong label. Use bonferroni or none."
+        )
+    if rope:
+        what = "--rope or --relative-rope" if cli else "rope or relative_rope"
+        return f"{name} cannot be combined with {what}."
+    return None
+
+
+def _validate_non_inferiority(inp: AnalysisInput) -> None:
+    margin = inp.non_inferiority_margin
+    if margin is None:
+        return
+    if not _is_finite_number(margin) or not 0.0 < margin < 1.0:
+        raise ValueError(
+            "non_inferiority_margin is a relative margin, a fraction of the control strictly "
+            f"between 0 and 1 (e.g. 0.02 for 2%), got {margin!r}."
+        )
+    conflict = non_inferiority_conflict(
+        method=inp.method,
+        correction=effective_correction(inp),
+        strata=bool(inp.strata),
+        rope=inp.rope is not None or inp.relative_rope is not None,
+        cli=False,
+    )
+    if conflict is not None:
+        raise ValueError(conflict)
+
+
 def _ordered_stratum_variants(
     primary_variants: list[VariantInput],
     stratum: StratumInput,
@@ -1418,6 +1474,7 @@ def validate_input(inp: AnalysisInput) -> None:
         raise ValueError(f"primary_metric must be {_METRICS_TEXT}.")
     _validate_priors(inp)
     _validate_rope(inp)
+    _validate_non_inferiority(inp)
 
     if inp.method == "bayesian" and inp.decision_policy.enabled:
         if inp.decision_policy.thresholds is None:
@@ -1571,6 +1628,9 @@ def compute_input_hash(inp: AnalysisInput) -> str:
         canonical_payload["secondary_correction"] = inp.secondary_correction
     if inp.quantile is not None:
         canonical_payload["quantile"] = inp.quantile
+    if inp.non_inferiority_margin is not None:
+        # Opt-in only, like secondary_correction, so runs without a margin keep their hashes.
+        canonical_payload["non_inferiority_margin"] = inp.non_inferiority_margin
     if inp.strata:
         canonical_payload["strata"] = [_hashed(s) for s in inp.strata]
     if inp.covariate_names is not None:

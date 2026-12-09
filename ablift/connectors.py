@@ -2062,6 +2062,7 @@ def _build_final_payload(
         "priors": defaults.get("priors"),
         "rope": defaults.get("rope"),
         "relative_rope": defaults.get("relative_rope"),
+        "non_inferiority_margin": defaults.get("non_inferiority_margin"),
         "expected_split": defaults.get("expected_split"),
         "look_id": defaults.get("look_id"),
         "variants": variants,

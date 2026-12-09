@@ -16,7 +16,7 @@ import numpy as np
 from .bayesian import _custom_nig_prior_dict, _reference_nig_prior_dict
 from .bayesian import sample_mean_posterior_from_moments as sample_mean_posterior_from_moments
 from .bayesian_looks import BayesianLookHistory
-from .comparison import attach_rope_status
+from .comparison import attach_non_inferiority, attach_rope_status
 from .decision import (
     _run_metric_comparisons,
     effective_expected_loss_threshold,
@@ -526,6 +526,7 @@ def _analyze(
         )
     # After the state history: a sequential or group-sequential look may replace the intervals.
     attach_rope_status(comparisons, rope=inp.rope, relative_rope=inp.relative_rope)
+    attach_non_inferiority(comparisons, inp.non_inferiority_margin)
     secondary_results = evaluate_secondary_metrics(inp)
     stratified_result = evaluate_stratified(inp) if inp.strata else None
 
@@ -748,4 +749,13 @@ def build_analysis_settings(
         run_at=None,
         rope=list(inp.rope) if inp.rope is not None else None,
         relative_rope=list(inp.relative_rope) if inp.relative_rope is not None else None,
+        non_inferiority=None
+        if inp.non_inferiority_margin is None
+        else {
+            "margin": inp.non_inferiority_margin,
+            "scale": "relative",
+            # The two-sided interval's lower bound decides, so the test is one-sided at half
+            # its alpha.
+            "one_sided_alpha": multiple_comparisons["alpha_per_comparison"] / 2.0,
+        },
     )
