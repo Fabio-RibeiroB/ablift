@@ -88,6 +88,33 @@ def test_allocate_split_matches_the_old_search_on_random_splits():
         assert allocate_split(required, proportions) == _old_allocate(required, proportions)
 
 
+def test_allocate_split_matches_the_old_search_on_small_shares_and_large_totals():
+    # Small shares and totals up to 2**32, where float quotas are least precise. The old
+    # search starts near its answer (required * smallest share is above 2), so it is quick.
+    rng = random.Random(4040)
+    for _ in range(200):
+        k = rng.randint(2, 4)
+        small = 10 ** rng.uniform(-4, -2)
+        proportions = _proportions([small] + [rng.uniform(0.5, 2.0) for _ in range(k - 1)])
+        required = rng.uniform(1e6, 4.2e9)
+        expected = _old_allocate(required, proportions)
+        assert sum(expected) < 2**32
+        assert allocate_split(required, proportions) == expected
+
+
+@pytest.mark.parametrize("weights", [[9, 1], [1, 1], [0.6, 0.3, 0.1], [1e4, 1]])
+def test_allocate_split_is_valid_across_the_exact_quota_boundary(weights):
+    proportions = _proportions(weights)
+    for required in (2**32 - 3.5, 2**32 - 0.25, 2**32 + 0.5, 2**32 + 47.3):
+        arms = allocate_split(required, proportions)
+        assert all(n >= max(2.0, required * p) for n, p in zip(arms, proportions, strict=True))
+        assert apportion_n(sum(arms), proportions) == arms
+        # Within one visitor per arm of the smallest total the shares allow.
+        assert sum(arms) <= max(math.ceil(required * p) for p in proportions) / min(
+            proportions
+        ) + len(proportions)
+
+
 @pytest.mark.parametrize(
     ("weights", "expected"),
     [
