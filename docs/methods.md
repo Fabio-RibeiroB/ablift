@@ -257,6 +257,8 @@ ablift analyze examples/checkout_test.csv --method fixed --non-inferiority-margi
 ablift duration --method fixed --baseline-rate 0.04 --relative-mde -0.02 --daily-traffic 20000
 ```
 
+The error rate at the margin and the power at a true lift of 0 are on the [validation page](validation.md#non-inferiority).
+
 ## Standalone SRM check
 
 `ablift srm` runs the same SRM check from visitor counts alone, so you don't need conversions or a full analysis input to ask "is a 50,000 vs 48,500 split a mismatch?":

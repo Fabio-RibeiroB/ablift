@@ -28,7 +28,8 @@ DATA: dict[str, Any] = page.load(TEXT)
 COUNTS: dict[str, dict[str, dict[str, int]]] = DATA["rows"]
 
 CALIBRATED = [r for r in page.ROWS if r.method in {"fixed", "sequential", "group-sequential"}]
-CALIBRATED = [r for r in CALIBRATED if not (r.table == 2 and r.method == "fixed")]
+CALIBRATED = [r for r in CALIBRATED if r.table == 1 or (r.table == 2 and r.method != "fixed")]
+NON_INFERIORITY = [r for r in page.ROWS if r.table == 3]
 MISUSE = [r for r in page.ROWS if r.table == 2 and r.method in {"fixed", "bayesian"}]
 
 
@@ -49,6 +50,8 @@ def test_page_rows_follow_the_scenario_list_in_order() -> None:
     many = [(r.scenario, r.method) for r in page.ROWS if r.table == 2]
     methods = ("fixed", "bayesian", "sequential", "group-sequential")
     assert many == [(s, m) for s in ("conv-5", "revenue-heavy") for m in methods]
+    non_inferiority = [(r.scenario, r.method, r.margin) for r in NON_INFERIORITY]
+    assert non_inferiority == [(s, "fixed", m) for s, m in page.NON_INFERIORITY_MARGINS.items()]
     table_rows = re.findall(r"^\| `([\w-]+)` \| ([^|]+) \|", TEXT, re.M)
     assert table_rows == [(r.scenario, r.label) for r in page.ROWS]
     assert sorted(COUNTS) == sorted(r.id for r in page.ROWS)
@@ -122,6 +125,15 @@ def test_rows_marked_approximate_are_the_rows_that_miss_a_claim() -> None:
     assert len(lines) == len(page.ROWS)
     marked = {r.id for r, line in zip(page.ROWS, lines, strict=True) if "approximate" in line}
     assert marked == {r.id for r in page.ROWS if page.claim_misses(r, COUNTS)}
+
+
+@pytest.mark.parametrize("row_id", [r.id for r in NON_INFERIORITY])
+def test_non_inferiority_rows_pass_at_the_margin_at_most_alpha_over_2(row_id: str) -> None:
+    """A treatment exactly the margin worse is called non-inferior at most 2.5% of the time,
+    within 3 SE."""
+    counts = COUNTS[row_id]["2"]
+    rate = counts["non_inferior"] / counts["runs"]
+    assert rate <= 0.025 + 3 * _se(0.025, counts["runs"])
 
 
 @pytest.mark.parametrize("row_id", [r.id for r in MISUSE])

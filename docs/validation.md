@@ -62,9 +62,24 @@ Each run is analysed at 20 equally spaced looks on the same growing data. A fals
 | `revenue-heavy` | sequential | 1,000 | 0 (0.0% ± 0.0) | not run | not run | not run | meets claim |
 | `revenue-heavy` | group-sequential, 20 planned O'Brien-Fleming looks | 1,000 | 43 (4.3% ± 0.6) | not run | not run | not run | meets claim |
 
+## Non-inferiority
+
+Each run is analysed once with `--method fixed --non-inferiority-margin M`, which calls the treatment non-inferior when the lower bound of its 95% relative interval is above `-M`: a one-sided test at 2.5% ([Non-inferiority margin](methods.md#non-inferiority-margin)). Each row runs 2,000 experiments per set:
+
+- **At the margin:** the treatment is multiplied by `1 - M`, so the true relative lift is exactly `-M`. A run that calls it non-inferior is an error, and the claim is at most 2.5%.
+- **At a true lift of 0:** the null set of the first table, the same experiments. A run that calls the treatment non-inferior is the right answer, so this column is the power. It is reported only.
+
+The margins differ by scenario, so the power is neither close to 0 nor to 1.
+
+| Scenario | Method | Runs per set | Non-inferior at a true lift of -margin | Non-inferior at a true lift of 0 (power) | Status |
+|---|---|---:|---:|---:|---|
+| `conv-5` | fixed, margin 10% | 2,000 | 46 (2.3% ± 0.3) | 797 (39.9% ± 1.1) | meets claim |
+| `revenue-heavy` | fixed, margin 30% | 2,000 | 41 (2.1% ± 0.3) | 1,069 (53.4% ± 1.1) | meets claim |
+| `revenue-cuped` | fixed, margin 1% | 2,000 | 50 (2.5% ± 0.3) | 1,274 (63.7% ± 1.1) | meets claim |
+
 ## What each method claims
 
-A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, `sqrt(0.05 * 0.95 / runs)`. A row that misses one is kept as it is and marked **approximate**, never reseeded or tuned. A misuse row is marked "inflated, as expected" when its false-positive rate is at least 10%.
+A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, `sqrt(0.05 * 0.95 / runs)`, or `sqrt(0.025 * 0.975 / runs)` for non-inferiority. A row that misses one is kept as it is and marked **approximate**, never reseeded or tuned. A misuse row is marked "inflated, as expected" when its false-positive rate is at least 10%.
 
 Each claim holds only under its method's assumptions, so a row that meets it here says that the assumptions held well enough in that scenario, not that they always do:
 
@@ -72,6 +87,7 @@ Each claim holds only under its method's assumptions, so a row that meets it her
 - **sequential** (mSPRT) claims at most 5% false positives and at least 95% coverage over every look at once, however often you check. That is exact for a normal statistic with known variance and a `sequential_tau` fixed before the data; here the variance is estimated, and tau is the default, set from the data (from the first look's data in the repeated-look table), so the guarantee holds approximately (the **Units** note in [Statistical methods](methods.md) on the default tau, [Sequential looks](methods.md#sequential-looks---state) on pinning it).
 - **group-sequential** claims the same over its planned looks, here 20, when the looks happen as planned. Its boundaries assume each look's z-statistic is normal, so the guarantee is asymptotic: with heavy-tailed revenue and a small arm it can reject up to about 17% of the time at alpha 0.05 ([Group-sequential tests](methods.md#group-sequential-tests)).
 - **bayesian** reports posterior probabilities and credible intervals. It makes no frequentist claim, so its rows are reported only. The false-positive rule is the A/A check's: P(treatment beats control) at or beyond 97.5% or 2.5%. Repeated looks inflate it like they inflate the fixed test, and ablift flags them with `bayesian_repeated_looks` when it can see them through `--state`.
+- **fixed with a non-inferiority margin** claims that a treatment exactly `M` worse is called non-inferior at most 2.5% of the time (`alpha / 2`, one treatment). It rests on the same large-sample interval as the fixed rows above.
 
 ## Regenerate
 
@@ -80,7 +96,7 @@ Each claim holds only under its method's assumptions, so a row that meets it her
 uv run python scripts/make_validation_page.py --jobs 2
 ```
 
-The last run took 38 seconds of wall time and 77 CPU-seconds with `--jobs 2` on a 20-core machine. The simulated experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with `BASE = 373` and part 0 for the null set, 1 for the effect set, so every method sees the same data and adding a row changes no other row. Each Bayesian run's `random_seed` comes from `SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below feed the tables and the tests.
+The last run took 145 seconds of wall time and 284 CPU-seconds with `--jobs 2` on a 4-core machine. The simulated experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with `BASE = 373` and part 0 for the null set, 1 for the effect set and 2 for the margin set, so every method sees the same data and adding a row changes no other row. Each Bayesian run's `random_seed` comes from `SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below feed the tables and the tests.
 
 <!-- validation-data
 {
@@ -158,6 +174,36 @@ The last run took 38 seconds of wall time and 77 CPU-seconds with `--jobs 2` on 
    "0": {
     "false_positives": 0,
     "runs": 1000
+   }
+  },
+  "non-inferiority/conv-5/fixed": {
+   "0": {
+    "non_inferior": 797,
+    "runs": 2000
+   },
+   "2": {
+    "non_inferior": 46,
+    "runs": 2000
+   }
+  },
+  "non-inferiority/revenue-cuped/fixed": {
+   "0": {
+    "non_inferior": 1274,
+    "runs": 2000
+   },
+   "2": {
+    "non_inferior": 50,
+    "runs": 2000
+   }
+  },
+  "non-inferiority/revenue-heavy/fixed": {
+   "0": {
+    "non_inferior": 1069,
+    "runs": 2000
+   },
+   "2": {
+    "non_inferior": 41,
+    "runs": 2000
    }
   },
   "one-look/conv-5/bayesian": {
@@ -357,10 +403,10 @@ The last run took 38 seconds of wall time and 77 CPU-seconds with `--jobs 2` on 
   }
  },
  "runtime": {
-  "cpu_seconds": 77,
-  "cpus": 20,
+  "cpu_seconds": 284,
+  "cpus": 4,
   "jobs": 2,
-  "wall_seconds": 38
+  "wall_seconds": 145
  }
 }
 -->

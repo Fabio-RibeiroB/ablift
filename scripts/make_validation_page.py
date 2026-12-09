@@ -5,7 +5,8 @@ in-process. The simulated experiments depend only on the scenario and the part,
 ``default_rng([BASE, crc32(scenario), part])``, so every method in both tables is run on the
 same experiments (a row with fewer runs uses the first ones), and adding or changing a row
 never moves another row's numbers. Part 0 is the null set (no effect) and part 1 the effect
-set (the treatment multiplied by 1.05). Bayesian posterior draws have their own seed per run,
+set (the treatment multiplied by 1.05). Non-inferiority rows add part 2, the margin set (the
+treatment multiplied by 1 - margin). Bayesian posterior draws have their own seed per run,
 ``SeedSequence([BASE, crc32("posterior/" + scenario), part, run])``, so they never consume the
 data stream.
 
@@ -148,13 +149,16 @@ SCENARIOS: dict[str, Scenario] = {
 @dataclass(frozen=True)
 class Row:
     id: str
-    table: int  # 1: one planned look; 2: 20 equal looks on the same cumulative data
+    table: int  # 1: one planned look; 2: 20 equal looks; 3: non-inferiority at one look
     scenario: str
     method: str  # fixed, sequential, bayesian, group-sequential
     runs: int
-    parts: tuple[int, ...]  # 0: null set (false positives), 1: effect set (coverage)
-    claim: str  # "calibrated", "misuse" or "none"
+    # 0: null set (false positives, or non-inferiority power), 1: effect set (coverage),
+    # 2: margin set (non-inferiority passes at a true lift of -margin)
+    parts: tuple[int, ...]
+    claim: str  # "calibrated", "misuse", "non_inferiority" or "none"
     label: str
+    margin: float | None = None  # relative non-inferiority margin, table 3 only
 
 
 ONE_LOOK_METHODS = ("fixed", "sequential", "bayesian")
@@ -164,6 +168,8 @@ MANY_LOOK_METHODS = (
     ("sequential", "calibrated", "sequential"),
     ("group-sequential", "calibrated", "group-sequential, 20 planned O'Brien-Fleming looks"),
 )
+# Each scenario's relative margin, picked so the power at a true lift of 0 is neither 0 nor 1.
+NON_INFERIORITY_MARGINS = {"conv-5": 0.10, "revenue-heavy": 0.30, "revenue-cuped": 0.01}
 
 
 def _rows() -> list[Row]:
@@ -197,6 +203,20 @@ def _rows() -> list[Row]:
                     label,
                 )
             )
+    for scenario, margin in NON_INFERIORITY_MARGINS.items():
+        rows.append(
+            Row(
+                f"non-inferiority/{scenario}/fixed",
+                3,
+                scenario,
+                "fixed",
+                2_000,
+                (0, 2),
+                "non_inferiority",
+                f"fixed, margin {margin:.0%}",
+                margin,
+            )
+        )
     return rows
 
 
@@ -314,6 +334,34 @@ def _look(
     )
 
 
+def _non_inferiority_counts(row: Row, part: int, runs: int) -> dict[str, int]:
+    """Runs where ``analyze --non-inferiority-margin`` calls the treatment non-inferior.
+
+    Part 0 (no effect) gives the power at a true lift of 0, part 2 (the treatment multiplied by
+    1 - margin) the error rate at the margin. Part 0 draws the same experiments as the null set
+    of every other row of the scenario.
+    """
+    sc = SCENARIOS[row.scenario]
+    assert row.margin is not None
+    rng = np.random.default_rng(seed_sequence(row.scenario, part))
+    lift = 1.0 - row.margin if part == 2 else 1.0
+    counts = {"runs": runs, "non_inferior": 0}
+    for _ in range(runs):
+        data = [
+            _look_sums(sc.draw(rng, sc.n_control, 1.0), [sc.n_control], sc.metric),
+            _look_sums(sc.draw(rng, sc.n_treatment, lift), [sc.n_treatment], sc.metric),
+        ]
+        sizes = (sc.n_control, sc.n_treatment)
+        names = ("control", "B")
+        arms = [_arm(n, d, 0, m, sc.metric) for n, d, m in zip(names, data, sizes, strict=True)]
+        payload = _payload(sc, "fixed", arms, 0, None)
+        payload["non_inferiority_margin"] = row.margin
+        (comp,) = analyze(parse_payload(payload)).comparisons
+        assert comp.non_inferiority is not None
+        counts["non_inferior"] += comp.non_inferiority.non_inferior is True
+    return counts
+
+
 def _excludes(ci: tuple[float | None, float | None], truth: float) -> bool:
     """Whether the interval excludes the truth. A ``null`` bound excludes nothing on its side."""
     low, high = ci
@@ -333,6 +381,8 @@ def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
     ``runs`` runs only the first runs, for tests.
     """
     row = ROWS_BY_ID[row_id]
+    if row.table == 3:
+        return _non_inferiority_counts(row, part, row.runs if runs is None else runs)
     sc = SCENARIOS[row.scenario]
     rng = np.random.default_rng(seed_sequence(row.scenario, part))
     lift = LIFT if part == 1 else 1.0
@@ -432,6 +482,10 @@ def run_all(jobs: int) -> dict[str, Any]:
 # --- Claims ---------------------------------------------------------------------------------
 
 
+# A non-inferiority test is one-sided at half of alpha (one treatment, so no correction).
+NI_LEVEL = ALPHA / 2
+
+
 def mc_se(p: float, runs: int) -> float:
     return math.sqrt(p * (1.0 - p) / runs)
 
@@ -440,6 +494,13 @@ def claim_misses(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> list[s
     """The claimed bounds this row misses; empty when it meets them or claims nothing."""
     counts = rows[row.id]
     misses = []
+    if row.claim == "non_inferiority":
+        at_margin = counts["2"]
+        if at_margin["non_inferior"] / at_margin["runs"] > NI_LEVEL + 3 * mc_se(
+            NI_LEVEL, at_margin["runs"]
+        ):
+            misses.append("non-inferior at the margin more than 2.5% + 3 SE of the time")
+        return misses
     null = counts["0"]
     fp = null["false_positives"] / null["runs"]
     if row.claim == "calibrated":
@@ -499,6 +560,26 @@ def _table(table: int, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
         else:
             cells += ["not run", "not run", "not run"]
         cells.append(_status_text(row, rows))
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
+def _non_inferiority_table(rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+    lines = [
+        "| Scenario | Method | Runs per set | Non-inferior at a true lift of -margin "
+        "| Non-inferior at a true lift of 0 (power) | Status |",
+        "|---|---|---:|---:|---:|---|",
+    ]
+    for row in (r for r in ROWS if r.table == 3):
+        counts = rows[row.id]
+        cells = [
+            f"`{row.scenario}`",
+            row.label,
+            f"{row.runs:,}",
+            _cell(counts["2"]["non_inferior"], counts["2"]["runs"]),
+            _cell(counts["0"]["non_inferior"], counts["0"]["runs"]),
+            _status_text(row, rows),
+        ]
         lines.append("| " + " | ".join(cells) + " |")
     return lines
 
@@ -578,10 +659,29 @@ def render(data: dict[str, Any]) -> str:
         "",
         *_table(2, rows),
         "",
+        "## Non-inferiority",
+        "",
+        "Each run is analysed once with `--method fixed --non-inferiority-margin M`, which "
+        "calls the treatment non-inferior when the lower bound of its 95% relative interval "
+        "is above `-M`: a one-sided test at 2.5% ([Non-inferiority margin]"
+        "(methods.md#non-inferiority-margin)). Each row runs 2,000 experiments per set:",
+        "",
+        "- **At the margin:** the treatment is multiplied by `1 - M`, so the true relative "
+        "lift is exactly `-M`. A run that calls it non-inferior is an error, and the claim is "
+        "at most 2.5%.",
+        "- **At a true lift of 0:** the null set of the first table, the same experiments. A "
+        "run that calls the treatment non-inferior is the right answer, so this column is the "
+        "power. It is reported only.",
+        "",
+        "The margins differ by scenario, so the power is neither close to 0 nor to 1.",
+        "",
+        *_non_inferiority_table(rows),
+        "",
         "## What each method claims",
         "",
         "A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, "
-        "`sqrt(0.05 * 0.95 / runs)`. A row that misses one is kept as it is and marked "
+        "`sqrt(0.05 * 0.95 / runs)`, or `sqrt(0.025 * 0.975 / runs)` for non-inferiority. A row "
+        "that misses one is kept as it is and marked "
         '**approximate**, never reseeded or tuned. A misuse row is marked "inflated, as '
         'expected" when its false-positive rate is at least 10%.',
         "",
@@ -610,6 +710,9 @@ def render(data: dict[str, Any]) -> str:
         "check's: P(treatment beats control) at or beyond 97.5% or 2.5%. Repeated looks inflate "
         "it like they inflate the fixed test, and ablift flags them with "
         "`bayesian_repeated_looks` when it can see them through `--state`.",
+        "- **fixed with a non-inferiority margin** claims that a treatment exactly `M` worse "
+        "is called non-inferior at most 2.5% of the time (`alpha / 2`, one treatment). It "
+        "rests on the same large-sample interval as the fixed rows above.",
         "",
     ]
     if approximate:
@@ -631,8 +734,8 @@ def render(data: dict[str, Any]) -> str:
         f"The last run took {rt['wall_seconds']} seconds of wall time and {rt['cpu_seconds']} "
         f"CPU-seconds with `--jobs {rt['jobs']}` on a {rt['cpus']}-core machine. The simulated "
         "experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with "
-        f"`BASE = {data['base_seed']}` and part 0 for the null set, 1 for the effect set, so "
-        "every method sees the same data and adding a row changes no other row. Each Bayesian "
+        f"`BASE = {data['base_seed']}` and part 0 for the null set, 1 for the effect set and 2 "
+        "for the margin set, so every method sees the same data and adding a row changes no other row. Each Bayesian "
         "run's `random_seed` comes from "
         '`SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below '
         "feed the tables and the tests.",
