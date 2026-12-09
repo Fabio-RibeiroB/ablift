@@ -1720,7 +1720,7 @@ def _did_confidence(alpha: float) -> str:
 def _did_warnings(result: dict[str, Any]) -> dict[str, str]:
     """Plain-English text for every flag in the result, in the result's order."""
     share = result["panel"]["negative_weight_share"]
-    overturning = result["leave_one_out"]["overturning_units"]
+    overturning = ", ".join(f"`{unit}`" for unit in result["leave_one_out"]["overturning_units"])
     text = {
         "pre_trend_violation": (
             "the pre-trend check failed: treated and never-treated units were not moving in "
@@ -1741,9 +1741,12 @@ def _did_warnings(result: dict[str, Any]) -> dict[str, str]:
             "was not a staggered rollout)"
         ),
         "influential_unit": (
-            "the result rests on one unit: without "
-            f"{', '.join(f'`{unit}`' for unit in overturning)} the estimate is no longer "
-            "significant or changes sign"
+            f"the result rests on one unit: without {overturning} the estimate "
+            + (
+                "is no longer significant or changes sign"
+                if result["effect"]["significant"]
+                else "becomes significant"
+            )
         ),
     }
     return {flag: text[flag] for flag in result["risk_flags"]}

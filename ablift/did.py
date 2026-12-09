@@ -635,6 +635,15 @@ def _leave_one_out(panel: Panel, effect: Mapping[str, Any], alpha: float) -> dic
             moved = not refit["significant"] and abs(refit["estimate"]) < margin
             if flipped or moved:
                 overturning.append(refit["unit"])
+    elif effect["p_value"] is not None:
+        # The other direction: an inconclusive result that one unit decides (#310). Dropping
+        # one of many ordinary units nudges a borderline p-value below alpha by chance, so a
+        # significant refit counts only when its interval also excludes the full-panel estimate.
+        for refit in refits:
+            low, high = refit["ci_low"], refit["ci_high"]
+            excludes = low is not None and high is not None and not low <= estimate <= high
+            if refit["significant"] and excludes:
+                overturning.append(refit["unit"])
     return {
         "n_refits": len(refits),
         "skipped_units": skipped,

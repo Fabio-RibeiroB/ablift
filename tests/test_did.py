@@ -418,6 +418,36 @@ def test_leave_one_out_finds_the_unit_that_drives_the_estimate():
     without_big = loo["refits"][0]
     assert not effect["significant"] and without_big["significant"]
     assert loo["significance_changes"] and not loo["sign_changes"]
+    # The conclusion hinges on one unit in this direction too (#310): the full estimate
+    # lies outside the interval without "big", so "big" is named and the result flagged.
+    assert not without_big["ci_low"] <= effect["estimate"] <= without_big["ci_high"]
+    assert loo["overturning_units"] == ["big"] and "influential_unit" in result["risk_flags"]
+    assert "without `big` the estimate becomes significant" in render_did_report(result)
+
+
+def test_an_outlier_that_masks_a_real_effect_is_flagged():
+    # #310: a real effect of 8, hidden by a -60 local event in one treated unit.
+    base = _geo(
+        np.random.default_rng(0), n_treated=10, n_control=10, pre=1, post=1, effect=8.0, noise=3.0
+    )
+    outcome = base.outcome.copy()
+    outcome[9, 1] -= 60.0
+    result = analyze_panel(_panel(outcome, base.treated))
+    effect, loo = result["effect"], result["leave_one_out"]
+    assert validate_json_schema(result, get_schema("did-output")) == []
+    assert not effect["significant"]
+    assert loo["overturning_units"] == ["u9"] and "influential_unit" in result["risk_flags"]
+    assert "without `u9` the estimate becomes significant" in render_did_report(result)
+
+
+def test_a_borderline_null_that_one_refit_tips_over_alpha_is_not_flagged():
+    # No true effect: dropping one ordinary unit nudges p below alpha, but that refit's
+    # interval still contains the full-panel estimate, so the result does not rest on it.
+    result = analyze_panel(_geo(np.random.default_rng(2), effect=0.0))
+    effect, loo = result["effect"], result["leave_one_out"]
+    significant = [refit for refit in loo["refits"] if refit["significant"]]
+    assert not effect["significant"] and [refit["unit"] for refit in significant] == ["u10"]
+    assert significant[0]["ci_low"] <= effect["estimate"] <= significant[0]["ci_high"]
     assert loo["overturning_units"] == [] and "influential_unit" not in result["risk_flags"]
 
 
