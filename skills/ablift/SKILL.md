@@ -26,7 +26,7 @@ Match `--method` to the look cadence and decision frame:
 - `fixed` (z / Welch t / Fisher exact): use strictly for a single pre-committed final read after the planned sample size or runtime completes.
 - `group-sequential` (Lan-DeMets alpha spending): use when the maximum duration is known and the looks are a few scheduled ones (weekly, say; at most 50, after which a look exits `1`). Plan with `ablift duration --method group-sequential --looks K`, then pass its `n_total` as `--max-n-total` and the same `--state` at every look; the test stops at the first look where `significant` turns true.
 - `bayesian` (posterior sampling): use when decisions rest on probability to beat control, joint multi-arm `probability_best`, `expected_loss`, or ROPE probabilities; supports configurable conjugate priors (`--prior-beta`, `--prior-nig`).
-- Looking at an experiment more than once (`--state`, `--look-id`, scheduled group-sequential looks, repeated Bayesian reads): read [`references/state-and-peeking.md`](references/state-and-peeking.md) before the second look.
+- Looking at an experiment more than once (`--state`, `--look-id`, scheduled group-sequential looks, repeated Bayesian reads) or asked whether a lift is a novelty effect: read [`references/state-and-peeking.md`](references/state-and-peeking.md) before the second look or the novelty check.
 
 For sizing (`ablift duration --method <sequential|fixed|bayesian|group-sequential>`) or power/MDE (`ablift power --method <fixed|sequential>`), match `--method` to the method you will analyze with. Read [`references/planning.md`](references/planning.md) before planning.
 
@@ -67,7 +67,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian|group-sequentia
 Open a reference only when the run takes its branch.
 
 - [`references/srm-and-data-quality.md`](references/srm-and-data-quality.md): sizing and localising a failed SRM check, row-level unit flags, covariate leakage, A/A resampling.
-- [`references/state-and-peeking.md`](references/state-and-peeking.md): `--state` and `--look-id` for sequential, group-sequential and Bayesian looks, lock files, fixed-horizon peeking.
+- [`references/state-and-peeking.md`](references/state-and-peeking.md): `--state` and `--look-id` for sequential, group-sequential and Bayesian looks, lock files, fixed-horizon peeking, first-exposure cohorts for novelty effects.
 - [`references/planning.md`](references/planning.md): `duration` and `power` inputs, CUPED and cluster planning, Bayesian planning bounds.
 - [`references/inputs.md`](references/inputs.md): XLSX sheets, stdin, CSV encoding, warehouse SQL rules, rejected ARPU sums.
 - [`references/metrics-and-cuped.md`](references/metrics-and-cuped.md): CUPED/CUPAC, heavy tails, cluster-randomized tests, guardrails, ROPE, expected loss, sparse conversions.

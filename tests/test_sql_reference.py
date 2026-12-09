@@ -20,6 +20,8 @@ SQL_DOC = Path(__file__).resolve().parents[1] / "docs" / "sql.md"
 def _extract_sql_blocks() -> list[str]:
     text = SQL_DOC.read_text(encoding="utf-8")
     blocks = [match.group(1).strip() for match in re.finditer(r"```sql\n(.*?)```", text, re.S)]
+    # Only complete queries run here; fragments that extend a query (no leading WITH) are skipped.
+    blocks = [block for block in blocks if block.upper().startswith("WITH")]
     assert len(blocks) >= 2, f"Expected main and CUPED SQL blocks in {SQL_DOC}"
     return blocks
 

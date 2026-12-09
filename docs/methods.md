@@ -402,6 +402,31 @@ Top-level `comparisons`, `srm`, and `recommendation` continue to reflect the poo
 - **Pre-specify strata; beware exploratory subgroup hunting:** Testing many post-hoc slices inflates false positives even when pairwise contrasts within one stratification are multiplicity-adjusted. For exploratory heterogeneous treatment effect discovery across many candidate splits, use honest sample-splitting or cross-fitting (e.g., Wager & Athey, 2018) on a held-out sample rather than selecting subgroups and evaluating interaction p-values on the same data.
 - **Current scope limits:** Stratified analysis cannot be combined with `--state` (sequential look history), CUPED (`--covariate-column`, `--cuped-folds`, or covariate sufficient statistics), `--winsorize`, or `--bootstrap-samples`.
 
+### Checking for a novelty effect
+
+`analyze` takes a snapshot with no time dimension, so it has no built-in novelty check. To ask whether a lift fades, compare the lift across first-exposure cohorts with a stratified analysis:
+
+1. **Build the cohorts in SQL.** Give each unit the week (or, for a short test, the day) of its first exposure, and measure its outcome over the same window after that exposure, for example 7 days. Keep only units whose window has closed by the end of the data, so later cohorts are not judged on less exposure. See the [outcome window note](sql.md#cohorts-for-a-novelty-check) for the SQL.
+2. **Run the stratified analysis** with the cohort as the stratum, once, on the final data:
+
+   <!-- docs-test: skip -->
+   ```bash
+   ablift analyze cohorts.csv --method fixed --stratum-column exposure_week
+   ```
+
+3. **Read the cohorts' lifts and the interaction test.** Each entry of `stratified.strata` is one cohort (`name`, `weight`, `visitors`, `srm`, and `comparisons` with that cohort's `absolute_lift`, `relative_lift`, `p_value` and interval). Whether the cohorts differ is answered by `stratified.interactions`: the pairwise `contrasts` (`stratum_a`, `stratum_b`, `lift_a`, `lift_b`, `contrast`, `p_value`) and, under `fixed`, the omnibus `omnibus_q` and `omnibus_p_value`. A significant difference adds `subgroup_interaction_detected` to `risk_flags`. A novelty effect shows as a lift that falls from the earliest cohort to the latest, with a contrast or omnibus test that says the cohorts differ.
+
+What this cannot show:
+
+- **No interaction is not no novelty.** Interaction tests have much less power than the main comparison, since each cohort holds only part of the sample. A fading lift with a non-significant interaction is inconclusive, not reassuring.
+- **A fading lift is not proof of novelty.** Later cohorts are different users: the earliest cohort holds the most frequent visitors, who arrive first. A lift that is smaller in later cohorts is equally consistent with the treatment helping heavy users more than light ones. Only following the same users over time separates the two, and `analyze` does not do that.
+- **The limits of stratified analysis apply.** Each cohort gets its own SRM check against `expected_split`, so a cohort exposed during a traffic ramp fails it and raises `stratum_srm_detected`; the strata cannot be combined with `--state`, CUPED, `--winsorize` or `--bootstrap-samples`; and the caveats above about comparing per-stratum p-values hold here too.
+
+Two shortcuts look simpler but give the wrong answer:
+
+- **Differencing cumulative `--state` looks** does not give a lift per day. The same users carry over from one look to the next and keep converting, so the difference between two looks mixes new users with the later behaviour of old ones.
+- **Splitting units by calendar half** (exposed in the first or second half of the test, then measured to the end) mixes the cohort with the day of the week and with how long each unit was exposed: the second half has had less time to convert.
+
 ## Quantile metrics
 
 A quantile metric (`--primary-metric quantile --quantile Q`, or `metric: "quantile"` with a `quantile` level for a secondary metric or statistical guardrail) compares the arms' sample `Q`-quantiles: p95 page-load latency, say, or median time to first action. It needs each arm's values, from row-level CSV/XLSX/stdin or a `values` list in JSON (see [Inputs](inputs.md#choosing-the-metric-model)).
