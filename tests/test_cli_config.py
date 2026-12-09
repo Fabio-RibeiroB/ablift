@@ -103,3 +103,67 @@ class ProjectConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecisionThresholdLayerTests(unittest.TestCase):
+    """Legacy ``decision_thresholds`` and ``decision_policy`` merge as one setting (#403).
+
+    Each layer (``[tool.ablift]``, the input file, CLI flags) overrides only the threshold
+    fields it sets, whichever spelling it uses.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name).resolve()
+
+    def write_json(self, **extra):
+        payload = {**JSON_BASIC, "method": "bayesian", **extra}
+        (self.dir / "in.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def policy(self, *args):
+        with chdir(self.dir):
+            result = CliRunner().invoke(cli, ["analyze", *args])
+        self.assertEqual(result.exit_code, 0, result.output)
+        return json.loads(result.stdout)["analysis_settings"]["decision_policy"]
+
+    def test_cli_flag_keeps_the_input_files_other_thresholds(self):
+        self.write_json(
+            decision_thresholds={"bayes_prob_beats_control": 0.99, "max_expected_loss": 1e-5}
+        )
+        thresholds = self.policy("in.json", "--prob-threshold", "0.9")["thresholds"]
+        self.assertEqual(thresholds["bayes_prob_beats_control"], 0.9)
+        self.assertEqual(thresholds["max_expected_loss"], 1e-5)
+
+    def test_input_files_thresholds_override_config_policy(self):
+        (self.dir / "pyproject.toml").write_text(
+            "[tool.ablift.decision_policy]\nbayes_prob_beats_control = 0.5\n"
+            "max_expected_loss = 0.01\n",
+            encoding="utf-8",
+        )
+        self.write_json(decision_thresholds={"bayes_prob_beats_control": 0.99})
+        thresholds = self.policy("in.json")["thresholds"]
+        self.assertEqual(thresholds["bayes_prob_beats_control"], 0.99)
+        self.assertEqual(thresholds["max_expected_loss"], 0.01)
+
+    def test_cli_flag_keeps_config_thresholds_for_tables(self):
+        (self.dir / "pyproject.toml").write_text(
+            "[tool.ablift.decision_thresholds]\nmax_expected_loss = 1e-5\n", encoding="utf-8"
+        )
+        (self.dir / "in.csv").write_text(CSV_BASIC, encoding="utf-8")
+        thresholds = self.policy("in.csv", "--method", "bayesian", "--prob-threshold", "0.9")[
+            "thresholds"
+        ]
+        self.assertEqual(thresholds["bayes_prob_beats_control"], 0.9)
+        self.assertEqual(thresholds["max_expected_loss"], 1e-5)
+
+    def test_thresholds_alone_keep_their_source(self):
+        self.write_json(decision_thresholds={"max_expected_loss": 1e-5})
+        self.assertEqual(self.policy("in.json")["source"], "decision_thresholds")
+
+    def test_thresholds_do_not_enable_recommendations_for_other_methods(self):
+        (self.dir / "pyproject.toml").write_text(
+            "[tool.ablift.decision_policy]\nenabled = false\n", encoding="utf-8"
+        )
+        self.write_json(decision_thresholds={"max_expected_loss": 1e-5})
+        self.assertFalse(self.policy("in.json", "--method", "fixed")["enabled"])
