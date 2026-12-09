@@ -30,10 +30,6 @@ COUNTS: dict[str, dict[str, dict[str, int]]] = DATA["rows"]
 CALIBRATED = [r for r in page.ROWS if r.method in {"fixed", "sequential", "group-sequential"}]
 CALIBRATED = [r for r in CALIBRATED if not (r.table == 2 and r.method == "fixed")]
 MISUSE = [r for r in page.ROWS if r.table == 2 and r.method in {"fixed", "bayesian"}]
-# Claimed bounds the page reports as missed (marked approximate there), kept as findings.
-# A null relative bound counts as not covered, and the sequential relative interval is
-# unbounded in 147 of 2,000 heavy-tailed runs; every bounded one covers.
-KNOWN_MISSES = {("one-look/revenue-heavy/sequential", "rel")}
 
 
 def _se(p: float, runs: int) -> float:
@@ -61,16 +57,30 @@ def test_page_rows_follow_the_scenario_list_in_order() -> None:
     }
 
 
-def test_seeds_depend_only_on_the_row_id_and_part() -> None:
-    for row in page.ROWS:
-        for part in row.parts:
-            assert page.seed_sequence(row.id, part) == [
+def test_seeds_depend_only_on_the_scenario_and_part() -> None:
+    for scenario in page.SCENARIOS:
+        for part in (0, 1):
+            assert page.seed_sequence(scenario, part) == [
                 page.BASE,
-                zlib.crc32(row.id.encode()),
+                zlib.crc32(scenario.encode()),
                 part,
             ]
-    seeds = {tuple(page.seed_sequence(r.id, p)) for r in page.ROWS for p in r.parts}
-    assert len(seeds) == sum(len(r.parts) for r in page.ROWS)
+    seeds = {tuple(page.seed_sequence(s, p)) for s in page.SCENARIOS for p in (0, 1)}
+    assert len(seeds) == 2 * len(page.SCENARIOS)
+    posterior = {
+        page.posterior_seed(s, p, run) for s in page.SCENARIOS for p in (0, 1) for run in range(10)
+    }
+    assert len(posterior) == 2 * len(page.SCENARIOS) * 10
+
+
+def test_every_method_sees_the_same_experiments() -> None:
+    # The one-look fixed row and the 20-look fixed row analyse the same first 1,000
+    # experiments, so the 20-look row's last look reproduces the one-look verdicts. A run
+    # flagged at its last look is flagged at some look, so the misuse row counts at least as
+    # many false positives as the one-look row over its first 1,000 runs.
+    first = page.simulate("one-look/conv-5/fixed", 0, runs=200)
+    many = page.simulate(f"{page.LOOKS}-looks/conv-5/fixed", 0, runs=200)
+    assert first["false_positives"] <= many["false_positives"]
 
 
 def test_run_counts_match_the_spec() -> None:
@@ -90,8 +100,7 @@ def _claim_cases() -> list[Any]:
         if "1" in COUNTS[row.id]:
             kinds += [k for k in ("abs", "rel") if f"{k}_covered" in COUNTS[row.id]["1"]]
         for kind in kinds:
-            marks = [pytest.mark.xfail(strict=True)] if (row.id, kind) in KNOWN_MISSES else []
-            cases.append(pytest.param(row.id, kind, id=f"{row.id}-{kind}", marks=marks))
+            cases.append(pytest.param(row.id, kind, id=f"{row.id}-{kind}"))
     return cases
 
 
@@ -108,11 +117,11 @@ def test_calibrated_rows_meet_their_claims(row_id: str, kind: str) -> None:
         assert rate >= 0.95 - 3 * _se(0.05, counts["runs"])
 
 
-def test_approximate_rows_on_the_page_are_the_known_misses() -> None:
+def test_rows_marked_approximate_are_the_rows_that_miss_a_claim() -> None:
     lines = re.findall(r"^\| `[\w-]+` \|.*$", TEXT, re.M)
     assert len(lines) == len(page.ROWS)
     marked = {r.id for r, line in zip(page.ROWS, lines, strict=True) if "approximate" in line}
-    assert marked == {row_id for row_id, _ in KNOWN_MISSES}
+    assert marked == {r.id for r in page.ROWS if page.claim_misses(r, COUNTS)}
 
 
 @pytest.mark.parametrize("row_id", [r.id for r in MISUSE])
