@@ -59,13 +59,13 @@ Always use `uv` for Python commands.
 - Other agents work here in parallel: use your own worktree and leave the main checkout clean on `main`.
 - Run `git status` before branching and `git show --stat HEAD` before pushing (a stale index can silently revert others' work).
 - Never skip git hooks with `--no-verify`.
-- Open a draft PR with your first commit, warn other T3 threads before merging a breaking change, and never merge another thread's PR.
+- Open a draft PR with your first commit, and warn other T3 threads before merging a breaking change.
 - `main` merges through GitHub's merge queue. Maintainers queue a reviewed PR with `gh pr merge <pr> --match-head-commit <reviewed-sha>`, which refuses if the PR changed since review. The queue sets the merge method, so pass no `--squash`. The queue tests each PR on top of main and the PRs ahead of it, squash-merges it if CI passes, and drops it otherwise. A PR does not need "Update branch" first.
 - Keep edits to `ablift/cli.py`, `ablift/engine.py`, and `ablift/schemas.py` small.
 </important>
 
 <important if="you are modifying statistical formulas, priors, sequential tests, or numerical edge cases">
-- Statistics changes must get an independent review from a different model against `scipy`, `statsmodels`, or a closed-form reference.
+- Statistics changes get an independent review in a fresh context (not the session that wrote them), checked against `scipy`, `statsmodels`, or a closed-form reference.
 </important>
 
 <important if="you change CLI commands, options, output fields, examples, or the package version">
@@ -76,7 +76,8 @@ Always use `uv` for Python commands.
 
 <important if="you are opening or reviewing a PR">
 - Contributions and ideas are welcome at any stage. One issue per PR. A PR that settles an open design question (an issue labelled `needs-decision`) stays open until the maintainer decides on the issue.
-- Reviews check correctness and fit with the Scope section above, and say when a PR should wait rather than close. Outside contributors and their agents never merge; the maintainer and the maintainer's own agents do.
+- Reviews check correctness and fit with the Scope section above, and say when a PR should wait rather than close.
+- The maintainers, `Fabio-RibeiroB` and `willgosnold`, may review and merge any PR, including each other's. An agent merges only a PR its maintainer asked it to merge, pinned to the reviewed commit as above.
 - PRs run CI on GitHub; read `gh pr checks <n>` instead of running the full suite locally, and focus local checks on real-CLI scenarios.
 - On statistics PRs with a `CHANGES REQUESTED` review, wait for an explicit re-`APPROVE` before merging.
 - Rebase only when a PR has merge conflicts; the merge queue syncs behind-`main` PRs automatically.
