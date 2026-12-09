@@ -829,7 +829,11 @@ class TestContradictoryTau:
             run_look(tmp_path, {"control": (160, 3), "B": (160, 4)}, "--sequential-tau", "0.002")
         )
 
-        assert out["analysis_settings"]["sequential_state"]["sequential_tau_pinned"] == {"B": True}
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["sequential_tau_pinned"] == {"B": True}
+        # Look 1 ran with the same tau, so it counts toward the running max: current behaviour,
+        # pinned here so a change to which looks count is deliberate.
+        assert seq["running_max_look_numbers"] == {"B": 1}
         state = read_state(tmp_path)
         assert state["sequential_tau"] == {"B": 0.002}
         assert state["sequential_tau_explicit"] == ["B"]
@@ -842,6 +846,32 @@ class TestContradictoryTau:
         # The next look reuses the pin and loads the file look 3 wrote.
         out = ok(run_look(tmp_path, {"control": (170, 3), "B": (170, 4)}))
         assert out["analysis_settings"]["sequential_state"]["sequential_tau"] == {"B": 0.002}
+
+    def test_an_explicit_tau_may_pin_the_value_of_an_earlier_zero_revenue_look(self, tmp_path):
+        # ARPU with both means 0 does not pin its default tau, which still varies with the
+        # variance; the sparse-conversions rule never applied to it (#401).
+        state = str(tmp_path / "rev.state.json")
+
+        def look(revenue: dict[str, tuple[int, float, float]], *extra: str) -> dict:
+            data = arpu_input(tmp_path / "rev.json", revenue)
+            args = ["analyze", data, "--no-config", "--state", state, *extra]
+            return ok(CliRunner().invoke(cli, args))["analysis_settings"]["sequential_state"]
+
+        first = look({"control": (100, 0.0, 400.0), "B": (100, 0.0, 400.0)})
+        second = look({"control": (200, 0.0, 900.0), "B": (200, 0.0, 900.0)})
+        tau = first["sequential_tau"]["B"]
+        assert second["sequential_tau"]["B"] != tau
+        assert not first["sequential_tau_pinned"]["B"] and not second["sequential_tau_pinned"]["B"]
+        third = look(
+            {"control": (300, 0.0, 1000.0), "B": (300, 5.0, 1000.0)}, "--sequential-tau", repr(tau)
+        )
+        assert third["sequential_tau"] == {"B": tau}
+        assert look({"control": (400, 0.0, 1100.0), "B": (400, 5.0, 1100.0)})["sequential_tau"] == {
+            "B": tau
+        }
+        written = json.loads(Path(state).read_text(encoding="utf-8"))
+        assert written["sequential_tau"] == {"B": tau}
+        assert validate_json_schema(written, get_schema("sequential-state")) == []
 
     def test_an_unforced_look_after_the_last_look_with_the_pinned_tau_is_rejected(self, tmp_path):
         # Edited: look 3 ran with another tau after look 2 pinned 0.004, and no later look

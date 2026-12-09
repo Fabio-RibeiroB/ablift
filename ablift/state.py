@@ -802,7 +802,8 @@ def _validate(data: Any, path: str) -> None:
             if i > matching[-1] and not forced and tau != pinned:
                 raise fail(
                     f"looks[{i}].comparisons.{name}.sequential_tau is {tau!r}, but the look is "
-                    f"not forced and {name}'s tau was pinned at {pinned!r} by an earlier look."
+                    f"not forced and {name}'s tau is pinned at {pinned!r}, which "
+                    f"looks[{matching[-1]}] last ran with."
                 )
 
 
