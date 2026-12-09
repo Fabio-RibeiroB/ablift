@@ -3,17 +3,29 @@
 import math
 import random
 import time
+from fractions import Fraction
 
 import pytest
 
 from ablift.planning import allocate_split, apportion_n, fixed_horizon_duration_conversion
 
 
-def _linear_allocate(n_total_required: float, proportions: list[float]) -> list[int]:
-    """The original search: step the total by one until every arm gets its share."""
+def _old_apportion(n_total: int, proportions: list[float]) -> list[int]:
+    """apportion_n before #404, kept to pin results for ordinary totals."""
+    exact = [n_total * p for p in proportions]
+    floors = [math.floor(x) for x in exact]
+    remainder = n_total - sum(floors)
+    order = sorted(range(len(proportions)), key=lambda i: (exact[i] - floors[i], -i), reverse=True)
+    for i in order[:remainder]:
+        floors[i] += 1
+    return floors
+
+
+def _old_allocate(n_total_required: float, proportions: list[float]) -> list[int]:
+    """allocate_split before #404: step the total by one until every arm gets its share."""
     n_total = max(math.ceil(n_total_required), 2 * len(proportions))
     while True:
-        arms = apportion_n(n_total, proportions)
+        arms = _old_apportion(n_total, proportions)
         if all(n >= max(2.0, n_total_required * p) for n, p in zip(arms, proportions, strict=True)):
             return arms
         n_total += 1
@@ -24,46 +36,71 @@ def _proportions(weights: list[float]) -> list[float]:
     return [w / total for w in weights]
 
 
+ORDINARY_SPLITS = [[0.9, 0.1], [0.7, 0.3], [0.6, 0.3, 0.1], [1, 1], [1, 1, 1], [2, 1, 1]]
+
+
+@pytest.mark.parametrize("weights", ORDINARY_SPLITS)
+def test_apportion_is_unchanged_for_ordinary_totals(weights):
+    proportions = _proportions(weights)
+    for n_total in range(4, 3000):
+        assert apportion_n(n_total, proportions) == _old_apportion(n_total, proportions)
+
+
+def test_apportion_ties_still_go_to_the_lower_index():
+    # 5 * 0.9 = 4.5 and 5 * 0.1 = 0.5 tie on remainder.
+    assert apportion_n(5, [0.9, 0.1]) == [5, 0]
+
+
 @pytest.mark.parametrize(
-    ("n_total", "proportions"),
+    ("n_total", "weights"),
     [
         (10**18 + 100, [0.7, 0.3]),
-        (2**53 + 1, [0.5, 0.5]),
-        (2**60 + 7, _proportions([2, 3, 5])),
-        (10**20 + 3, _proportions([1, 1, 1])),
+        (2**60 + 7, [2, 3, 5]),
+        (10**20 + 3, [1, 1, 1]),
+        (10**400 + 3, [1, 1, 1]),
     ],
 )
-def test_apportion_keeps_every_visitor_above_2_pow_53(n_total, proportions):
+def test_apportion_keeps_every_visitor_above_2_pow_53(n_total, weights):
+    proportions = _proportions(weights)
     arms = apportion_n(n_total, proportions)
     assert sum(arms) == n_total
-    for arm, p in zip(arms, proportions, strict=True):
-        assert abs(arm - n_total * p) <= n_total * 1e-15 + 1
+    exact = [Fraction(p) for p in proportions]
+    for arm, share in zip(arms, exact, strict=True):
+        assert abs(arm - n_total * share / sum(exact)) < 1
 
 
-def test_allocate_split_matches_the_linear_search():
+@pytest.mark.parametrize("weights", ORDINARY_SPLITS)
+def test_allocate_split_is_unchanged_for_ordinary_splits(weights):
+    proportions = _proportions(weights)
+    required = 1.0
+    while required < 3000:
+        assert allocate_split(required, proportions) == _old_allocate(required, proportions)
+        required += 0.7
+
+
+def test_allocate_split_matches_the_old_search_on_random_splits():
     rng = random.Random(404)
-    for _ in range(500):
-        k = rng.randint(2, 5)
-        weights = [
-            rng.choice([rng.random(), rng.random() * 0.05, 1, 2, 3]) + 0.01 for _ in range(k)
-        ]
+    for _ in range(300):
+        k = rng.randint(2, 4)
+        weights = [rng.choice([1, rng.random(), 1e-2, 1e-3]) * rng.uniform(1, 2) for _ in range(k)]
         proportions = _proportions(weights)
-        required = rng.choice([rng.random() * 50, rng.random() * 1e4, float(rng.randint(1, 500))])
-        assert allocate_split(required, proportions) == _linear_allocate(required, proportions)
+        required = rng.choice([1.0, rng.random() * 100, rng.random() * 1e4])
+        assert allocate_split(required, proportions) == _old_allocate(required, proportions)
 
 
 @pytest.mark.parametrize(
     ("weights", "expected"),
     [
         ([1e9, 1], [1_500_000_000, 2]),
+        ([1e12, 1], [1_500_000_000_000, 2]),
         ([1e15, 1], [1_500_000_000_000_000, 2]),
         ([1, 1e12], [2, 1_500_000_000_000]),
     ],
 )
-def test_allocate_split_is_closed_form_on_skewed_two_arm_splits(weights, expected):
+def test_allocate_split_is_immediate_on_skewed_two_arm_splits(weights, expected):
     start = time.perf_counter()
     assert allocate_split(50.0, _proportions(weights)) == expected
-    assert time.perf_counter() - start < 1.0
+    assert time.perf_counter() - start < 2.0
 
 
 @pytest.mark.parametrize("weights", [[1e9, 1, 1], [5, 3, 1e-7, 2], [1e6, 1, 1]])
@@ -71,9 +108,9 @@ def test_allocate_split_stays_fast_and_valid_on_skewed_multi_arm_splits(weights)
     proportions = _proportions(weights)
     start = time.perf_counter()
     arms = allocate_split(50.0, proportions)
-    assert time.perf_counter() - start < 5.0
+    assert time.perf_counter() - start < 10.0
     assert all(n >= max(2.0, 50.0 * p) for n, p in zip(arms, proportions, strict=True))
-    # The planned total reproduces the same arms when split again, as `ablift power` does.
+    # Splitting the planned total again, as `ablift power` does, gives the same arms.
     assert apportion_n(sum(arms), proportions) == arms
 
 

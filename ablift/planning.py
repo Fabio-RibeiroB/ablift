@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -136,6 +137,14 @@ def _clustering(
     return None if cluster_design is None else cluster_design.summary(n_by_variant)
 
 
+def _largest_remainder(floors: list[int], remainders: Sequence[Any], extra: int) -> list[int]:
+    """Add a visitor to the ``extra`` arms with the largest remainders; lower index wins ties."""
+    order = sorted(range(len(floors)), key=lambda i: (remainders[i], -i), reverse=True)
+    for i in order[:extra]:
+        floors[i] += 1
+    return floors
+
+
 def _integer_weights(proportions: Sequence[float]) -> list[int]:
     """The proportions as exact integer weights over one common power-of-two denominator."""
     ratios = [Fraction(p) for p in proportions]
@@ -143,32 +152,34 @@ def _integer_weights(proportions: Sequence[float]) -> list[int]:
     return [r.numerator * (denominator // r.denominator) for r in ratios]
 
 
-def _apportion_weights(n_total: int, weights: Sequence[int]) -> list[int]:
-    """Largest-remainder apportionment of ``n_total`` by quotas ``n_total * w / sum(w)``."""
-    total = sum(weights)
-    floors_and_remainders = [divmod(n_total * w, total) for w in weights]
-    floors = [f for f, _ in floors_and_remainders]
-    # The quotas sum to exactly n_total, so 0 <= extra < len(weights).
-    extra = n_total - sum(floors)
-    order = sorted(
-        range(len(weights)), key=lambda i: (floors_and_remainders[i][1], -i), reverse=True
-    )
-    for i in order[:extra]:
-        floors[i] += 1
-    return floors
+# Below this total, apportion_n keeps its original float quotas (and their results). At
+# and above it, float rounding can move a small arm's share, so quotas are exact.
+_FLOAT_APPORTION_LIMIT = 2**32
 
 
 def apportion_n(n_total: int, proportions: Sequence[float]) -> list[int]:
     """Allocate ``n_total`` across variants using largest-remainder apportionment.
 
-    Quotas are exact integer ratios, so the arms always sum to ``n_total``, even above 2**53.
+    Below ``_FLOAT_APPORTION_LIMIT`` visitors, float quotas decide the split, as they always
+    have: a 0.9/0.1 split of 5 visitors ties at 4.5/0.5 and gives [5, 0]. From that total up,
+    quotas are exact integer ratios of the float proportions, so the arms always sum to
+    ``n_total``, even above 2**53.
     """
-    return _apportion_weights(n_total, _integer_weights(proportions))
+    if n_total < _FLOAT_APPORTION_LIMIT:
+        exact = [n_total * p for p in proportions]
+        floors = [math.floor(x) for x in exact]
+        remainders = [x - f for x, f in zip(exact, floors, strict=True)]
+        return _largest_remainder(floors, remainders, n_total - sum(floors))
+    weights = _integer_weights(proportions)
+    total = sum(weights)
+    split = [divmod(n_total * w, total) for w in weights]
+    floors = [f for f, _ in split]
+    # The exact quotas sum to n_total, so 0 <= extra < len(weights).
+    return _largest_remainder(floors, [r for _, r in split], n_total - sum(floors))
 
 
-# Most totals allocate_split tries one by one before settling for a total that certainly
-# works. Only splits of three or more arms with an arm below ~1/100,000 of traffic reach it.
-_ALLOCATE_SCAN_LIMIT = 100_000
+# Most totals allocate_split tries inside its bracket before jumping to the top of it.
+_ALLOCATE_SCAN_LIMIT = 200_000
 
 
 def allocate_split(n_total_required: float, proportions: Sequence[float]) -> list[int]:
@@ -179,11 +190,12 @@ def allocate_split(n_total_required: float, proportions: Sequence[float]) -> lis
 
     With ``k`` arms, arm ``i`` gets ``floor(q)`` or ``floor(q) + 1`` of its quota ``q``. The
     extra visitor needs ``frac(q) >= 1/k`` and is certain once ``frac(q) > (k-1)/k``, which
-    brackets the smallest total between two closed-form totals. For two arms they are at
-    most one apart, so a skewed split never steps through billions of totals. For three or
-    more arms whose bracket is wider than ``_ALLOCATE_SCAN_LIMIT``, the search stops and
-    returns the upper total, which still gives every arm its share but can exceed the
-    smallest total by up to ``(k-2) / (k * smallest_share)`` visitors.
+    brackets the smallest total between two closed-form totals, at most one apart for two
+    arms. The bracket uses exact quotas and is widened to cover float rounding in
+    ``apportion_n`` below ``_FLOAT_APPORTION_LIMIT``. When it is still wider than
+    ``_ALLOCATE_SCAN_LIMIT`` (three or more arms with an arm below about one in 300,000
+    visitors), the search jumps to the top of the bracket: that total gives every arm its
+    share but can exceed the smallest one by up to about ``(k-2) / (k * smallest_share)``.
     """
     weights = _integer_weights(proportions)
     total = sum(weights)
@@ -200,11 +212,22 @@ def allocate_split(n_total_required: float, proportions: Sequence[float]) -> lis
         floor_total,
         *((m * k - 1) * total // (k * w) + 1 for m, w in zip(need, weights, strict=True)),
     )
-    for n_total in range(low, min(high, low + _ALLOCATE_SCAN_LIMIT)):
-        arms = _apportion_weights(n_total, weights)
+    # Below _FLOAT_APPORTION_LIMIT, float remainders sum to the number of extra visitors
+    # only within n * (2k + 1) * 2**-53, which moves the smallest arm's crossover by up to
+    # that over its share. Widen the bracket by twice that there, plus two totals for
+    # rounding; above it, the quotas are exact.
+    slack = 2
+    if low < _FLOAT_APPORTION_LIMIT:
+        float_n = min(high, _FLOAT_APPORTION_LIMIT)
+        slack += -(-float_n * (4 * k + 2) * total // (min(weights) << 53))
+    low = max(floor_total, low - slack)
+    high += slack
+    scan = range(low, min(high, low + _ALLOCATE_SCAN_LIMIT))
+    for n_total in itertools.chain(scan, itertools.count(high)):
+        arms = apportion_n(n_total, proportions)
         if all(n >= m for n, m in zip(arms, need, strict=True)):
             return arms
-    return _apportion_weights(high, weights)
+    raise AssertionError("unreachable: itertools.count never ends")
 
 
 def _resolve_split(expected_split: Sequence[float] | None, n_variants: int) -> list[float] | None:
