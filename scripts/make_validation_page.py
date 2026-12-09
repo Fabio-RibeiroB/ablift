@@ -1,0 +1,626 @@
+"""Generate docs/validation.md: false-positive rates and interval coverage by method.
+
+Every row simulates experiments with a known truth and runs ablift's own analysis on them,
+in-process. Each (row, part) has its own seed, ``default_rng([BASE, crc32(row_id), part])``,
+so adding or changing a row never moves another row's numbers. Part 0 is the null set (no
+effect) and part 1 the effect set (the treatment multiplied by 1.05).
+
+The page ends with the counts as JSON in an HTML comment. ``tests/test_validation_page.py``
+re-renders the page from it, checks the claims against it, and (slow) regenerates every
+(row, part) and compares the counts exactly.
+
+    uv run python scripts/make_validation_page.py --jobs 2
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+import zlib
+from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from ablift.decision import evaluate_aa_check
+from ablift.engine import analyze, parse_payload
+from ablift.frequentist import _frequentist_comparisons
+from ablift.group_sequential import boundaries
+from ablift.models import AnalysisInput, VariantInput
+
+ROOT = Path(__file__).resolve().parents[1]
+PAGE = ROOT / "docs" / "validation.md"
+BASE = 373
+ALPHA = 0.05
+LIFT = 1.05
+LOOKS = 20
+BAYES_SAMPLES = 4000
+DATA_START = "<!-- validation-data"
+DATA_END = "-->"
+
+# --- Scenarios ------------------------------------------------------------------------------
+
+
+Draw = Callable[[np.random.Generator, int, float], dict[str, np.ndarray]]
+
+
+def _draw_conversion(rate: float) -> Draw:
+    def draw(rng: np.random.Generator, n: int, lift: float) -> dict[str, np.ndarray]:
+        return {"y": (rng.random(n) < rate * lift).astype(float)}
+
+    return draw
+
+
+def _draw_heavy_revenue(rng: np.random.Generator, n: int, lift: float) -> dict[str, np.ndarray]:
+    buyer = rng.random(n) < 0.10
+    z = rng.standard_normal(n)
+    return {"y": np.where(buyer, np.exp(3.0 + 1.5 * z), 0.0) * lift}
+
+
+def _draw_cuped(rng: np.random.Generator, n: int, lift: float) -> dict[str, np.ndarray]:
+    x = rng.standard_normal(n)
+    e = rng.standard_normal(n)
+    return {"y": (10.0 + 3.0 * (0.7 * x + 0.714 * e)) * lift, "x": x}
+
+
+@dataclass(frozen=True)
+class Scenario:
+    id: str
+    description: str
+    metric: str  # "conversion_rate" or "arpu"
+    n_control: int
+    n_treatment: int
+    control_mean: float  # true control mean; the true absolute lift is 0.05 times it
+    draw: Draw
+    expected_split: tuple[float, float] | None = None
+    cuped: bool = False
+
+
+SCENARIOS: dict[str, Scenario] = {
+    s.id: s
+    for s in [
+        Scenario(
+            "conv-5",
+            "Conversion rate 5%, 10,000 per arm.",
+            "conversion_rate",
+            10_000,
+            10_000,
+            0.05,
+            _draw_conversion(0.05),
+        ),
+        Scenario(
+            "conv-rare",
+            "Conversion rate 0.5%, 10,000 per arm (about 50 conversions each).",
+            "conversion_rate",
+            10_000,
+            10_000,
+            0.005,
+            _draw_conversion(0.005),
+        ),
+        Scenario(
+            "conv-uneven",
+            "Conversion rate 5%, 18,000 control and 2,000 treatment, `expected_split` 0.9/0.1.",
+            "conversion_rate",
+            18_000,
+            2_000,
+            0.05,
+            _draw_conversion(0.05),
+            expected_split=(0.9, 0.1),
+        ),
+        Scenario(
+            "revenue-heavy",
+            "Revenue per visitor: 10% buyers, buyer revenue `exp(3 + 1.5z)` (lognormal, "
+            "heavy tail), 5,000 per arm.",
+            "arpu",
+            5_000,
+            5_000,
+            0.10 * math.exp(3.0 + 1.5**2 / 2.0),
+            _draw_heavy_revenue,
+        ),
+        Scenario(
+            "revenue-cuped",
+            "Revenue per visitor with CUPED: `y = 10 + 3(0.7x + 0.714e)` with standard normal "
+            "`x` (the pre-period covariate) and `e`, correlation 0.7, 5,000 per arm.",
+            "arpu",
+            5_000,
+            5_000,
+            10.0,
+            _draw_cuped,
+            cuped=True,
+        ),
+    ]
+}
+
+
+# --- Rows -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Row:
+    id: str
+    table: int  # 1: one planned look; 2: 20 equal looks on the same cumulative data
+    scenario: str
+    method: str  # fixed, sequential, bayesian, group-sequential
+    runs: int
+    parts: tuple[int, ...]  # 0: null set (false positives), 1: effect set (coverage)
+    claim: str  # "calibrated", "misuse" or "none"
+    label: str
+
+
+ONE_LOOK_METHODS = ("fixed", "sequential", "bayesian")
+MANY_LOOK_METHODS = (
+    ("fixed", "misuse", "fixed, checked at every look (misuse)"),
+    ("bayesian", "misuse", "bayesian, checked at every look (misuse)"),
+    ("sequential", "calibrated", "sequential"),
+    ("group-sequential", "calibrated", "group-sequential, 20 planned O'Brien-Fleming looks"),
+)
+
+
+def _rows() -> list[Row]:
+    rows = []
+    for scenario in SCENARIOS:
+        for method in ONE_LOOK_METHODS:
+            bayes = method == "bayesian"
+            rows.append(
+                Row(
+                    f"one-look/{scenario}/{method}",
+                    1,
+                    scenario,
+                    method,
+                    1_000 if bayes else 2_000,
+                    (0, 1),
+                    "none" if bayes else "calibrated",
+                    method,
+                )
+            )
+    for scenario in ("conv-5", "revenue-heavy"):
+        for method, claim, label in MANY_LOOK_METHODS:
+            rows.append(
+                Row(
+                    f"{LOOKS}-looks/{scenario}/{method}",
+                    2,
+                    scenario,
+                    method,
+                    1_000,
+                    (0, 1) if scenario == "conv-5" else (0,),
+                    claim,
+                    label,
+                )
+            )
+    return rows
+
+
+ROWS: list[Row] = _rows()
+ROWS_BY_ID: dict[str, Row] = {r.id: r for r in ROWS}
+
+
+def seed_sequence(row_id: str, part: int) -> list[int]:
+    """The seed of one (row, part): it depends on nothing but the row id and the part."""
+    return [BASE, zlib.crc32(row_id.encode()), part]
+
+
+# --- One analysis ---------------------------------------------------------------------------
+
+
+def _arm(name: str, sums: dict[str, np.ndarray], k: int, m: int, metric: str) -> dict[str, Any]:
+    """The arm's summary at look ``k``, over its first ``m`` units."""
+    arm: dict[str, Any] = {"name": name, "visitors": m}
+    if metric == "conversion_rate":
+        arm["conversions"] = round(sums["y"][k])
+        return arm
+    arm |= {
+        "conversions": round(sums["pos"][k]),
+        "revenue_sum": float(sums["y"][k]),
+        "revenue_sum_squares": float(sums["yy"][k]),
+    }
+    if "x" in sums:
+        arm |= {
+            "covariate_sum": float(sums["x"][k]),
+            "covariate_sum_squares": float(sums["xx"][k]),
+            "outcome_covariate_sum": float(sums["xy"][k]),
+        }
+    return arm
+
+
+def _look_sums(draw: dict[str, np.ndarray], sizes: list[int], metric: str) -> dict[str, np.ndarray]:
+    """Running sums of each per-unit quantity at each look's sample size."""
+    starts = [0, *sizes[:-1]]
+    y = draw["y"]
+    parts = {"y": y}
+    if metric != "conversion_rate":
+        parts |= {"yy": y * y, "pos": (y > 0).astype(float)}
+    if "x" in draw:
+        x = draw["x"]
+        parts |= {"x": x, "xx": x * x, "xy": x * y}
+    return {key: np.cumsum(np.add.reduceat(v, starts)) for key, v in parts.items()}
+
+
+def _payload(
+    sc: Scenario, method: str, arms: list[dict[str, Any]], run: int, tau: float | None
+) -> dict[str, Any]:
+    arms[0]["is_control"] = True
+    payload: dict[str, Any] = {
+        "experiment_name": "validation",
+        "method": method,
+        "primary_metric": sc.metric,
+        "alpha": ALPHA,
+        "variants": arms,
+    }
+    if sc.expected_split is not None:
+        payload["expected_split"] = list(sc.expected_split)
+    if method == "bayesian":
+        payload |= {"samples": BAYES_SAMPLES, "random_seed": run + 1}
+    if tau is not None:
+        payload["sequential_tau"] = tau
+    return payload
+
+
+@dataclass
+class Look:
+    flagged: bool
+    abs_ci: tuple[float | None, float | None]
+    rel_ci: tuple[float | None, float | None]
+    tau: float | None
+
+
+def _look(
+    sc: Scenario,
+    row: Row,
+    data: list[dict[str, np.ndarray]],
+    k: int,
+    sizes: tuple[int, int],
+    run: int,
+    tau: float | None,
+    critical: float | None,
+) -> Look:
+    names = ("control", "B")
+    arms = [_arm(n, d, k, m, sc.metric) for n, d, m in zip(names, data, sizes, strict=True)]
+    if row.method == "group-sequential":
+        # Boundaries are computed once per row, as tests/test_group_sequential.py does, and
+        # passed straight to the comparison code; a --state look history per run is too slow.
+        assert critical is not None
+        variants = [VariantInput(**a) for a in arms]
+        inp = AnalysisInput("validation", "group-sequential", variants, primary_metric=sc.metric)
+        (comp,) = _frequentist_comparisons(
+            inp, variants[0], variants[1:], critical_values={"B": critical}
+        )
+        flagged = abs(comp.test_statistic or 0.0) >= critical
+    else:
+        inp = parse_payload(_payload(sc, row.method, arms, run, tau))
+        result = analyze(inp)
+        (comp,) = result.comparisons
+        flagged = bool(evaluate_aa_check(result, inp)["flagged_variants"])
+    return Look(
+        flagged,
+        (comp.ci_low, comp.ci_high),
+        (comp.relative_ci_low, comp.relative_ci_high),
+        comp.sequential_tau,
+    )
+
+
+def _status(ci: tuple[float | None, float | None], truth: float) -> str:
+    low, high = ci
+    if low is None or high is None:
+        return "null"
+    return "covered" if low <= truth <= high else "missed"
+
+
+# --- One (row, part) ------------------------------------------------------------------------
+
+
+def simulate(row_id: str, part: int) -> dict[str, int]:
+    """Run one (row, part) and return its counts.
+
+    Part 0 counts runs with a false positive at any look. Part 1 counts, for the absolute and
+    the relative interval, runs where no bounded interval missed the true lift (covered), and
+    runs with no miss that had a null bound at some look (null).
+    """
+    row = ROWS_BY_ID[row_id]
+    sc = SCENARIOS[row.scenario]
+    rng = np.random.default_rng(seed_sequence(row_id, part))
+    lift = LIFT if part == 1 else 1.0
+    truth = {"abs": sc.control_mean * (lift - 1.0), "rel": lift - 1.0}
+    looks = 1 if row.table == 1 else LOOKS
+    plan = [
+        (round(k * sc.n_control / looks), round(k * sc.n_treatment / looks))
+        for k in range(1, looks + 1)
+    ]
+    critical: list[float | None] = [None] * looks
+    if row.method == "group-sequential":
+        bounds, _ = boundaries([k / looks for k in range(1, looks + 1)], ALPHA, "obrien-fleming")
+        critical = list(bounds)
+    # ablift reports no relative interval for group-sequential, so there is none to check.
+    kinds = ("abs",) if row.method == "group-sequential" else ("abs", "rel")
+    counts = {"runs": row.runs}
+    if part == 0:
+        counts["false_positives"] = 0
+    else:
+        counts |= {f"{kind}_{what}": 0 for kind in kinds for what in ("covered", "null")}
+    for run in range(row.runs):
+        data = [
+            _look_sums(sc.draw(rng, sc.n_control, 1.0), [c for c, _ in plan], sc.metric),
+            _look_sums(sc.draw(rng, sc.n_treatment, lift), [t for _, t in plan], sc.metric),
+        ]
+        tau: float | None = None
+        seen: dict[str, set[str]] = {kind: set() for kind in kinds}
+        for k, sizes in enumerate(plan):
+            look = _look(sc, row, data, k, sizes, run, tau, critical[k])
+            if row.method == "sequential" and k == 0:
+                # Pin tau at the first look's value, as --state does; without it the default
+                # tau would be re-estimated from each look's data.
+                tau = look.tau
+            if part == 0:
+                if look.flagged:
+                    counts["false_positives"] += 1
+                    break
+                continue
+            for kind in kinds:
+                seen[kind].add(_status(look.abs_ci if kind == "abs" else look.rel_ci, truth[kind]))
+            if all("missed" in s for s in seen.values()):
+                break
+        if part == 1:
+            # Covered: no bounded interval missed and at least one was bounded. A null bound
+            # excludes nothing, so it cannot miss, but it is never counted as covered on its
+            # own; runs that had one (and no miss) are counted in the null column.
+            for kind, statuses in seen.items():
+                if "missed" in statuses:
+                    continue
+                counts[f"{kind}_covered"] += "covered" in statuses
+                counts[f"{kind}_null"] += "null" in statuses
+    return counts
+
+
+def _timed(task: tuple[str, int]) -> tuple[str, int, dict[str, int], float]:
+    start = time.process_time()
+    counts = simulate(*task)
+    return task[0], task[1], counts, time.process_time() - start
+
+
+def _cost(task: tuple[str, int]) -> float:
+    row = ROWS_BY_ID[task[0]]
+    per_call = 4.0 if row.method == "bayesian" else 1.0
+    return row.runs * (LOOKS if row.table == 2 else 1) * per_call
+
+
+def run_all(jobs: int) -> dict[str, Any]:
+    tasks = sorted(((r.id, p) for r in ROWS for p in r.parts), key=_cost, reverse=True)
+    wall = time.perf_counter()
+    if jobs <= 1:
+        done = [_timed(t) for t in tasks]
+    else:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            done = list(pool.map(_timed, tasks))
+    wall = time.perf_counter() - wall
+    results: dict[str, dict[str, dict[str, int]]] = {r.id: {} for r in ROWS}
+    for row_id, part, counts, _ in done:
+        results[row_id][str(part)] = counts
+    return {
+        "base_seed": BASE,
+        "runtime": {
+            "jobs": jobs,
+            "wall_seconds": round(wall),
+            "cpu_seconds": round(sum(cpu for *_, cpu in done) + time.process_time()),
+        },
+        "rows": results,
+    }
+
+
+# --- Claims ---------------------------------------------------------------------------------
+
+
+def mc_se(p: float, runs: int) -> float:
+    return math.sqrt(p * (1.0 - p) / runs)
+
+
+def claim_misses(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+    """The claimed bounds this row misses; empty when it meets them or claims nothing."""
+    counts = rows[row.id]
+    misses = []
+    null = counts["0"]
+    fp = null["false_positives"] / null["runs"]
+    if row.claim == "calibrated":
+        if fp > ALPHA + 3 * mc_se(ALPHA, null["runs"]):
+            misses.append("false-positive rate above 5% + 3 SE")
+        if "1" in counts:
+            eff = counts["1"]
+            floor = 1 - ALPHA - 3 * mc_se(ALPHA, eff["runs"])
+            for kind, name in (("abs", "absolute"), ("rel", "relative")):
+                if f"{kind}_covered" in eff and eff[f"{kind}_covered"] / eff["runs"] < floor:
+                    misses.append(f"{name} coverage below 95% - 3 SE")
+    elif row.claim == "misuse" and fp < 0.10:
+        misses.append("false-positive rate below 10%, so the misuse did not show")
+    return misses
+
+
+# --- Page -----------------------------------------------------------------------------------
+
+
+def _cell(count: int, runs: int) -> str:
+    p = count / runs
+    return f"{count:,} ({100 * p:.1f}% ± {100 * mc_se(p, runs):.1f})"
+
+
+def _status_text(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> str:
+    if row.claim == "none":
+        return "reported only"
+    if claim_misses(row, rows):
+        return "**approximate**"
+    return "inflated, as expected" if row.claim == "misuse" else "meets claim"
+
+
+def _table(table: int, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+    lines = [
+        "| Scenario | Method | Runs per set | False positives (null set) "
+        "| Absolute coverage (effect set) | Relative coverage (effect set) | Null bounds | Status |",
+        "|---|---|---:|---:|---:|---:|---:|---|",
+    ]
+    for row in (r for r in ROWS if r.table == table):
+        counts = rows[row.id]
+        null = counts["0"]
+        cells = [
+            f"`{row.scenario}`",
+            row.label,
+            f"{row.runs:,}",
+            _cell(null["false_positives"], null["runs"]),
+        ]
+        if "1" in counts:
+            eff = counts["1"]
+            has_rel = "rel_covered" in eff
+            cells += [
+                _cell(eff["abs_covered"], eff["runs"]),
+                _cell(eff["rel_covered"], eff["runs"]) if has_rel else "none reported",
+                f"{eff['abs_null']:,} / " + (f"{eff['rel_null']:,}" if has_rel else "none"),
+            ]
+        else:
+            cells += ["not run", "not run", "not run"]
+        cells.append(_status_text(row, rows))
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
+def render(data: dict[str, Any]) -> str:
+    rows = data["rows"]
+    rt = data["runtime"]
+    approximate = [(r.id, claim_misses(r, rows)) for r in ROWS if claim_misses(r, rows)]
+    scenario_lines = [f"- `{s.id}`: {s.description}" for s in SCENARIOS.values()]
+    lines = [
+        "# Validation",
+        "",
+        "This page shows how often each `ablift analyze` method reports a difference that is "
+        "not there, and how often its intervals contain the true lift. Every number comes from "
+        "simulated experiments with a known truth, analysed by ablift's own code. It also shows "
+        "what goes wrong when a method is used the wrong way, such as checking a fixed-horizon "
+        "test every day.",
+        "",
+        "The page is generated by "
+        "[`scripts/make_validation_page.py`](../scripts/make_validation_page.py). A slow test "
+        "regenerates every count on each pull request and fails if one moves, so a change to "
+        "the statistics has to update this page in the same diff.",
+        "",
+        "## What is simulated",
+        "",
+        "Each row compares a control with one treatment at alpha = 0.05, on one of these "
+        "scenarios:",
+        "",
+        *scenario_lines,
+        "",
+        "Each row runs two sets of experiments:",
+        "",
+        "- **Null set:** no effect. A false positive is a run where the A/A check, the same rule "
+        "`--aa` uses, flags the treatment. For group-sequential it is a run where |z| reaches "
+        "that look's boundary.",
+        "- **Effect set:** the treatment is multiplied by 1.05 (a conversion rate of 5% becomes "
+        "5.25%; every revenue value is 5% higher), so the true relative lift is 5% and the true "
+        "absolute lift is 5% of the control mean. A run is covered when the interval contains "
+        "the true lift. Runs where a bound is `null` (ablift could not bound the interval) are "
+        "not counted as covered; the **Null bounds** column counts them (absolute / relative).",
+        "",
+        "Each cell shows the count, the rate and one Monte Carlo standard error, "
+        "`sqrt(p(1 - p) / runs)`, where `p` is the observed rate. With 2,000 runs a rate near 5% "
+        "has an SE of about 0.5 percentage points.",
+        "",
+        "## One planned look",
+        "",
+        "Each run is analysed once, at its full sample size. Fixed and sequential rows run "
+        "2,000 experiments per set. Bayesian rows run 1,000, with `samples=4000` posterior "
+        "draws and their own `random_seed` per run, to keep the page under a few CPU-minutes.",
+        "",
+        *_table(1, rows),
+        "",
+        f"## {LOOKS} looks at the same experiment",
+        "",
+        f"Each run is analysed at {LOOKS} equally spaced looks on the same growing data. A "
+        "false positive is a run flagged at any look. A run is covered when no look's interval "
+        "excludes the truth. A look whose interval has a `null` bound excludes nothing, so it "
+        "cannot miss; the **Null bounds** column counts runs with no miss that had a `null` bound "
+        "at some look. Early looks of a sequential test often have an unbounded relative "
+        "interval. Coverage is measured on `conv-5` only, and each set has 1,000 runs.",
+        "",
+        "- **fixed, checked at every look** and **bayesian, checked at every look** are the "
+        "misuse: acting on the first look that looks significant.",
+        "- **sequential** keeps `sequential_tau` at the first look's value for every later look, "
+        "as `--state` does.",
+        f"- **group-sequential** plans {LOOKS} equal looks with O'Brien-Fleming spending. Its "
+        "boundaries are computed once and passed to ablift's comparison code; the false-positive "
+        "rule is |z| at or above the look's boundary. ablift reports no relative interval for "
+        "group-sequential.",
+        "",
+        *_table(2, rows),
+        "",
+        "## What each method claims",
+        "",
+        "A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, "
+        "`sqrt(0.05 * 0.95 / runs)`. A row that misses one is kept as it is and marked "
+        '**approximate**, never reseeded or tuned. A misuse row is marked "inflated, as '
+        'expected" when its false-positive rate is at least 10%.',
+        "",
+        "- **fixed** claims a false-positive rate of at most 5% and 95% coverage at one planned "
+        "look. It claims nothing when checked repeatedly, and its misuse rows show a rate well "
+        "above 5%: Armitage, McPherson and Rowe (1969) give 24.8% for 20 looks at normal data.",
+        "- **sequential** (mSPRT) claims at most 5% false positives and at least 95% coverage "
+        "over every look at once, however often you check.",
+        f"- **group-sequential** claims the same over its planned looks, here {LOOKS}, when the "
+        "looks happen as planned.",
+        "- **bayesian** reports posterior probabilities and credible intervals. It makes no "
+        "frequentist claim, so its rows are reported only. The false-positive rule is the A/A "
+        "check's: P(treatment beats control) at or beyond 97.5% or 2.5%. Repeated looks inflate "
+        "it like they inflate the fixed test, and ablift flags them with "
+        "`bayesian_repeated_looks` when it can see them through `--state`.",
+        "",
+    ]
+    if approximate:
+        lines += [
+            "Rows marked approximate, by row id (`table/scenario/method`), with the bound each "
+            "misses. With one look a `null` bound counts against coverage, so a row can miss "
+            "through `null` bounds alone; the Null bounds column shows how many.",
+            "",
+            *(f"- `{row_id}`: {'; '.join(misses)}." for row_id, misses in approximate),
+            "",
+        ]
+    lines += [
+        "## Regenerate",
+        "",
+        "<!-- docs-test: skip -->",
+        "```bash",
+        "uv run python scripts/make_validation_page.py --jobs 2",
+        "```",
+        "",
+        f"The last run took {rt['wall_seconds']} seconds of wall time and {rt['cpu_seconds']} "
+        f"CPU-seconds with `--jobs {rt['jobs']}` on a 4-core machine. Seeds are "
+        "`numpy.random.default_rng([BASE, crc32(row_id), part])` with "
+        f"`BASE = {data['base_seed']}` and part 0 for the null set, 1 for the effect set, so "
+        "adding a row changes no other row. The counts below feed the tables and the tests.",
+        "",
+        DATA_START,
+        json.dumps(data, indent=1, sort_keys=True),
+        DATA_END,
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def load(text: str) -> dict[str, Any]:
+    """The counts embedded at the end of the page."""
+    start = text.index(DATA_START) + len(DATA_START)
+    end = text.index(DATA_END, start)
+    return json.loads(text[start:end])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate docs/validation.md.")
+    parser.add_argument("--jobs", type=int, default=1, help="worker processes (default 1)")
+    parser.add_argument("--output", type=Path, default=PAGE)
+    args = parser.parse_args()
+    data = run_all(args.jobs)
+    args.output.write_text(render(data), encoding="utf-8")
+    rt = data["runtime"]
+    print(f"wrote {args.output}: {rt['wall_seconds']} s wall, {rt['cpu_seconds']} CPU-s")
+
+
+if __name__ == "__main__":
+    main()
