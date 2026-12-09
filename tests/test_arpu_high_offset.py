@@ -212,8 +212,9 @@ def test_bayesian_arpu_zero_variance_rounding_tie_has_zero_lift() -> None:
 def test_snap_keeps_rates_that_differ_beyond_rounding() -> None:
     """Tied constant draws align the rates only when the rates also tie within rounding.
 
-    A custom prior can shrink two different arm means onto the same constant posterior; the
-    point estimates still differ and must not be overwritten.
+    A safeguard: under the reference prior a constant arm's draws equal its rate, and the CLI's
+    prior limits keep custom priors from collapsing different means onto one constant. If draws
+    ever tied while the rates did not, the point estimates must not be overwritten.
     """
     arms = [
         VariantInput(name="c", visitors=10, is_control=True),

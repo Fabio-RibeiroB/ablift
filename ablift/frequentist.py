@@ -9,8 +9,8 @@ from statistics import NormalDist
 from typing import TYPE_CHECKING
 
 from .comparison import (
-    _EPS,
     _comparison,
+    _mean_rounding_error,
     _ratio_mean_and_var,
     _relative_interval,
     _unadjusted_control_mean,
@@ -623,15 +623,6 @@ def two_proportion_test(x1: int, n1: int, x2: int, n2: int) -> tuple[float, floa
     unpooled_se = math.sqrt((p1 * (1 - p1) / n1) + (p2 * (1 - p2) / n2))
 
     return p_value, z, unpooled_se
-
-
-def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
-    """Bound on the rounding error of ``mean2 - mean1`` when each mean is ``sum / n``.
-
-    Two arms where every user spent the same amount can have means a few ulps apart
-    (999 x 0.70 vs 1000 x 0.70); a difference this small is not a real difference.
-    """
-    return (n1 + n2) * _EPS * max(abs(mean1), abs(mean2))
 
 
 def _betacf(x: float, a: float, b: float) -> float:

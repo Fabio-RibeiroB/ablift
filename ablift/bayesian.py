@@ -8,9 +8,9 @@ from typing import Any
 import numpy as np
 
 from .comparison import (
-    _EPS,
     _comparison,
     _control_mean_is_zero,
+    _mean_rounding_error,
     _ratio_mean_and_var,
     _relative,
     _unadjusted_control_mean,
@@ -34,23 +34,19 @@ def _finite_or_none(values: np.ndarray) -> list[float | None]:
     return [float(v) if math.isfinite(v) else None for v in values]
 
 
-def _within_rounding(a: float, b: float, n_a: int, n_b: int) -> bool:
-    """Whether means of ``n_a`` and ``n_b`` values differ by float summation rounding only."""
-    return abs(a - b) <= (n_a + n_b) * _EPS * max(abs(a), abs(b))
-
-
 def _snap_zero_variance_ties(
     ordered_variants: list[VariantInput],
     rates: list[float],
     draws: list[np.ndarray],
 ) -> tuple[list[float], list[np.ndarray]]:
-    """Align zero-variance arm draws, and rates, whose means agree within float summation rounding.
+    """Align zero-variance arms whose means agree within float summation rounding.
 
     Under the exact reference prior (or zero-variance ratio draws), an arm where every user
     has the same value produces a constant posterior draw array. Two arms with the same
     constant value and different sizes (e.g. 1000 x 0.70 vs 999 x 0.70, or equal means
     rescaled by a non-power-of-two currency factor) can differ by a few ulps, turning a tie
-    into ``probability_beats_control = 1.0``. Matches ``frequentist._mean_rounding_error``.
+    into ``probability_beats_control = 1.0``. The tie rule is fixed-horizon's
+    ``_mean_rounding_error``.
 
     A tied arm's rate is aligned too when it is also within rounding, so the reported lift is
     exactly 0 inside its ``[0, 0]`` interval rather than a residue A/A checks read as a
@@ -75,9 +71,10 @@ def _snap_zero_variance_ties(
             ref = const_vals[earlier]
             assert ref is not None
             n_i = ordered_variants[earlier].visitors
-            if _within_rounding(ref, val, n_i, n_j):
+            if abs(val - ref) <= _mean_rounding_error(n_i, ref, n_j, val):
                 snapped[idx] = snapped[earlier]
-                if _within_rounding(snapped_rates[earlier], rates[idx], n_i, n_j):
+                rate_i, rate_j = snapped_rates[earlier], rates[idx]
+                if abs(rate_j - rate_i) <= _mean_rounding_error(n_i, rate_i, n_j, rate_j):
                     snapped_rates[idx] = snapped_rates[earlier]
                 break
     return snapped_rates, snapped
