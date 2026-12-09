@@ -302,6 +302,26 @@ def test_readme_demo_output_matches_current_cli_output() -> None:
     _assert_trimmed_json_matches(shown, actual)
 
 
+def test_readme_banner_matches_current_cli_output() -> None:
+    """docs/banner.svg plots real demo numbers; regenerate it with scripts/make_banner.py."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from make_banner import BANNER, alt_text, render
+
+    run = CliRunner().invoke(
+        cli,
+        ["analyze", str(ROOT / "examples" / "checkout_test.csv"), "--method", "sequential"],
+        catch_exceptions=False,
+    )
+    assert run.exit_code == 0, run.output
+    report = json.loads(run.stdout)
+    assert BANNER.read_text(encoding="utf-8") == render(report), (
+        "docs/banner.svg is stale: run `uv run python scripts/make_banner.py`"
+    )
+    assert f'docs/banner.svg" alt="{alt_text(report)}"' in README.read_text(encoding="utf-8"), (
+        "README banner alt text is stale: copy alt_text() from scripts/make_banner.py"
+    )
+
+
 def test_no_generated_artifacts_are_tracked() -> None:
     try:
         tracked = subprocess.run(
@@ -331,7 +351,7 @@ def test_release_pins_readme_links_to_the_tag() -> None:
     pinned = pin(readme, "v9.9.9")
     assert "ablift/ablift/blob/main/" in readme
     assert not re.search(r"ablift/ablift/(?:(?:blob|tree)/)?main/", pinned)
-    assert "raw.githubusercontent.com/ablift/ablift/v9.9.9/docs/logo.svg" in pinned
+    assert "raw.githubusercontent.com/ablift/ablift/v9.9.9/docs/banner.svg" in pinned
     assert "astral-sh/ruff/main/" in pinned  # other repos' links are left alone
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "/tree/main/docs" in project

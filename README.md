@@ -1,4 +1,4 @@
-<img src="https://raw.githubusercontent.com/ablift/ablift/main/docs/logo.svg" alt="ablift logo" width="80" align="right">
+<img src="https://raw.githubusercontent.com/ablift/ablift/main/docs/banner.svg" alt="ablift: A/B test statistics in one CLI, built for agents and pipelines. Relative lift vs control with 97.5% anytime-valid intervals from the sequential checkout example: new_checkout +17.5% (+3.6% to +33.5%); express_pay +4.2% (-8.6% to +18.8%)" width="600">
 
 # ablift
 
