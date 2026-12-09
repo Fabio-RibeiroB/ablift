@@ -63,10 +63,21 @@ class BayesianReportTests(unittest.TestCase):
         self.assertIn("- Treatment CR: 4.600%", self.report)
         # A rate's absolute lift is a difference of proportions: percentage points,
         # not the percent the relative lift uses, and not raw decimals (#317).
-        self.assertIn("- Absolute lift: 0.60 pp", self.report)
+        self.assertIn("- Absolute lift: +0.60 pp", self.report)
         self.assertIn("- Relative lift: 15.000%", self.report)
-        self.assertIn("(absolute lift): [0.04 pp, 1.16 pp]", self.report)
+        self.assertIn("(absolute lift): [+0.04 pp, +1.16 pp]", self.report)
         self.assertNotIn("- Absolute lift: 0.600%", self.report)
+
+    def test_small_rate_lift_keeps_its_digits_in_pp(self):
+        # 500 vs 540 per million is a 0.004 pp lift: two fixed decimals would
+        # print it as 0.00 pp, hiding a real difference.
+        report = _report(
+            method="fixed",
+            variants=_variants(("control", 1_000_000, 500), ("v1", 1_000_000, 540)),
+        )
+        self.assertIn("- Absolute lift: +0.004 pp", report)
+        self.assertIn("- Confidence interval (absolute lift): [-0.002 pp, +0.01 pp]", report)
+        self.assertNotIn("0.00 pp", report)
 
     def test_arpu_formatting_is_plain_float(self):
         report = _report(primary_metric="arpu", variants=_arpu_variants())

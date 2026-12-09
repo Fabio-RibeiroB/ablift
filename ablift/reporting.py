@@ -28,15 +28,15 @@ def _fmt_pct(value: float | None) -> str:
 
 
 def _fmt_pp(value: float | None) -> str:
-    """An absolute lift on a rate, in percentage points: 0.005 -> ``0.50 pp``.
+    """A rate's absolute lift in signed percentage points, as the Executive Summary prints it.
 
-    A rate's absolute lift is a difference of proportions, not a proportion, so
-    printing it with ``%`` next to a relative lift invites reading it as the same
-    kind of number (#317).
+    A difference of proportions is not a proportion, so it gets ``pp`` rather than
+    the ``%`` the relative lift uses (#317). Small lifts keep extra decimals instead
+    of rounding to ``0.00 pp``.
     """
     if value is None:
         return "n/a"
-    return f"{value * 100:.2f} pp"
+    return _fmt_exec_delta(value, "conversion_rate")
 
 
 def _fmt_level(level: float) -> str:
