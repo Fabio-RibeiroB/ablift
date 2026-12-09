@@ -128,6 +128,29 @@ _EXCLUSIVE_PAIRS = {
 }
 
 
+def _fold_decision_thresholds(layers: list[dict[str, Any]], method: str) -> list[dict[str, Any]]:
+    """Each layer's legacy ``decision_thresholds`` as part of its ``decision_policy``.
+
+    Merged as separate keys, any ``decision_policy`` replaced every ``decision_thresholds``
+    field, whichever layer set it. Folded per layer, a higher layer overrides only the fields
+    it sets. Only Bayesian runs read the alias, and a run with no ``decision_policy`` keeps
+    it, so ``source`` still names it.
+    """
+    if method != "bayesian" or not any(
+        isinstance(layer.get("decision_policy"), dict) for layer in layers
+    ):
+        return layers
+    folded = []
+    for layer in layers:
+        thresholds = layer.get("decision_thresholds")
+        policy = layer.get("decision_policy")
+        if isinstance(thresholds, dict) and (policy is None or isinstance(policy, dict)):
+            layer = {k: v for k, v in layer.items() if k != "decision_thresholds"}
+            layer["decision_policy"] = _deep_merge({"enabled": True, **thresholds}, policy or {})
+        folded.append(layer)
+    return folded
+
+
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
     for key, value in override.items():
@@ -431,9 +454,14 @@ def _merge_json_payload(
     input_payload: Any,
     config_payload: dict[str, Any],
     defaults: dict[str, Any],
+    *,
+    method: str,
 ) -> dict[str, Any]:
     if not isinstance(input_payload, dict):
         raise ValueError("JSON input must be an object with a 'variants' or 'strata' list.")
+    config_payload, input_payload, defaults = _fold_decision_thresholds(
+        [config_payload, input_payload, defaults], method
+    )
 
     input_variants = input_payload.get("variants")
     input_strata = input_payload.get("strata")
@@ -756,20 +784,25 @@ def _load_analysis_payload(
                 scoped = {k: v for k, v in scoped.items() if k != "rope"}
             else:
                 scoped = {**scoped, "rope": filtered_rope}
-        return _merge_json_payload(input_payload, scoped, defaults)
+        return _merge_json_payload(input_payload, scoped, defaults, method=method)
 
-    method = defaults.get("method") or config_payload.get("method") or "bayesian"
+    method = str(defaults.get("method") or config_payload.get("method") or "bayesian")
     merged_defaults = _deep_merge(
-        _drop_unused_method_settings(
-            config_payload, str(method), bootstrap=bootstrap, cuped_cross_fit=cuped_cross_fit
-        ),
-        defaults,
+        *_fold_decision_thresholds(
+            [
+                _drop_unused_method_settings(
+                    config_payload, method, bootstrap=bootstrap, cuped_cross_fit=cuped_cross_fit
+                ),
+                defaults,
+            ],
+            method,
+        )
     )
 
     def _scope_tabular_config_settings(payload: dict[str, Any]) -> dict[str, Any]:
         effective_metric = str(payload.get("primary_metric") or "conversion_rate")
         if (
-            str(method) == "bayesian"
+            method == "bayesian"
             and defaults.get("priors") is None
             and payload.get("priors") is not None
         ):
