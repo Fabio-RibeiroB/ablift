@@ -33,6 +33,14 @@ def _report(**overrides):
     return build_markdown_report(analyze(parse_payload(payload)))
 
 
+def _stratified_report(method, strata, **overrides):
+    payload = {"experiment_name": "report_strat", "method": method, "strata": strata}
+    if method == "bayesian":
+        payload.update(samples=2000, random_seed=3)
+    payload.update(overrides)
+    return build_markdown_report(analyze(parse_payload(payload)))
+
+
 def _arpu_variants():
     return [
         {
@@ -58,11 +66,77 @@ class BayesianReportTests(unittest.TestCase):
     def setUp(self):
         self.report = _report()
 
-    def test_conversion_formatting_is_percent(self):
+    def test_conversion_formatting_uses_pp_for_the_absolute_lift(self):
         self.assertIn("- Control CR: 4.000%", self.report)
         self.assertIn("- Treatment CR: 4.600%", self.report)
-        self.assertIn("- Absolute lift: 0.600%", self.report)
+        # A rate's absolute lift is a difference of proportions: percentage points,
+        # not the percent the relative lift uses, and not raw decimals (#317).
+        self.assertIn("- Absolute lift: +0.60 pp", self.report)
         self.assertIn("- Relative lift: 15.000%", self.report)
+        self.assertIn("(absolute lift): [+0.04 pp, +1.16 pp]", self.report)
+        self.assertNotIn("- Absolute lift: 0.600%", self.report)
+
+    def test_small_rate_lift_keeps_its_digits_in_pp(self):
+        # 500 vs 540 per million is a 0.004 pp lift: two fixed decimals would
+        # print it as 0.00 pp, hiding a real difference.
+        report = _report(
+            method="fixed",
+            variants=_variants(("control", 1_000_000, 500), ("v1", 1_000_000, 540)),
+        )
+        self.assertIn("- Absolute lift: +0.004 pp", report)
+        self.assertIn("- Confidence interval (absolute lift): [-0.002 pp, +0.01 pp]", report)
+        self.assertNotIn("0.00 pp", report)
+
+    def test_stratified_tables_print_a_rates_lift_in_pp(self):
+        strata = [
+            {"name": "mobile", "variants": _variants(("control", 20000, 800), ("v1", 20000, 900))},
+            {
+                "name": "desktop",
+                "variants": _variants(("control", 20000, 1000), ("v1", 20000, 1040)),
+            },
+        ]
+        for method in ("fixed", "sequential", "bayesian"):
+            with self.subTest(method=method):
+                report = _stratified_report(method, strata)
+                section = report.split("## Stratified Analysis", 1)[1].split("## Guardrails")[0]
+                # Overall, per-stratum and contrast rows: lifts and intervals in pp (#317).
+                self.assertIn("| 4.500% | 4.850% | +0.35 pp | 7.778% | [", section)
+                self.assertIn("| `mobile` | 50.0% | 40,000 | pass | `v1` | +0.50 pp | [", section)
+                self.assertIn(
+                    "| `v1` | `mobile` | `desktop` | +0.50 pp | +0.20 pp | -0.30 pp | [", section
+                )
+                self.assertIn(" pp, +", section)
+                self.assertNotIn("0.350%", section)
+                self.assertNotIn("0.500%", section)
+
+    def test_stratified_arpu_lift_stays_plain(self):
+        arpu = _arpu_variants()
+        report = _stratified_report(
+            "fixed",
+            [{"name": "a", "variants": arpu}, {"name": "b", "variants": arpu}],
+            primary_metric="arpu",
+        )
+        section = report.split("## Stratified Analysis", 1)[1]
+        self.assertIn("| 0.600000 | [", section)
+        self.assertNotIn(" pp", section)
+
+    def test_rate_guardrail_interval_is_in_pp(self):
+        guardrail = {
+            "name": "bounce_rate",
+            "metric": "conversion_rate",
+            "direction": "decrease",
+            "max_relative_change": 0.05,
+            "variants": [
+                {"name": "control", "conversions": 6000},
+                {"name": "v1", "conversions": 6050},
+            ],
+        }
+        report = _report(
+            method="fixed",
+            variants=_variants(("control", 20000, 800), ("v1", 20000, 900)),
+            guardrails=[guardrail],
+        )
+        self.assertIn("  - interval (absolute lift): [-0.50 pp, +1.00 pp]", report)
 
     def test_arpu_formatting_is_plain_float(self):
         report = _report(primary_metric="arpu", variants=_arpu_variants())
