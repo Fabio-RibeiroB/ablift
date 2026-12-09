@@ -1,7 +1,7 @@
 """Numerical edge cases that returned a wrong conclusion or hung (#407).
 
-Every expected value comes from scipy or an exact closed form computed here, never from an
-ablift helper.
+Every expected value comes from scipy, mpmath, or an exact closed form computed here, never
+from an ablift helper.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import math
 from decimal import Decimal, localcontext
 from fractions import Fraction
 
+import mpmath
 import pytest
 from scipy import stats
 
@@ -140,13 +141,28 @@ def test_state_sparse_check_matches_the_engine(treatment_failures: int) -> None:
     assert _is_sparse(look, "t") == _is_sparse_table(control, treatment)
 
 
-# scipy agrees with a 60-digit mpmath betainc to 3e-9 across this grid. 3.9e6 and 4e6
-# straddle the switch from the incomplete beta to the shifted chi-square limit.
+def _f_survival_exact(f: float, df1: int, df2: float) -> float:
+    """``P(F >= f)`` as the 60-digit regularized lower incomplete beta ``I_x(df2/2, df1/2)``.
+
+    ``x = df2 / (df2 + df1 f)``. Integrating up to ``x`` avoids the cancellation in
+    ``1 - I_{1-x}(df1/2, df2/2)``; on this grid it agrees with 150 digits to 1e-43.
+    """
+    with mpmath.workdps(60):
+        a, b, z = mpmath.mpf(df2) / 2, mpmath.mpf(df1) / 2, df1 * mpmath.mpf(f)
+        x = mpmath.mpf(df2) / (mpmath.mpf(df2) + z)
+        return float(mpmath.betainc(a, b, 0, x, regularized=True))
+
+
+# The reference is mpmath, not scipy: scipy 1.16, the lowest version the test group allows,
+# is wrong by up to 8e-7 at df2 = 1e10 and 5% at 1e15, and returns 1.0 or a value off by
+# orders of magnitude at 1e18 (fixed in scipy 1.17). abs=0 keeps the tiny upper tails
+# (down to 1e-114) under the relative check. 3.9e6 and 4e6 straddle the switch from the
+# incomplete beta to the shifted chi-square limit.
 @pytest.mark.parametrize("df1", [1, 2, 5, 20])
 @pytest.mark.parametrize("df2", [1e6, 3.9e6, 4e6, 1e8, 1e10, 1e12, 1e15, 1e18])
 @pytest.mark.parametrize("f", [0.5, 2.0, 5.0, 30.0])
-def test_f_survival_matches_scipy_at_huge_denominator_df(df1: int, df2: float, f: float) -> None:
-    assert f_survival(f, df1, df2) == pytest.approx(stats.f.sf(f, df1, df2), rel=2e-8)
+def test_f_survival_matches_mpmath_at_huge_denominator_df(df1: int, df2: float, f: float) -> None:
+    assert f_survival(f, df1, df2) == pytest.approx(_f_survival_exact(f, df1, df2), rel=2e-8, abs=0)
 
 
 def test_f_survival_tends_to_the_chi_square_limit() -> None:
