@@ -1,0 +1,32 @@
+{
+  "state_schema_version": "1",
+  "method": "bayesian",
+  "experiment_name": "checkout",
+  "primary_metric": "conversion_rate",
+  "control_variant": "control",
+  "created_at": "2026-12-08T18:21:23Z",
+  "looks": [
+    {
+      "look_number": 1,
+      "timestamp": "2026-12-08T18:21:23Z",
+      "look_id": null,
+      "input_hash": "sha256:25f1b6eeb7c8f7351a214cc1307b51551744b5aa7b24e55a9001c2fd64dd4a1d",
+      "visitors": {
+        "control": 10000,
+        "treatment": 10000
+      },
+      "recommendation_action": null
+    },
+    {
+      "look_number": 2,
+      "timestamp": "2026-12-08T18:21:23Z",
+      "look_id": null,
+      "input_hash": "sha256:15f6dcccd44be0de31c6fc53d5cd09245c300a9ba880cb5ab59a00b4261d5b0a",
+      "visitors": {
+        "control": 20000,
+        "treatment": 20000
+      },
+      "recommendation_action": null
+    }
+  ]
+}

@@ -3226,6 +3226,19 @@ def build_bayesian_state_schema() -> dict[str, Any]:
                 "description": "Visitors per variant at this look.",
             },
             "recommendation_action": _nullable({"type": "string"}),
+            "forced": {
+                "type": "boolean",
+                "description": (
+                    "Whether --force recorded this look past a visitor decrease; that look is "
+                    "flagged 'state_mismatch', and later looks are compared with its counts. "
+                    "Absent in files written before ablift recorded it (not forced)."
+                ),
+            },
+            "mismatches": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The visitor decreases --force recorded past; empty unless forced.",
+            },
         },
         "required": [
             "look_number",
@@ -3235,6 +3248,11 @@ def build_bayesian_state_schema() -> dict[str, Any]:
             "visitors",
             "recommendation_action",
         ],
+        "dependentRequired": {"forced": ["mismatches"], "mismatches": ["forced"]},
+        # A look is forced exactly when it records a mismatch.
+        "if": {"properties": {"forced": {"const": True}}, "required": ["forced"]},
+        "then": {"properties": {"mismatches": {"minItems": 1}}},
+        "else": {"properties": {"mismatches": {"maxItems": 0}}},
         "additionalProperties": False,
     }
     return {
@@ -3245,8 +3263,8 @@ def build_bayesian_state_schema() -> dict[str, Any]:
             "The file 'ablift analyze --method bayesian --state PATH' reads and rewrites: one "
             "entry per distinct look at the experiment. A run is flagged "
             "'bayesian_repeated_looks' once it holds a look with another input_hash. A look "
-            "with fewer visitors in an arm than an earlier look is rejected, unless it re-runs "
-            "a recorded payload. Versioned "
+            "with fewer visitors in an arm than an earlier look (since the last forced look) is "
+            "rejected unless it re-runs a recorded payload or passes --force. Versioned "
             f"by state_schema_version ({STATE_SCHEMA_VERSION!r}), separately from the output "
             "schema_version. "
             "Writing it leaves a hidden .<name>.lock file beside it."

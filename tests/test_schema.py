@@ -72,6 +72,15 @@ def validate_json_schema(
         target = _resolve_ref(schema["$ref"], root_schema)
         errors.extend(validate_json_schema(instance, target, root=root_schema, path=path))
 
+    if "if" in schema:
+        branch = (
+            "then" if not validate_json_schema(instance, schema["if"], root=root_schema) else "else"
+        )
+        if branch in schema:
+            errors.extend(
+                validate_json_schema(instance, schema[branch], root=root_schema, path=path)
+            )
+
     if "anyOf" in schema:
         sub_results = [
             validate_json_schema(instance, sub, root=root_schema, path=path)
@@ -141,6 +150,11 @@ def validate_json_schema(
         for req_key in schema.get("required", []):
             if req_key not in instance:
                 errors.append(f"{path}: missing required key {req_key!r}")
+        for key, needed in schema.get("dependentRequired", {}).items():
+            if key in instance:
+                for req_key in needed:
+                    if req_key not in instance:
+                        errors.append(f"{path}: {key!r} requires key {req_key!r}")
         props = schema.get("properties", {})
         addl = schema.get("additionalProperties", True)
         for key, val in instance.items():
