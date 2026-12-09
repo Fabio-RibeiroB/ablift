@@ -138,6 +138,16 @@ def _is_count(value: object) -> bool:
     )
 
 
+def check_threshold_fields(thresholds: dict[str, Any]) -> None:
+    """Reject fields the legacy ``decision_thresholds`` block does not take, ``enabled`` included."""
+    unknown = sorted(set(thresholds) - (_DECISION_POLICY_KEYS - {"enabled"}))
+    if unknown:
+        raise ValueError(
+            f"Unknown decision_thresholds field(s): {', '.join(map(str, unknown))}. "
+            f"Expected any of: {', '.join(sorted(_DECISION_POLICY_KEYS - {'enabled'}))}."
+        )
+
+
 def _parse_thresholds(raw: dict[str, Any]) -> DecisionThresholds:
     """Bayesian thresholds from ``decision_policy`` or its legacy alias; null means default."""
     prob_raw = raw.get("bayes_prob_beats_control")
@@ -871,12 +881,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             source="decision_policy",
         )
     elif threshold_payload is not None and method == "bayesian":
-        unknown_thresholds = sorted(set(threshold_payload) - (_DECISION_POLICY_KEYS - {"enabled"}))
-        if unknown_thresholds:
-            raise ValueError(
-                f"Unknown decision_thresholds field(s): {', '.join(map(str, unknown_thresholds))}. "
-                f"Expected any of: {', '.join(sorted(_DECISION_POLICY_KEYS - {'enabled'}))}."
-            )
+        check_threshold_fields(threshold_payload)
         decision_policy = DecisionPolicy(
             enabled=True,
             thresholds=_parse_thresholds(threshold_payload),
