@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from statistics import NormalDist
 from typing import Any
 
@@ -135,15 +136,39 @@ def _clustering(
     return None if cluster_design is None else cluster_design.summary(n_by_variant)
 
 
-def apportion_n(n_total: int, proportions: Sequence[float]) -> list[int]:
-    """Allocate ``n_total`` across variants using largest-remainder apportionment."""
-    exact = [n_total * p for p in proportions]
-    floors = [math.floor(x) for x in exact]
-    remainder = n_total - sum(floors)
-    order = sorted(range(len(proportions)), key=lambda i: (exact[i] - floors[i], -i), reverse=True)
-    for i in order[:remainder]:
+def _integer_weights(proportions: Sequence[float]) -> list[int]:
+    """The proportions as exact integer weights over one common power-of-two denominator."""
+    ratios = [Fraction(p) for p in proportions]
+    denominator = max(r.denominator for r in ratios)
+    return [r.numerator * (denominator // r.denominator) for r in ratios]
+
+
+def _apportion_weights(n_total: int, weights: Sequence[int]) -> list[int]:
+    """Largest-remainder apportionment of ``n_total`` by quotas ``n_total * w / sum(w)``."""
+    total = sum(weights)
+    floors_and_remainders = [divmod(n_total * w, total) for w in weights]
+    floors = [f for f, _ in floors_and_remainders]
+    # The quotas sum to exactly n_total, so 0 <= extra < len(weights).
+    extra = n_total - sum(floors)
+    order = sorted(
+        range(len(weights)), key=lambda i: (floors_and_remainders[i][1], -i), reverse=True
+    )
+    for i in order[:extra]:
         floors[i] += 1
     return floors
+
+
+def apportion_n(n_total: int, proportions: Sequence[float]) -> list[int]:
+    """Allocate ``n_total`` across variants using largest-remainder apportionment.
+
+    Quotas are exact integer ratios, so the arms always sum to ``n_total``, even above 2**53.
+    """
+    return _apportion_weights(n_total, _integer_weights(proportions))
+
+
+# Most totals allocate_split tries one by one before settling for a total that certainly
+# works. Only splits of three or more arms with an arm below ~1/100,000 of traffic reach it.
+_ALLOCATE_SCAN_LIMIT = 100_000
 
 
 def allocate_split(n_total_required: float, proportions: Sequence[float]) -> list[int]:
@@ -151,13 +176,35 @@ def allocate_split(n_total_required: float, proportions: Sequence[float]) -> lis
 
     ``ablift power`` splits a total with the same ``apportion_n``, so feeding the planned
     total back into ``power`` reproduces these exact arm sizes.
+
+    With ``k`` arms, arm ``i`` gets ``floor(q)`` or ``floor(q) + 1`` of its quota ``q``. The
+    extra visitor needs ``frac(q) >= 1/k`` and is certain once ``frac(q) > (k-1)/k``, which
+    brackets the smallest total between two closed-form totals. For two arms they are at
+    most one apart, so a skewed split never steps through billions of totals. For three or
+    more arms whose bracket is wider than ``_ALLOCATE_SCAN_LIMIT``, the search stops and
+    returns the upper total, which still gives every arm its share but can exceed the
+    smallest total by up to ``(k-2) / (k * smallest_share)`` visitors.
     """
-    n_total = max(int(math.ceil(n_total_required)), 2 * len(proportions))
-    while True:
-        arms = apportion_n(n_total, proportions)
-        if all(n >= max(2.0, n_total_required * p) for n, p in zip(arms, proportions, strict=True)):
+    weights = _integer_weights(proportions)
+    total = sum(weights)
+    k = len(weights)
+    need = [math.ceil(max(2.0, n_total_required * p)) for p in proportions]
+    floor_total = max(math.ceil(n_total_required), 2 * k)
+    # q >= m - 1 + 1/k  <=>  n >= ((m-1)k + 1) * total / (k * w); ceil via negated floor division.
+    low = max(
+        floor_total,
+        *(-(-((m - 1) * k + 1) * total // (k * w)) for m, w in zip(need, weights, strict=True)),
+    )
+    # q > m - 1/k  <=>  n > (mk - 1) * total / (k * w).
+    high = max(
+        floor_total,
+        *((m * k - 1) * total // (k * w) + 1 for m, w in zip(need, weights, strict=True)),
+    )
+    for n_total in range(low, min(high, low + _ALLOCATE_SCAN_LIMIT)):
+        arms = _apportion_weights(n_total, weights)
+        if all(n >= m for n, m in zip(arms, need, strict=True)):
             return arms
-        n_total += 1
+    return _apportion_weights(high, weights)
 
 
 def _resolve_split(expected_split: Sequence[float] | None, n_variants: int) -> list[float] | None:
