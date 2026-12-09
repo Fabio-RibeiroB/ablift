@@ -987,8 +987,12 @@ def _recommend_non_inferior(
         assert winner.non_inferiority is not None
         bound = winner.non_inferiority.deciding_bound
         assert bound is not None
+        # Superiority is the two-sided test's verdict, not the interval's: on a sparse table
+        # Fisher's exact test decides `significant` and no reported interval inverts it.
         superior = (
-            " The interval also excludes 0, so it beats the control too." if bound > 0 else ""
+            " Its test against 0 is also significant, so it beats the control too."
+            if winner.significant and winner.absolute_lift > 0
+            else ""
         )
         held_note = (
             f" Excluded from shipping because their non-inferiority guardrail(s) are "

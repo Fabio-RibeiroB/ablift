@@ -347,6 +347,23 @@ def test_ships_the_non_inferior_arm_with_the_largest_relative_lift() -> None:
     assert rec["evidence"]["value"] == data["comparisons"][1]["non_inferiority"]["deciding_bound"]
 
 
+def test_superiority_is_claimed_only_when_the_test_against_0_is_significant() -> None:
+    # Sparse: Fisher's exact test decides `significant` and no interval inverts it, so an
+    # interval above 0 must not be read as beating the control (review of #398).
+    data = recommend(two_arms((20, 1), (20, 6)))
+    (comp,) = data["comparisons"]
+    assert "sparse_conversions" in data["risk_flags"]
+    assert comp["non_inferiority"]["deciding_bound"] > 0
+    assert comp["significant"] is False
+    rec = data["recommendation"]
+    assert rec["action"] == "ship_treatment"
+    assert "beats the control" not in rec["rationale"]
+    # A large significant win still says so.
+    win = recommend(two_arms((20_000, 1000), (20_000, 1200)))
+    assert win["comparisons"][0]["significant"] is True
+    assert "beats the control" in win["recommendation"]["rationale"]
+
+
 def test_no_non_inferior_arm_does_not_ship_and_cites_the_closest_bound() -> None:
     csv = "variant,visitors,conversions\ncontrol,20000,1000\nworse,20000,930\nworst,20000,900\n"
     data = recommend(csv)
