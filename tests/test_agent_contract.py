@@ -160,6 +160,12 @@ def test_schema_all():
 COMMANDS = ["analyze", "srm", "did", "duration", "power", "schema", "doctor", "example-input"]
 
 
+def test_commands_lists_every_public_subcommand():
+    # A new subcommand must join COMMANDS, and so this contract suite, before it ships.
+    public = {name for name, command in cli.commands.items() if not command.hidden}
+    assert set(COMMANDS) == public
+
+
 @pytest.mark.parametrize("command", COMMANDS)
 def test_help(command):
     result = _run([command, "--help"])
