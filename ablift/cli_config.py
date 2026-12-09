@@ -129,9 +129,11 @@ _EXCLUSIVE_PAIRS = {
 
 
 def _fold_decision_thresholds(layers: list[dict[str, Any]], method: str) -> list[dict[str, Any]]:
-    if method != "bayesian" or not any(
+    alias_ignored = method != "bayesian"
+    no_policy_to_merge_into = not any(
         isinstance(layer.get("decision_policy"), dict) for layer in layers
-    ):
+    )
+    if alias_ignored or no_policy_to_merge_into:
         return layers
     folded = []
     for layer in layers:
