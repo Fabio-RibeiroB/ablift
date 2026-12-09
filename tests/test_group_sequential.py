@@ -14,7 +14,7 @@ from statistics import NormalDist
 import numpy as np
 import pytest
 from click.testing import CliRunner, Result
-from scipy import stats
+from scipy import special, stats
 from test_schema import validate_json_schema
 
 from ablift import group_sequential
@@ -156,11 +156,37 @@ def test_spending_functions_are_the_lan_demets_forms() -> None:
     assert alpha_spent(1.3, 0.05, "obrien-fleming") == 0.05
 
 
-def test_a_look_with_nothing_to_spend_cannot_reject() -> None:
-    critical, cumulative = boundaries([1e-4, 1.0], 0.05, "obrien-fleming")
-    assert critical[0] == math.inf
+def _first_look_critical(t: float, alpha: float) -> float:
+    """The O'Brien-Fleming boundary at a first look, ``2 (1 - Phi(c)) = alpha_spent(t)``, in logs."""
+    log_spent = math.log(4) + stats.norm.logsf(stats.norm.isf(alpha / 4) / math.sqrt(t))
+    return -special.ndtri_exp(log_spent - math.log(2))
+
+
+def test_log_upper_tail_matches_scipy_past_underflow() -> None:
+    x = np.array([-40.0, -10.0, -5.0, 0.0, 3.0, 24.9, 25.1, 37.0, 38.5, 100.0, 1e3, 1e5])
+    assert group_sequential._log_upper_tail(x) == pytest.approx(stats.norm.logsf(x), rel=1e-12)
+
+
+@pytest.mark.parametrize(("t", "alpha"), [(1e-4, 0.05), (0.01, 1e-4), (0.01, 1e-20), (1e-3, 1e-8)])
+def test_a_first_look_whose_spending_underflows_still_has_its_boundary(
+    t: float, alpha: float
+) -> None:
+    # alpha_spent underflows to 0 here (#408), yet the look spends a positive amount.
+    critical, cumulative = boundaries([t, 1.0], alpha, "obrien-fleming")
+    assert critical[0] == pytest.approx(_first_look_critical(t, alpha), rel=1e-9)
+    assert critical[0] > 38.0
     assert cumulative[0] == 0.0
-    assert critical[1] == pytest.approx(NormalDist().inv_cdf(0.975), abs=1e-6)
+    # The first look spends next to nothing, so the last is a single look's at alpha.
+    assert critical[1] == pytest.approx(stats.norm.isf(alpha / 2), abs=1e-6)
+
+
+def test_a_later_look_whose_share_underflows_cannot_reject() -> None:
+    # Looks after the first integrate on a grid whose tails underflow, so a share below the
+    # smallest float gets no boundary rather than a wrong finite one.
+    critical, cumulative = boundaries([0.01, 0.02, 1.0], 1e-9, "obrien-fleming")
+    assert critical[0] == pytest.approx(_first_look_critical(0.01, 1e-9), rel=1e-9)
+    assert cumulative[1] == 0.0
+    assert critical[1] == math.inf
 
 
 def test_fractions_must_increase_by_a_resolvable_step() -> None:
@@ -190,6 +216,21 @@ def test_a_single_look_repeated_p_value_is_the_two_sided_p_value(z: float) -> No
     critical = NormalDist().inv_cdf(0.975)
     p = repeated_p_value([1.0], z, 0.05, critical, "obrien-fleming")
     assert p == pytest.approx(2 * stats.norm.sf(abs(z)), rel=1e-5)
+
+
+@pytest.mark.parametrize("z", [38.6, 50.0, 100.0, 300.0])
+def test_an_early_obrien_fleming_repeated_p_value_does_not_stall_at_underflow(z: float) -> None:
+    # #408: at t = 0.01 the spending underflowed below level 2.4e-4, so every |z| >= 38.6 got
+    # that p. Closed form at a first look: the boundary at level a is |z| exactly when
+    # z_{1 - a/4} = sqrt(t) * Phi^-1(1 - (1 - Phi(|z|)) / 2).
+    t = 0.01
+    expected = 4 * stats.norm.sf(
+        math.sqrt(t) * -special.ndtri_exp(stats.norm.logsf(z) - math.log(2))
+    )
+    critical = boundaries([t], 0.05, "obrien-fleming")[0][-1]
+    assert repeated_p_value([t], z, 0.05, critical, "obrien-fleming") == pytest.approx(
+        expected, rel=1e-5
+    )
 
 
 @pytest.mark.parametrize(

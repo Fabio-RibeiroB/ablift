@@ -61,7 +61,13 @@ _GRID_R = 32
 # and a look that close to the one before adds nothing worth analyzing.
 MIN_INFORMATION_STEP = 1e-3
 _INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
-# Beyond |z| = 38 the normal tail underflows to 0, so no boundary is ever larger.
+_LOG_SQRT_2PI = 0.5 * math.log(2.0 * math.pi)
+# Where _log_upper_tail switches from erfc to the asymptotic series. erfc is still accurate
+# here, and the series truncated after its x^-10 term is within 10395 x^-12 (2e-14) relative.
+_ASYMPTOTIC_TAIL_FROM = 30.0
+# Beyond |z| = 38 the normal tail underflows to 0, so no boundary after the first look is ever
+# larger. The first look's crossing probability is a closed-form tail, taken in logs, so its
+# bracket doubles from here instead.
 _MAX_CRITICAL = 38.0
 
 
@@ -73,21 +79,49 @@ def alpha_spent(t: float, alpha: float, spending: str) -> float:
     Phi(z_{1 - alpha/4} / sqrt(t)))``, which spends almost nothing early. ``pocock``: ``alpha
     log(1 + (e - 1) t)``, which spends evenly.
     """
+    return alpha if t >= 1.0 else math.exp(_log_alpha_spent(t, alpha, spending))
+
+
+def _log_alpha_spent(t: float, alpha: float, spending: str) -> float:
+    """``log(alpha_spent(t, alpha, spending))``, finite where ``alpha_spent`` underflows to 0.
+
+    An early O'Brien-Fleming look at a small ``alpha`` spends less than the smallest float
+    (``4 (1 - Phi(38.5))`` at ``t = 0.01``, ``alpha = 2.4e-4``), yet its boundary is finite.
+    """
     if t <= 0.0:
-        return 0.0
+        return -math.inf
     if t >= 1.0:
-        return alpha
+        return math.log(alpha)
     if spending == "obrien-fleming":
         z = -NormalDist().inv_cdf(alpha / 4.0)
-        return 2.0 * math.erfc(z / math.sqrt(2.0 * t))
+        return math.log(4.0) + float(_log_upper_tail(np.array([z / math.sqrt(t)]))[0])
     if spending == "pocock":
-        return alpha * math.log1p((math.e - 1.0) * t)
+        return math.log(alpha) + math.log(math.log1p((math.e - 1.0) * t))
     raise ValueError(f"spending must be one of {', '.join(SPENDING_FUNCTIONS)}, got {spending!r}.")
 
 
 def _upper_tail(x: np.ndarray) -> np.ndarray:
-    """``1 - Phi(x)`` elementwise, accurate in both tails."""
+    """``1 - Phi(x)`` elementwise, accurate in both tails until it underflows near ``x = 38``."""
     return np.array([0.5 * math.erfc(v / math.sqrt(2.0)) for v in x.ravel()]).reshape(x.shape)
+
+
+def _log_upper_tail(x: np.ndarray) -> np.ndarray:
+    """``log(1 - Phi(x))`` elementwise, finite for every finite ``x``.
+
+    Past ``_ASYMPTOTIC_TAIL_FROM`` it is the asymptotic series ``log(phi(x) / x) + log(1 - x^-2
+    + 3 x^-4 - 15 x^-6 + 105 x^-8 - 945 x^-10)`` (Abramowitz & Stegun 26.2.12).
+    """
+    # Below 0 the tail is near 1, so take log1p of the other tail, 1 - Phi(|x|).
+    tail = _upper_tail(np.abs(x))
+    with np.errstate(divide="ignore"):
+        out = np.where(x < 0.0, np.log1p(-tail), np.log(tail))
+    far = x > _ASYMPTOTIC_TAIL_FROM
+    if far.any():
+        v = x[far]
+        w = 1.0 / (v * v)
+        series = 1.0 + w * (-1.0 + w * (3.0 + w * (-15.0 + w * (105.0 - 945.0 * w))))
+        out[far] = -0.5 * v * v - np.log(v) - _LOG_SQRT_2PI + np.log(series)
+    return out
 
 
 def _grid_density(fractions: Sequence[float]) -> int:
@@ -167,6 +201,20 @@ class _Recursion:
         lower = float(self.mass @ _upper_tail((cut + shift) / sd))
         return upper, lower
 
+    def log_crossing(self, t: float, critical: float) -> float:
+        """``log`` of the sum of ``crossing``'s two probabilities.
+
+        Finite at the first look, a closed-form tail, however small. At later looks the grid's
+        tails underflow near ``critical = 38``, where it is ``-inf``.
+        """
+        if self.points is None and math.isfinite(critical):
+            mean = self.drift * math.sqrt(t)
+            tails = _log_upper_tail(np.array([critical - mean, critical + mean]))
+            return float(np.logaddexp(tails[0], tails[1]))
+        upper, lower = self.crossing(t, critical)
+        spent = upper + lower
+        return math.log(spent) if spent > 0.0 else -math.inf
+
     def advance(self, t: float, critical: float) -> None:
         """Move to the look at ``t``, continuing where ``|Z| < critical``."""
         points, weights = _grid(self.drift * math.sqrt(t), -critical, critical, self.r)
@@ -219,23 +267,37 @@ def _bracketed_root(
     return low, high
 
 
-def _solve_critical(recursion: _Recursion, t: float, target: float) -> float:
-    """The ``c`` at which the two-sided crossing probability at ``t`` is ``target``."""
-    if target <= 0.0:
+def _solve_critical(recursion: _Recursion, t: float, log_target: float) -> float:
+    """The ``c`` at which the two-sided crossing probability at ``t`` is ``exp(log_target)``.
+
+    In logs: an early O'Brien-Fleming look can spend less than the smallest float, and the
+    first look's boundary is then found however large it is. A later look whose target
+    underflows gets ``inf`` and one whose boundary would pass ``_MAX_CRITICAL`` gets that, as
+    the grid's tails underflow there.
+    """
+    first = recursion.points is None
+    if log_target == -math.inf or (not first and math.exp(log_target) == 0.0):
         return math.inf
 
     def excess(c: float) -> float:
-        # In logs: an early O'Brien-Fleming look spends about 1e-6.
-        upper, lower = recursion.crossing(t, c)
-        spent = upper + lower
-        return math.log(spent) - math.log(target) if spent > 0.0 else -math.inf
+        return recursion.log_crossing(t, c) - log_target
 
     if excess(0.0) <= 0.0:
         return 0.0
-    if excess(_MAX_CRITICAL) > 0.0:
-        return _MAX_CRITICAL
-    low, high = _bracketed_root(excess, 0.0, _MAX_CRITICAL, 1e-10)
+    high = _MAX_CRITICAL
+    while excess(high) > 0.0:
+        if not first:
+            return _MAX_CRITICAL
+        high *= 2.0
+    low, high = _bracketed_root(excess, 0.0, high, 1e-10)
     return 0.5 * (low + high)
+
+
+def _log_increment(log_now: float, log_before: float) -> float:
+    """``log(exp(log_now) - exp(log_before))``, ``-inf`` when nothing is added."""
+    if log_now <= log_before:
+        return -math.inf
+    return log_now + math.log1p(-math.exp(log_before - log_now))
 
 
 def boundaries(
@@ -248,22 +310,23 @@ def boundaries(
     maximum stays exact. ``final`` makes the last look spend what is left of ``alpha`` whatever
     its fraction (the planned maximum sample size was reached with less information than
     planned). Returns the critical values and the cumulative alpha spent at each look. A look
-    that may spend nothing (an O'Brien-Fleming look at a tiny fraction, or one after alpha is
-    spent) gets ``inf``: it cannot reject.
+    that may spend nothing (one after alpha is spent, or a later look whose share underflows to
+    0) gets ``inf``: it cannot reject. The first look always spends something, so its boundary is
+    finite even where the cumulative alpha it reports underflows to 0.
     """
     _check_fractions(fractions)
     recursion = _Recursion(r=_grid_density(fractions))
     critical: list[float] = []
     cumulative: list[float] = []
-    spent_before = 0.0
+    log_before = -math.inf
     for k, t in enumerate(fractions):
         time = 1.0 if final and k == len(fractions) - 1 else min(t, 1.0)
-        spent = alpha_spent(time, alpha, spending)
-        c = _solve_critical(recursion, t, spent - spent_before)
+        log_spent = _log_alpha_spent(time, alpha, spending)
+        c = _solve_critical(recursion, t, _log_increment(log_spent, log_before))
         critical.append(c)
-        cumulative.append(spent)
+        cumulative.append(alpha_spent(time, alpha, spending))
         recursion.advance(t, c)
-        spent_before = spent
+        log_before = log_spent
     return critical, cumulative
 
 
