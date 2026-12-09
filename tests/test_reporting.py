@@ -100,6 +100,22 @@ class SequentialReportTests(unittest.TestCase):
         )
         self.assertIn("across 2 comparison(s), alpha per comparison `0.03", report)
 
+    def test_single_comparison_names_no_correction(self):
+        for method in ("fixed", "sequential"):
+            for correction in (None, "holm"):
+                with self.subTest(method=method, correction=correction):
+                    overrides = {"method": method}
+                    if correction:
+                        overrides["correction"] = correction
+                    report = _report(**overrides)
+                    self.assertIn(
+                        "- Multiple comparisons: none needed (1 comparison); "
+                        "alpha per comparison `0.05`",
+                        report,
+                    )
+                    self.assertNotIn("across 1 comparison", report)
+                    self.assertNotIn("`bonferroni`", report)
+
     def test_alpha_label_follows_the_error_rate(self):
         variants = _variants(("control", 10000, 400), ("a", 10000, 420), ("b", 10000, 450))
         for method in ("fixed", "sequential"):
