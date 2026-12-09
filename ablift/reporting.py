@@ -997,7 +997,7 @@ def _guardrail_lines(guardrails: list[GuardrailResult], method: str) -> list[str
         if g.comparison is not None:
             comp = g.comparison
             entry.append(
-                f"  - interval (absolute lift): [{_fmt_float(comp.ci_low)}, {_fmt_float(comp.ci_high)}]"
+                f"  - interval (absolute lift): {_fmt_lift_interval(comp.ci_low, comp.ci_high, comp.metric)}"
             )
             if method == "bayesian":
                 entry.append(
@@ -1052,7 +1052,7 @@ def _sequential_comparison_lines(result: AnalysisResult, comp: ComparisonResult)
         return []
     running = _running_interval(result, comp)
     interval = (
-        f"[{_fmt_float(running[0])}, {_fmt_float(running[1])}]"
+        _fmt_lift_interval(running[0], running[1], comp.metric)
         if running is not None
         else "n/a (no interval yet, or the looks' intervals do not overlap)"
     )
@@ -1485,9 +1485,17 @@ def _fmt_metric_value(value: float, metric: str) -> str:
     return _fmt_pct(value) if metric == "conversion_rate" else _fmt_float(value, 6)
 
 
-def _fmt_interval(lo: float | None, hi: float | None) -> str:
+def _fmt_lift(value: float | None, metric: str) -> str:
+    """An absolute lift: signed percentage points for a rate (#317), plain decimals otherwise."""
+    return _fmt_pp(value) if metric == "conversion_rate" else _fmt_float(value, 6)
+
+
+def _fmt_lift_interval(lo: float | None, hi: float | None, metric: str) -> str:
+    """An absolute-lift interval, in percentage points for a rate (#317)."""
     if lo is None or hi is None:
         return "n/a"
+    if metric == "conversion_rate":
+        return f"[{_fmt_pp(lo)}, {_fmt_pp(hi)}]"
     return f"[{_fmt_float(lo)}, {_fmt_float(hi)}]"
 
 
@@ -1516,9 +1524,9 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
                 f"| `{comp.treatment}` | `{comp.control}` "
                 f"| {_fmt_metric_value(comp.control_rate, comp.metric)} "
                 f"| {_fmt_metric_value(comp.treatment_rate, comp.metric)} "
-                f"| {_fmt_metric_value(comp.absolute_lift, comp.metric)} "
+                f"| {_fmt_lift(comp.absolute_lift, comp.metric)} "
                 f"| {_fmt_pct(comp.relative_lift)} "
-                f"| {_fmt_interval(comp.ci_low, comp.ci_high)} "
+                f"| {_fmt_lift_interval(comp.ci_low, comp.ci_high, comp.metric)} "
                 f"| {_fmt_float(comp.probability_beats_control, 4)} "
                 f"| {_fmt_float(comp.expected_loss, 6)} |"
             )
@@ -1535,9 +1543,9 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
                 f"| `{comp.treatment}` | `{comp.control}` "
                 f"| {_fmt_metric_value(comp.control_rate, comp.metric)} "
                 f"| {_fmt_metric_value(comp.treatment_rate, comp.metric)} "
-                f"| {_fmt_metric_value(comp.absolute_lift, comp.metric)} "
+                f"| {_fmt_lift(comp.absolute_lift, comp.metric)} "
                 f"| {_fmt_pct(comp.relative_lift)} "
-                f"| {_fmt_interval(comp.ci_low, comp.ci_high)} "
+                f"| {_fmt_lift_interval(comp.ci_low, comp.ci_high, comp.metric)} "
                 f"| {_fmt_float(comp.p_value, 6)} "
                 f"| `{comp.significant}` |"
             )
@@ -1554,9 +1562,9 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
                 f"| `{comp.treatment}` | `{comp.control}` "
                 f"| {_fmt_metric_value(comp.control_rate, comp.metric)} "
                 f"| {_fmt_metric_value(comp.treatment_rate, comp.metric)} "
-                f"| {_fmt_metric_value(comp.absolute_lift, comp.metric)} "
+                f"| {_fmt_lift(comp.absolute_lift, comp.metric)} "
                 f"| {_fmt_pct(comp.relative_lift)} "
-                f"| {_fmt_interval(comp.ci_low, comp.ci_high)} "
+                f"| {_fmt_lift_interval(comp.ci_low, comp.ci_high, comp.metric)} "
                 f"| {_fmt_float(comp.e_value, 4)} "
                 f"| {_fmt_float(comp.p_value, 6)} "
                 f"| `{comp.significant}` |"
@@ -1583,8 +1591,8 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
                 )
             lines.append(
                 f"| `{st.name}` | {st.weight * 100:.1f}% | {st.visitors:,} | {srm_disp} "
-                f"| `{comp.treatment}` | {_fmt_metric_value(comp.absolute_lift, comp.metric)} "
-                f"| {_fmt_interval(comp.ci_low, comp.ci_high)} | {evidence} |"
+                f"| `{comp.treatment}` | {_fmt_lift(comp.absolute_lift, comp.metric)} "
+                f"| {_fmt_lift_interval(comp.ci_low, comp.ci_high, comp.metric)} | {evidence} |"
             )
 
     lines.extend(["", "### Subgroup Interaction Test & Contrasts"])
@@ -1610,10 +1618,10 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
             for c in inter.contrasts:
                 lines.append(
                     f"| `{inter.treatment}` | `{c.stratum_a}` | `{c.stratum_b}` "
-                    f"| {_fmt_metric_value(c.lift_a, inter.metric)} "
-                    f"| {_fmt_metric_value(c.lift_b, inter.metric)} "
-                    f"| {_fmt_metric_value(c.contrast, inter.metric)} "
-                    f"| {_fmt_interval(c.ci_low, c.ci_high)} "
+                    f"| {_fmt_lift(c.lift_a, inter.metric)} "
+                    f"| {_fmt_lift(c.lift_b, inter.metric)} "
+                    f"| {_fmt_lift(c.contrast, inter.metric)} "
+                    f"| {_fmt_lift_interval(c.ci_low, c.ci_high, inter.metric)} "
                     f"| {_fmt_float(c.probability_positive, 4)} |"
                 )
     elif method == "fixed":
@@ -1628,10 +1636,10 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
             for c in inter.contrasts:
                 lines.append(
                     f"| `{inter.treatment}` | `{c.stratum_a}` | `{c.stratum_b}` "
-                    f"| {_fmt_metric_value(c.lift_a, inter.metric)} "
-                    f"| {_fmt_metric_value(c.lift_b, inter.metric)} "
-                    f"| {_fmt_metric_value(c.contrast, inter.metric)} "
-                    f"| {_fmt_interval(c.ci_low, c.ci_high)} "
+                    f"| {_fmt_lift(c.lift_a, inter.metric)} "
+                    f"| {_fmt_lift(c.lift_b, inter.metric)} "
+                    f"| {_fmt_lift(c.contrast, inter.metric)} "
+                    f"| {_fmt_lift_interval(c.ci_low, c.ci_high, inter.metric)} "
                     f"| {_fmt_float(c.raw_p_value, 6)} "
                     f"| {_fmt_float(c.p_value, 6)} "
                     f"| `{c.significant}` |"
@@ -1648,10 +1656,10 @@ def _stratified_lines(result: AnalysisResult) -> list[str]:
             for c in inter.contrasts:
                 lines.append(
                     f"| `{inter.treatment}` | `{c.stratum_a}` | `{c.stratum_b}` "
-                    f"| {_fmt_metric_value(c.lift_a, inter.metric)} "
-                    f"| {_fmt_metric_value(c.lift_b, inter.metric)} "
-                    f"| {_fmt_metric_value(c.contrast, inter.metric)} "
-                    f"| {_fmt_interval(c.ci_low, c.ci_high)} "
+                    f"| {_fmt_lift(c.lift_a, inter.metric)} "
+                    f"| {_fmt_lift(c.lift_b, inter.metric)} "
+                    f"| {_fmt_lift(c.contrast, inter.metric)} "
+                    f"| {_fmt_lift_interval(c.ci_low, c.ci_high, inter.metric)} "
                     f"| {_fmt_float(c.e_value, 4)} "
                     f"| {_fmt_float(c.p_value, 6)} "
                     f"| `{c.significant}` |"
