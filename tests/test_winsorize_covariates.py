@@ -183,7 +183,7 @@ def test_a_cap_that_would_make_a_covariate_constant_is_refused(tmp_path: Path) -
 
 
 def test_winsorize_covariates_works_with_cuped_missing_indicator() -> None:
-    """Blanks are filled before covariate winsorization; the 0/1 missing indicator is left uncapped."""
+    """Blanks are filled after covariate winsorization; the 0/1 missing indicator is left uncapped."""
     rows = ["variant,revenue,pre_spend"]
     for i in range(60):
         arm = "control" if i % 2 == 0 else "treatment"

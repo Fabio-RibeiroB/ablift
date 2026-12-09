@@ -1169,7 +1169,9 @@ def _winsorize_covariates(
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Cap each covariate at its own pooled ``quantile`` (``--winsorize-covariates``).
 
-    A covariate holding only 0 and 1 is left as it is: it has no tail to cap. A cap that
+    Blank cells (NaN, under ``--cuped-missing indicator``) take no part in the cap and stay
+    blank, so the cap and counts describe observed values only and the fill comes after
+    (issue #406). A covariate holding only 0 and 1 is left as it is: it has no tail to cap. A cap that
     would make a covariate constant is an error rather than a silent loss: CUPED gives a
     constant covariate no weight, so its variance reduction would drop to 0. Returns the
     capped matrices and each capped covariate's winsorization diagnostics.
@@ -1177,23 +1179,23 @@ def _winsorize_covariates(
     mats = {name: mat.copy() for name, mat in cov_mats.items()}
     diags: dict[str, Any] = {}
     for j, c in enumerate(cov_cols):
-        raw = {name: mat[:, j] for name, mat in cov_mats.items()}
+        raw = {name: mat[~np.isnan(mat[:, j]), j] for name, mat in cov_mats.items()}
         pooled = np.concatenate(list(raw.values()))
         if np.isin(pooled, (0.0, 1.0)).all():
             continue
-        capped, diag = winsorize_pooled(raw, quantile)
+        _, diag = winsorize_pooled(raw, quantile)
         cap = diag["cap_value"]
         if cap <= pooled.min() < pooled.max():
             raise ValueError(
                 f"--winsorize-covariates would cap covariate '{c}' at {cap:g}, its smallest "
-                f"value, which {np.mean(pooled == pooled.min()):.1%} of rows hold: the capped "
+                f"value, which {np.mean(pooled == pooled.min()):.1%} of its non-blank values hold: the capped "
                 "covariate is constant, so CUPED would remove no variance with it. Run without "
                 "--winsorize-covariates to use it uncapped, or cap the other covariates upstream."
             )
         diag.pop("quantile", None)
         diags[c] = diag
-        for name, mat in mats.items():
-            mat[:, j] = capped[name]
+        for mat in mats.values():
+            mat[:, j] = np.minimum(mat[:, j], cap)  # NaN stays NaN
     return mats, diags
 
 
@@ -1555,19 +1557,19 @@ def _build_payload_from_row_level(
         copies = _covariates_equal_to_outcome(raw_arrays, cov_mats, cov_cols)
         if copies:
             extra_interpretation["covariates_equal_to_outcome"] = copies
-        if cov_mats and missing_indicator:
-            cov_mats, cov_names, extra_interpretation["cuped_missing"] = _fill_blank_covariates(
-                cov_mats, cov_cols
-            )
         if winsorize is not None:
             arrays, winsor_diag = winsorize_pooled(raw_arrays, winsorize)
             if winsorize_covariates:
                 cov_mats, winsor_diag["covariates"] = _winsorize_covariates(
-                    cov_mats, cov_names, winsorize
+                    cov_mats, cov_cols, winsorize
                 )
             extra_interpretation["winsorization"] = winsor_diag
         else:
             arrays = raw_arrays
+        if cov_mats and missing_indicator:
+            cov_mats, cov_names, extra_interpretation["cuped_missing"] = _fill_blank_covariates(
+                cov_mats, cov_cols
+            )
 
         if primary_metric != "quantile":
             extra_interpretation["arpu_tail_diagnostics"] = row_level_tail_diagnostics(arrays)
