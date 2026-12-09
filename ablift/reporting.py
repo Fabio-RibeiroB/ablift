@@ -9,6 +9,7 @@ from .models import (
     ComparisonResult,
     DecisionEvidence,
     GuardrailResult,
+    NonInferiorityResult,
 )
 
 _ROPE_STATUS_TEXT = {
@@ -535,9 +536,24 @@ def _exec_lift_bullet(
     return f"- **Lift**: {summary}"
 
 
+def _non_inferiority_text(ni: NonInferiorityResult) -> str:
+    """One comparison's non-inferiority verdict, with the bound it was decided on."""
+    if ni.non_inferior is None or ni.deciding_bound is None:
+        return f"undetermined ({ni.null_reason})"
+    bound, margin = f"{ni.deciding_bound:.2%}", f"{-ni.margin:.2%}"
+    if ni.non_inferior:
+        return f"non-inferior (lower bound {bound} > {margin})"
+    return f"not shown (lower bound {bound} <= {margin})"
+
+
 def _exec_evidence_bullet(result: AnalysisResult, focal: ComparisonResult | None) -> str:
     if focal is None:
         return "- **Evidence**: No statistical comparisons available."
+    if focal.non_inferiority is not None:
+        return (
+            f"- **Evidence**: Non-inferiority of `{focal.treatment}` at a relative margin of "
+            f"{focal.non_inferiority.margin:.2%}: {_non_inferiority_text(focal.non_inferiority)}."
+        )
 
     if result.method == "bayesian":
         prob = focal.probability_beats_control
@@ -888,6 +904,8 @@ def _comparison_lines(comp: ComparisonResult, method: str, level: str) -> list[s
             )
     if comp.rope_status is not None:
         lines.append(f"  - ROPE: {_ROPE_STATUS_TEXT[comp.rope_status]}")
+    if comp.non_inferiority is not None:
+        lines.append(f"  - Non-inferiority: {_non_inferiority_text(comp.non_inferiority)}")
 
     if method == "bayesian":
         lines.extend(
@@ -1233,6 +1251,12 @@ def build_markdown_report(result: AnalysisResult) -> str:
         lines.append(
             f"- ROPE (relative lift): `[{_fmt_pct(settings.relative_rope[0])}, "
             f"{_fmt_pct(settings.relative_rope[1])}]`"
+        )
+    if settings.non_inferiority is not None:
+        ni = settings.non_inferiority
+        lines.append(
+            f"- Non-inferiority margin (relative lift): `{-ni['margin']:.2%}`, one-sided "
+            f"alpha `{ni['one_sided_alpha']:g}` per comparison"
         )
     if result.method == "bayesian":
         lines.extend(

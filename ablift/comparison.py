@@ -10,7 +10,13 @@ import math
 import sys
 from typing import Any
 
-from .models import ComparisonResult, RatioComponentLift, RatioComponents, VariantInput
+from .models import (
+    ComparisonResult,
+    NonInferiorityResult,
+    RatioComponentLift,
+    RatioComponents,
+    VariantInput,
+)
 from .parsing import _RATIO_FIELDS
 from .stats import ratio_mean_and_var, validate_ratio_aggregates
 
@@ -242,3 +248,29 @@ def attach_rope_status(
     for comp in comparisons:
         comp.rope_status = classify_rope_status(comp, rope=rope, relative_rope=relative_rope)
     return comparisons
+
+
+def attach_non_inferiority(comparisons: list[ComparisonResult], margin: float | None) -> None:
+    """Set ``non_inferiority`` on each comparison in place (issue #372).
+
+    A treatment is non-inferior when its relative interval's lower bound lies above
+    ``-margin``. The interval is at 1 - alpha_per_comparison, so that is a one-sided test at
+    half of alpha_per_comparison. Without a finite bound there is no verdict.
+    """
+    if margin is None:
+        return
+    for comp in comparisons:
+        bound = comp.relative_ci_low
+        if bound is None:
+            comp.non_inferiority = NonInferiorityResult(
+                margin=margin,
+                deciding_bound=None,
+                non_inferior=None,
+                null_reason=comp.null_reason
+                or "no finite relative interval to decide on (for example a control mean of 0, "
+                "or a control interval that contains 0)",
+            )
+            continue
+        comp.non_inferiority = NonInferiorityResult(
+            margin=margin, deciding_bound=bound, non_inferior=bound > -margin
+        )

@@ -781,6 +781,46 @@ def _comparison_result_schema() -> dict[str, Any]:
                     "of 0). null when no ROPE is set. Every method."
                 ),
             },
+            "non_inferiority": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "margin": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "exclusiveMaximum": 1,
+                                "description": "The relative margin, a fraction of the control.",
+                            },
+                            "deciding_bound": {
+                                "type": ["number", "null"],
+                                "description": (
+                                    "relative_ci_low, the lower bound of the "
+                                    "(1 - alpha_per_comparison) relative interval; null when "
+                                    "there is no finite bound."
+                                ),
+                            },
+                            "non_inferior": {
+                                "type": ["boolean", "null"],
+                                "description": (
+                                    "true when deciding_bound > -margin: a one-sided test at "
+                                    "alpha_per_comparison / 2. null with null_reason when "
+                                    "deciding_bound is null."
+                                ),
+                            },
+                            "null_reason": {"type": ["string", "null"]},
+                        },
+                        "required": ["margin", "deciding_bound", "non_inferior", "null_reason"],
+                        "additionalProperties": False,
+                    },
+                    {"type": "null"},
+                ],
+                "description": (
+                    "Fixed primary comparisons with non_inferiority_margin only: the "
+                    "non-inferiority verdict on the relative lift. null otherwise, including "
+                    "for guardrail and secondary-metric comparisons."
+                ),
+            },
             "ci_low": {"type": ["number", "null"]},
             "ci_high": {"type": ["number", "null"]},
             "relative_ci_low": {
@@ -882,6 +922,7 @@ def _comparison_result_schema() -> dict[str, Any]:
             "probability_above_rope",
             "probability_below_rope",
             "rope_status",
+            "non_inferiority",
             "ci_low",
             "ci_high",
             "relative_ci_low",
@@ -1376,6 +1417,21 @@ def build_analyze_input_schema() -> dict[str, Any]:
                     "or strata outside method='bayesian'."
                 ),
             },
+            "non_inferiority_margin": {
+                "type": ["number", "null"],
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 1,
+                "default": None,
+                "description": (
+                    "Optional relative non-inferiority margin for the primary metric, a "
+                    "fraction of the control (e.g. 0.02 for 2%). method='fixed' only. Each "
+                    "comparison reports non_inferiority: non-inferior when relative_ci_low "
+                    "> -margin, a one-sided test at alpha_per_comparison / 2. With the "
+                    "recommendation on, ships the non-inferior treatment with the largest "
+                    "relative lift, otherwise do_not_ship. Not with strata, correction "
+                    "'holm' or 'bh', rope or relative_rope."
+                ),
+            },
             "covariate_names": {
                 **_nullable(
                     {
@@ -1803,6 +1859,31 @@ def build_analyze_output_schema() -> dict[str, Any]:
                             "control), or null when unset."
                         ),
                     },
+                    "non_inferiority": {
+                        "anyOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "margin": {"type": "number"},
+                                    "scale": {"const": "relative"},
+                                    "one_sided_alpha": {
+                                        "type": "number",
+                                        "description": (
+                                            "multiple_comparisons.alpha_per_comparison / 2, "
+                                            "the level of each non-inferiority test."
+                                        ),
+                                    },
+                                },
+                                "required": ["margin", "scale", "one_sided_alpha"],
+                                "additionalProperties": False,
+                            },
+                            {"type": "null"},
+                        ],
+                        "description": (
+                            "The configured non-inferiority test (fixed only), or null when "
+                            "no non_inferiority_margin is set."
+                        ),
+                    },
                 },
                 "required": [
                     "primary_metric",
@@ -1822,6 +1903,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "run_at",
                     "rope",
                     "relative_rope",
+                    "non_inferiority",
                 ],
                 "additionalProperties": False,
             },
@@ -1911,7 +1993,10 @@ def build_analyze_output_schema() -> dict[str, Any]:
                     "'always_valid_p_value' (sequential) and 'repeated_p_value' "
                     "(group-sequential, from the alpha-spending boundary) are adjusted p-values "
                     "from 'comparisons'; 'srm_p_value' is the SRM test's. A p-value is not the "
-                    "probability that the effect is real. 'rule' means a failed guardrail, unit "
+                    "probability that the effect is real. 'relative_ci_low' (fixed with "
+                    "non_inferiority_margin) is the deciding bound of a non-inferiority "
+                    "decision: the shipped treatment's relative_ci_low, or the highest one "
+                    "when none clears -margin. 'rule' means a failed guardrail, unit "
                     "check, balance check (stratum SRM, covariate imbalance/leakage, differential "
                     "blank outcomes), or compromised --state history decided the action, not one "
                     "statistic; its value is null and the details are in 'rationale', 'guardrails' "
@@ -1931,6 +2016,14 @@ def build_analyze_output_schema() -> dict[str, Any]:
                                 ],
                             },
                             "value": {"type": "number", "minimum": 0, "maximum": 1},
+                        },
+                        "required": ["kind", "value"],
+                        "additionalProperties": False,
+                    },
+                    {
+                        "properties": {
+                            "kind": {"type": "string", "const": "relative_ci_low"},
+                            "value": {"type": "number"},
                         },
                         "required": ["kind", "value"],
                         "additionalProperties": False,

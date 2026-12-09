@@ -27,6 +27,7 @@ from .frequentist import (
     _risk_ratio_null,
     always_valid_ci_margin,
     fisher_one_sided_p_value,
+    interval_alpha,
     student_t_ppf,
 )
 from .models import (
@@ -52,12 +53,14 @@ from .parsing import (
     _resolve_submetric_variants,
     _split_arms,
     _unit_risk_flags,
+    effective_correction,
 )
 from .stats import (
     CupedArm,
     arpu_mean_and_var,
     default_guardrail_sequential_tau,
     default_sequential_tau,
+    interval_level,
     quantile_and_variance,
 )
 
@@ -941,6 +944,119 @@ def _hold_inconclusive_winner(
     )
 
 
+def _recommend_non_inferior(
+    inp: AnalysisInput,
+    eligible: list[ComparisonResult],
+    guardrails: list[GuardrailResult] | None,
+    inconclusive_variants: set[str],
+    *,
+    excluded_note: str,
+    excluded: bool,
+    undecided_flags: list[str],
+) -> Recommendation:
+    """Fixed-horizon recommendation under a non-inferiority margin (issue #372).
+
+    Ships the non-inferior treatment with the largest relative lift, otherwise keeps the
+    control. The evidence is the deciding bound: the lower bound of the relative interval.
+    """
+    margin = inp.non_inferiority_margin
+    assert margin is not None
+    n_comparisons = sum(1 for v in inp.variants if not v.is_control)
+    level = interval_level(interval_alpha(inp.alpha, n_comparisons, effective_correction(inp)))
+    level_text = f"{100 * level:.6g}%"
+    against = f"the margin of {-margin:+.2%}"
+    once = " Valid only when evaluated once at the planned experiment end."
+    decided = [
+        (c, c.non_inferiority.deciding_bound)
+        for c in eligible
+        if c.non_inferiority is not None and c.non_inferiority.deciding_bound is not None
+    ]
+    passed = [c for c, bound in decided if bound > -margin]
+    losers = [c for c in eligible if c.significant and c.absolute_lift < 0]
+
+    if passed:
+        clean = [c for c in passed if c.treatment not in inconclusive_variants]
+        winner = max(clean or passed, key=lambda c: c.relative_lift or 0.0)
+        held = [
+            c.treatment
+            for c in passed
+            if clean
+            and c.treatment in inconclusive_variants
+            and (c.relative_lift or 0.0) > (winner.relative_lift or 0.0)
+        ]
+        assert winner.non_inferiority is not None
+        bound = winner.non_inferiority.deciding_bound
+        assert bound is not None
+        # Superiority is the two-sided test's verdict, not the interval's: on a sparse table
+        # Fisher's exact test decides `significant` and no reported interval inverts it.
+        superior = (
+            " Its test against 0 is also significant, so it beats the control too."
+            if winner.significant and winner.absolute_lift > 0
+            else ""
+        )
+        held_note = (
+            f" Excluded from shipping because their non-inferiority guardrail(s) are "
+            f"inconclusive: {', '.join(held)}."
+            if held
+            else ""
+        )
+        rec = Recommendation(
+            action=f"ship_{winner.treatment}",
+            rationale=(
+                f"{winner.treatment} is non-inferior: the lower bound of its "
+                f"{level_text} relative interval, {bound:+.2%}, is above {against}.{superior}"
+                f"{once}{held_note}{excluded_note}"
+            ),
+            evidence=DecisionEvidence("relative_ci_low", float(bound)),
+            next_best_action=(
+                "Roll out gradually and continue guardrail monitoring. "
+                "Do not reuse fixed-horizon testing for repeated peeking."
+            ),
+            risk_flags=(
+                ["other_variant_significantly_worse"]
+                if any(c is not winner for c in losers)
+                else []
+            )
+            + (["other_variant_guardrail_failure"] if excluded else [])
+            + (["guardrail_inconclusive"] if held else []),
+        )
+        held_rec = _hold_inconclusive_winner(inp, rec, guardrails)
+        assert held_rec is not None
+        return held_rec
+
+    flags = (
+        (["some_variants_significantly_worse"] if losers else [])
+        + (["some_variants_guardrail_failure"] if excluded else [])
+        + undecided_flags
+    )
+    if not decided:
+        return Recommendation(
+            action="do_not_ship",
+            rationale=(
+                "No treatment has a finite relative interval to test against "
+                f"{against} (for example a control mean of 0).{excluded_note}"
+            ),
+            evidence=DecisionEvidence("rule", None),
+            next_best_action="Keep the control; non-inferiority cannot be shown on this data.",
+            risk_flags=flags,
+        )
+    closest, bound = max(decided, key=lambda item: item[1])
+    return Recommendation(
+        action="do_not_ship",
+        rationale=(
+            f"No treatment is non-inferior: the highest lower bound of the {level_text} "
+            f"relative intervals, {bound:+.2%} ({closest.treatment}), is not above {against}."
+            f"{once}{excluded_note}"
+        ),
+        evidence=DecisionEvidence("relative_ci_low", float(bound)),
+        next_best_action=(
+            "Keep the control, or plan a larger fixed-horizon run: ablift power --method fixed "
+            f"--relative-mde {-margin:g} sizes it conservatively."
+        ),
+        risk_flags=flags,
+    )
+
+
 def recommend(
     inp: AnalysisInput,
     comparisons: list[ComparisonResult],
@@ -1136,6 +1252,17 @@ def _recommend(
             evidence=DecisionEvidence("rule", None),
             next_best_action="Collect at least 2 visitors per arm before making a decision.",
             risk_flags=(["some_variants_guardrail_failure"] if excluded else []) + undecided_flags,
+        )
+
+    if inp.non_inferiority_margin is not None:
+        return _recommend_non_inferior(
+            inp,
+            eligible,
+            guardrails,
+            inconclusive_variants,
+            excluded_note=excluded_note,
+            excluded=bool(excluded),
+            undecided_flags=undecided_flags,
         )
 
     rope_ctx: tuple[str, float, float] | None = None

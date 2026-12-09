@@ -87,6 +87,7 @@ Pick by how you'll look at results: continuously, at a few planned points, once,
 
 - **Data-quality gates:** SRM, covariate balance/leakage, duplicate units, differential blank outcomes, looks forced past a `--state` mismatch, and A/A checks in `risk_flags` ([details](https://github.com/ablift/ablift/blob/main/docs/agents.md)).
 - **Multi-variant & stratified:** Multiple comparisons, interaction tests, secondary metrics, and non-inferiority guardrails ([details](https://github.com/ablift/ablift/blob/main/docs/methods.md#multiple-comparisons)).
+- **Non-inferiority on the primary metric:** `--method fixed --non-inferiority-margin 0.02` tests, one-sided, that a treatment is no more than 2% worse than control, and `--recommend` ships the non-inferior arm citing the deciding bound ([details](https://github.com/ablift/ablift/blob/main/docs/methods.md#non-inferiority-margin)).
 - **Variance reduction:** Univariate and multivariate CUPED/CUPAC with cross-fitting and external ML predictions ([details](https://github.com/ablift/ablift/blob/main/docs/methods.md#cuped-and-cupac-variance-reduction)).
 - **Messy metrics & clusters:** Winsorization, bootstrap intervals, ratio components, cluster-robust SEs, and quantiles ([details](https://github.com/ablift/ablift/blob/main/docs/methods.md#cluster-randomized-tests)).
 - **Planning:** Sample size, whole-week schedules, power, and MDE with unequal splits, CUPED, and clusters ([details](https://github.com/ablift/ablift/blob/main/docs/duration.md)).

@@ -184,6 +184,8 @@ class AnalysisInput:
     priors: BayesianPriors | None = None
     rope: tuple[float, float] | None = None
     relative_rope: tuple[float, float] | None = None
+    # Relative non-inferiority margin, a fraction of the control (fixed only, issue #372).
+    non_inferiority_margin: float | None = None
     strata: list[StratumInput] = field(default_factory=list)
     covariate_names: list[str] | None = None
     cross_fit_cuped: CrossFitCupedPayload | None = None
@@ -217,6 +219,8 @@ class AnalysisSettings:
     rope: list[float] | None = None
     # Configured Region of Practical Equivalence [low, high] on relative lift.
     relative_rope: list[float] | None = None
+    # The non-inferiority test (fixed only): margin, scale and one-sided level; None unset.
+    non_inferiority: dict[str, Any] | None = None
 
 
 @dataclass
@@ -236,6 +240,21 @@ class RatioComponentLift:
 class RatioComponents:
     numerator: RatioComponentLift
     denominator: RatioComponentLift
+
+
+@dataclass
+class NonInferiorityResult:
+    """A treatment's non-inferiority verdict against a relative margin (issue #372).
+
+    ``non_inferior`` is True when ``deciding_bound`` (the comparison's ``relative_ci_low``, at
+    1 - alpha_per_comparison, so a one-sided test at half that) lies above ``-margin``; None,
+    with ``null_reason``, when there is no finite bound to decide on.
+    """
+
+    margin: float
+    deciding_bound: float | None
+    non_inferior: bool | None
+    null_reason: str | None = None
 
 
 @dataclass
@@ -263,6 +282,8 @@ class ComparisonResult:
     # Interval relation to the configured ROPE (absolute or relative), or None when unset:
     # "above_rope", "below_rope", "equivalent", "futile", "inconclusive", or "undefined".
     rope_status: str | None = None
+    # Primary fixed comparisons with a non_inferiority_margin only; None otherwise.
+    non_inferiority: NonInferiorityResult | None = None
     probability_best: float | None = None
     multi_arm_expected_loss: float | None = None
     ci_low: float | None = None
@@ -321,9 +342,11 @@ class DecisionEvidence:
 
     ``kind`` is ``probability_beats_control`` (a Bayesian posterior probability),
     ``p_value`` (fixed-horizon, adjusted), ``always_valid_p_value`` (sequential, adjusted),
-    ``repeated_p_value`` (group-sequential, adjusted), ``srm_p_value`` (the SRM chi-square test), or ``rule`` (a failed guardrail, unit check or
-    balance check decided the action, not one statistic; ``value`` is ``None``). A p-value is
-    never the probability that the effect is real.
+    ``repeated_p_value`` (group-sequential, adjusted), ``srm_p_value`` (the SRM chi-square
+    test), ``relative_ci_low`` (the deciding bound of a fixed non-inferiority decision, not a
+    probability), or ``rule`` (a failed guardrail, unit check or balance check decided the
+    action, not one statistic; ``value`` is ``None``). A p-value is never the probability that
+    the effect is real.
     """
 
     kind: str

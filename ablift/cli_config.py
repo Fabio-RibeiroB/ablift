@@ -298,6 +298,7 @@ _CONFIG_KEY_TYPES: dict[str, tuple[str, ...]] = {
     "priors": ("table",),
     "rope": ("array", "table"),
     "relative_rope": ("array",),
+    "non_inferiority_margin": _NUMBER,
     "expected_split": ("array", "table"),
     "guardrails": ("array",),
     "secondary_metrics": ("array",),

@@ -609,6 +609,17 @@ cli.add_command(power)
     ),
 )
 @_option(
+    FIXED_SEQ,
+    "--non-inferiority-margin",
+    type=float,
+    default=None,
+    help=(
+        "Fixed only: relative non-inferiority margin, a fraction of the control (e.g. 0.02 "
+        "for 2%). A treatment passes when its relative interval's lower bound is above "
+        "-MARGIN (one-sided at alpha_per_comparison / 2). Not with holm, bh, strata or a ROPE."
+    ),
+)
+@_option(
     SEQ,
     "--sequential-tau",
     type=float,
@@ -749,6 +760,7 @@ def analyze(
     max_relative_expected_loss: float | None,
     alpha: float | None,
     correction: str | None,
+    non_inferiority_margin: float | None,
     sequential_tau: float | None,
     state_path: str | None,
     max_n_total: int | None,
@@ -949,6 +961,7 @@ def analyze(
         "priors": parsed_priors,
         "rope": parsed_rope,
         "relative_rope": parsed_relative_rope,
+        "non_inferiority_margin": non_inferiority_margin,
         "expected_split": parsed_expected_split,
     }
     config_payload, config_source = _load_project_config(use_config=not no_config)
@@ -1007,6 +1020,19 @@ def analyze(
         validate_only=validate_only,
         force=force,
     )
+    if input_payload.get("non_inferiority_margin") is not None:
+        from .parsing import non_inferiority_conflict
+
+        conflict = non_inferiority_conflict(
+            method=effective_method,
+            correction=str(input_payload.get("correction") or "bonferroni"),
+            strata=bool(input_payload.get("strata")),
+            rope=input_payload.get("rope") is not None
+            or input_payload.get("relative_rope") is not None,
+            cli=non_inferiority_margin is not None,
+        )
+        if conflict is not None:
+            raise click.UsageError(conflict)
 
     def load_history() -> LookHistory:
         assert state_path is not None

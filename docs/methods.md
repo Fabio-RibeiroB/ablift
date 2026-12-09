@@ -241,6 +241,24 @@ With `--recommend`, a ROPE changes the decision as follows. Guardrails, SRM and 
 
 Without `--recommend`, `rope_status` is reported and nothing is decided.
 
+## Non-inferiority margin
+
+Some tests ask whether a change is no worse, not whether it is better: a migration, a redesign or a cheaper provider. `--non-inferiority-margin M` (JSON or `[tool.ablift]` `non_inferiority_margin`) tests the primary metric of `--method fixed` against a relative margin, a fraction of the control strictly between 0 and 1 (`0.02` means the treatment may be up to 2% worse).
+
+- **The test:** a treatment is non-inferior when the lower bound of its reported relative interval, `relative_ci_low` at `1 - alpha_per_comparison`, lies above `-M`. That is a one-sided test at `alpha_per_comparison / 2` (`0.025` at `alpha = 0.05` with one treatment). For a fixed conversion rate without CUPED the bound is the Koopman score interval for the rate ratio, so the verdict matches statsmodels `test_proportions_2indep(compare="ratio", method="score", value=1 - M, alternative="larger", correction=False)` at `alpha / 2`. Other fixed metrics, CUPED included, use their Fieller interval ([Relative-lift intervals](#relative-lift-intervals)). The two-sided test against 0 still runs and still reports superiority: when it is also significant with a positive lift, the treatment beats the control at no extra alpha. Read `significant`, not the interval: on a sparse table that test is Fisher's exact test, which no reported interval inverts ([Sparse tables](#relative-lift-intervals)).
+- **Output:** each primary comparison reports `non_inferiority` with the `margin`, the `deciding_bound` (`relative_ci_low`) and `non_inferior` (`true`/`false`, or `null` with a `null_reason` when there is no finite bound, such as a control of 0). `analysis_settings.non_inferiority` records the `margin`, its `scale` (`relative`) and the `one_sided_alpha`. Guardrail and secondary-metric comparisons are not tested.
+- **Multiplicity:** `bonferroni` (the default) and `none` set `alpha_per_comparison` as usual. `holm` and `bh` are rejected, because the intervals are Bonferroni either way and the verdict would carry the wrong label.
+- **With `--recommend`:** after the usual SRM, data-quality and guardrail gates, ships the eligible non-inferior treatment with the largest `relative_lift`, otherwise `do_not_ship`. `evidence` has kind `relative_ci_low`: the shipped treatment's deciding bound, or the highest bound when none clears `-M`.
+- **Not supported yet:** `sequential`, `group-sequential` and `bayesian` analyses, stratified analysis (`--stratum-column` or `strata`), and a ROPE. Each combination exits `2`, and a margin outside `(0, 1)` exits `1`.
+- **Sizing:** `ablift power` and `ablift duration` do not plan for a margin yet. Plan with the margin as a negative relative MDE: `ablift duration --method fixed --relative-mde -M` (or `ablift power --method fixed --relative-mde -M`) sizes a two-sided test at `alpha` to detect a drop of `M`, the same critical value as the one-sided test at `alpha / 2`. In simulation it came out 0 to 3 points of power below the true power at a true lift of 0, so it errs towards more users.
+
+```bash
+ablift analyze examples/checkout_test.csv --method fixed --non-inferiority-margin 0.02 --recommend
+ablift duration --method fixed --baseline-rate 0.04 --relative-mde -0.02 --daily-traffic 20000
+```
+
+The error rate at the margin and the power at a true lift of 0 are on the [validation page](validation.md#non-inferiority).
+
 ## Standalone SRM check
 
 `ablift srm` runs the same SRM check from visitor counts alone, so you don't need conversions or a full analysis input to ask "is a 50,000 vs 48,500 split a mismatch?":
