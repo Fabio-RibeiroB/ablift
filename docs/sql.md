@@ -68,6 +68,38 @@ Without an `is_control` column, `ablift` treats the first row as control. The `O
 
 The outcome window here is open-ended: every order after a unit's first exposure counts. For a fixed analysis window, add `AND o.ordered_at < <experiment_end>` (or a per-unit window such as 7 days after exposure; interval syntax differs between warehouses) to the `LEFT JOIN ... ON` condition, never to `WHERE`. An order whose `revenue` is `NULL` still counts as a conversion and adds `0` revenue; filter such orders in the `ON` condition if they are not real purchases.
 
+### Cohorts for a novelty check
+
+To compare the lift across first-exposure cohorts (see [Checking for a novelty effect](methods.md#checking-for-a-novelty-effect)), every unit needs the same per-unit window, and only units whose window has closed count. Replace everything after `clean_units` in the query above with this, which returns one row per cohort and variant:
+
+```sql
+unit_metrics AS (
+    SELECT
+        u.user_id,
+        u.variant,
+        DATE_TRUNC('week', u.first_exposed_at) AS exposure_week,
+        CASE WHEN COUNT(o.user_id) > 0 THEN 1 ELSE 0 END AS converted
+    FROM clean_units u
+    LEFT JOIN orders o
+        ON o.user_id = u.user_id
+        AND o.ordered_at >= u.first_exposed_at
+        AND o.ordered_at < u.first_exposed_at + INTERVAL '7 days'
+    -- Keep only units whose 7-day window closed before the data ends.
+    WHERE u.first_exposed_at < <data_end> - INTERVAL '7 days'
+    GROUP BY u.user_id, u.variant, DATE_TRUNC('week', u.first_exposed_at)
+)
+SELECT
+    exposure_week,
+    variant,
+    COUNT(*) AS visitors,
+    SUM(converted) AS conversions
+FROM unit_metrics
+GROUP BY exposure_week, variant
+ORDER BY exposure_week, CASE WHEN variant = 'control' THEN 0 ELSE 1 END;
+```
+
+The `WHERE` filters units, not orders, so it is safe here; the window on orders stays in the `ON` condition. `DATE_TRUNC` and interval syntax differ between warehouses. For a test shorter than three weeks, truncate to `'day'` instead so there are enough cohorts to compare. Pass the result with `--stratum-column exposure_week`.
+
 ## Piping CSV into `ablift analyze`
 
 Pipe the query's CSV output (including the header row) straight into `ablift analyze --input - --input-format csv`:
