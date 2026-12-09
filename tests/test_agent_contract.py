@@ -4,6 +4,9 @@ stdout carries one JSON object on success and nothing else; diagnostics and
 warnings go to stderr; a non-TTY run never emits ANSI escapes. Each case is the
 smallest valid invocation of that command, so a change that leaks a warning onto
 stdout or starts printing colour fails here instead of in a caller's parser.
+Refusals pin the documented exit codes (docs/agents.md#exit-codes): usage and
+path-clash errors exit 2, value, config and state errors exit 1, and failed
+checks or risk flags still exit 0.
 """
 
 from __future__ import annotations
@@ -42,9 +45,13 @@ ANALYZE = {
 }
 
 
-def _run(args, stdin=None):
+def _run(args, stdin=None, files=None):
+    """Invoke in an empty temporary directory holding only ``files`` (name -> text)."""
     runner = CliRunner()
     with runner.isolated_filesystem():
+        for name, text in (files or {}).items():
+            with open(name, "w", encoding="utf-8") as fh:
+                fh.write(text)
         return runner.invoke(cli, args, input=stdin)
 
 
@@ -185,7 +192,7 @@ def test_a_refusal_keeps_stdout_clean(args, exit_code):
 @pytest.mark.parametrize("command", ["analyze", "srm", "did", "duration", "power"])
 def test_missing_input_exits_without_waiting_on_stdin(command, tmp_path):
     """A real process with missing args and closed stdin exits 2 at once, uncoloured."""
-    env = {**os.environ, "NO_COLOR": "1"}
+    env = {**os.environ, "NO_COLOR": "1", "CLICOLOR": "0"}
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "ablift.cli", command],
@@ -202,3 +209,236 @@ def test_missing_input_exits_without_waiting_on_stdin(command, tmp_path):
     assert proc.stdout == ""
     assert "Usage:" in proc.stderr
     assert ANSI not in proc.stderr
+
+
+def _assert_refusal(result, exit_code, message):
+    """Exit ``exit_code``, nothing on stdout, the reason on stderr without ANSI."""
+    assert result.exit_code == exit_code, result.output
+    assert result.stdout == ""
+    assert message in result.stderr, result.stderr
+    assert ANSI not in result.stderr
+
+
+ANALYZE_FILE = {"in.json": json.dumps(ANALYZE)}
+PLANNING_ARGS = ["--method", "fixed", "--metric", "conversion_rate", "--baseline-rate", "0.04"]
+PLANNING_ARGS += ["--relative-mde", "0.1"]
+DURATION = ["duration", *PLANNING_ARGS, "--daily-traffic", "2000"]
+POWER = ["power", *PLANNING_ARGS, "--n-per-variant", "5000"]
+CONFIG = {"pyproject.toml": '[tool.ablift]\nmethod = "fixed"\n'}
+
+
+@pytest.mark.parametrize(
+    ("args", "files", "message"),
+    [
+        (
+            ["analyze", "in.json", "--no-config", "--output", "in.json"],
+            ANALYZE_FILE,
+            "INPUT and --output",
+        ),
+        (
+            ["analyze", "in.json", "--no-config", "--output", "o.json", "--report", "o.json"],
+            ANALYZE_FILE,
+            "--output and --report",
+        ),
+        (
+            ["analyze", "in.json", "--no-config", "--method", "sequential", "--state", "in.json"],
+            ANALYZE_FILE,
+            "INPUT and --state",
+        ),
+        (
+            ["analyze", "in.json", "--output", "pyproject.toml"],
+            {**ANALYZE_FILE, **CONFIG},
+            "./pyproject.toml",
+        ),
+        (["did", "in.csv", "--output", "in.csv"], {"in.csv": DID_CSV}, "INPUT and --output"),
+        ([*DURATION, "--output", "pyproject.toml"], CONFIG, "./pyproject.toml"),
+        (["analyze", "in.json", "--no-config", "--report", "-"], ANALYZE_FILE, "--report '-'"),
+    ],
+    ids=[
+        "input-output",
+        "output-report",
+        "input-state",
+        "analyze-pyproject",
+        "did-input-output",
+        "duration-pyproject",
+        "report-stdout-without-output",
+    ],
+)
+def test_a_path_clash_is_a_usage_error(args, files, message):
+    """Two flags naming the same file is an invocation error: exit 2, nothing written."""
+    _assert_refusal(_run(args, files=files), 2, message)
+
+
+@pytest.mark.parametrize(
+    "args", [["analyze", "in.json"], DURATION, POWER], ids=["analyze", "duration", "power"]
+)
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ("[tool.ablift\n", "could not parse it"),
+        ('[tool.ablift]\nmethod = "fixed"\nalpha = "x"\n', "alpha must be"),
+        ("[tool.ablift]\nbogus = 1\n", "unknown key"),
+    ],
+    ids=["unparseable", "wrong-type", "unknown-key"],
+)
+def test_a_malformed_config_is_a_value_error(args, config, message):
+    """A broken ``[tool.ablift]`` table exits 1 and names the fix; it never half-runs."""
+    result = _run(args, files={**ANALYZE_FILE, "pyproject.toml": config})
+    _assert_refusal(result, 1, message)
+    assert "--no-config" in result.stderr
+
+
+SEQUENTIAL_LOOK = [
+    "analyze",
+    "in.json",
+    "--no-config",
+    "--method",
+    "sequential",
+    "--state",
+    "state.json",
+]
+
+
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [
+        ("{not json", "not valid JSON"),
+        ("[]", "must hold a JSON object"),
+    ],
+    ids=["corrupt", "not-an-object"],
+)
+def test_an_unusable_state_file_is_a_value_error(state, message):
+    _assert_refusal(_run(SEQUENTIAL_LOOK, files={**ANALYZE_FILE, "state.json": state}), 1, message)
+
+
+def test_a_look_that_does_not_continue_the_state_is_a_value_error():
+    """Shrinking cumulative counts against the recorded look exits 1 with stdout empty."""
+    smaller = {
+        **ANALYZE,
+        "variants": [
+            {"name": "control", "is_control": True, "visitors": 500, "conversions": 20},
+            {"name": "treatment", "is_control": False, "visitors": 500, "conversions": 23},
+        ],
+    }
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        with open("in.json", "w", encoding="utf-8") as fh:
+            json.dump(ANALYZE, fh)
+        _assert_contract(runner.invoke(cli, SEQUENTIAL_LOOK))
+        with open("in.json", "w", encoding="utf-8") as fh:
+            json.dump(smaller, fh)
+        _assert_refusal(runner.invoke(cli, SEQUENTIAL_LOOK), 1, "does not continue")
+
+
+IMBALANCED = {
+    **ANALYZE,
+    "variants": [
+        {"name": "control", "is_control": True, "visitors": 1000, "conversions": 40},
+        {"name": "treatment", "is_control": False, "visitors": 1500, "conversions": 46},
+    ],
+}
+
+
+def test_validate_only_risk_flags_still_exit_zero():
+    """A validation pass that raises a data-quality flag reports it in JSON, exit 0."""
+    payload = _assert_contract(
+        _run(["analyze", "--no-config", "-", "--validate-only"], stdin=json.dumps(IMBALANCED))
+    )
+    assert payload["valid"] is True
+    assert "srm_detected" in payload["risk_flags"]
+
+
+def test_failed_aa_check_still_exits_zero():
+    payload = _assert_contract(
+        _run(["analyze", "--no-config", "-", "--aa"], stdin=json.dumps(IMBALANCED))
+    )
+    assert payload["aa_check"]["passed"] is False
+    assert "aa_validation_failed" in payload["risk_flags"]
+
+
+def test_report_to_stdout_with_output_file_is_the_one_non_json_success():
+    """``--report - --output FILE`` prints Markdown to stdout and the JSON to the file."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        with open("in.json", "w", encoding="utf-8") as fh:
+            json.dump(ANALYZE, fh)
+        result = runner.invoke(
+            cli, ["analyze", "in.json", "--no-config", "--report", "-", "--output", "out.json"]
+        )
+        assert result.exit_code == 0, result.output
+        assert result.stdout.startswith("# ")
+        assert ANSI not in result.stdout
+        with open("out.json", encoding="utf-8") as fh:
+            assert json.load(fh)["method"] == "fixed"
+
+
+def _stripped_env():
+    """PATH plus what Windows needs to start Python; no HOME, config, proxy or colour vars."""
+    keep = ("PATH", "SYSTEMROOT", "SystemRoot")
+    return {k: v for k, v in os.environ.items() if k in keep}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["schema", "--all"], ["doctor"]] + [[command, "--help"] for command in COMMANDS],
+    ids=lambda args: " ".join(args),
+)
+def test_discovery_works_offline_in_an_empty_directory(args, tmp_path):
+    """Schemas, doctor and help need no config, HOME or network (``-I`` ignores cwd and PYTHON* vars)."""
+    proc = subprocess.run(
+        [sys.executable, "-I", "-m", "ablift.cli", *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=tmp_path,
+        env=_stripped_env(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    if args[-1] == "--help":
+        assert "Usage:" in proc.stdout
+    else:
+        assert isinstance(json.loads(proc.stdout), dict)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pty is POSIX-only")
+@pytest.mark.parametrize(
+    ("args", "exit_code"),
+    [
+        (["srm", "--visitors", "1000,1500"], 0),
+        (["srm", "--help"], 0),
+        (["srm", "--visitors", "x"], 1),
+        (["analyze", "--bogus"], 2),
+    ],
+    ids=["success", "help", "exit-1", "exit-2"],
+)
+def test_no_ansi_on_a_tty_with_no_color_and_clicolor(args, exit_code):
+    """Even attached to a terminal, ``NO_COLOR=1 CLICOLOR=0`` keeps every path uncoloured."""
+    import pty
+
+    primary, secondary = pty.openpty()
+    env = {**os.environ, "NO_COLOR": "1", "CLICOLOR": "0"}
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "ablift.cli", *args],
+            stdin=subprocess.DEVNULL,
+            stdout=secondary,
+            stderr=secondary,
+            timeout=30,
+            env=env,
+        )
+    finally:
+        os.close(secondary)
+    output = b""
+    try:
+        while chunk := os.read(primary, 65536):
+            output += chunk
+    except OSError:
+        pass
+    finally:
+        os.close(primary)
+    assert proc.returncode == exit_code, output
+    assert output.strip()
+    assert ANSI.encode() not in output
