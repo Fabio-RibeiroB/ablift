@@ -231,7 +231,6 @@ def test_skill_is_lean_and_works_offline() -> None:
 
 
 def test_skill_analyze_commands_name_a_method() -> None:
-    """Agents copy the skill's commands, so none may lean on the deprecated Bayesian fallback."""
     text = "\n".join(p.read_text(encoding="utf-8") for p in SKILL_FILES).replace("\\\n", " ")
     commands = re.findall(r"ablift analyze [^`\n]+", text)
     assert commands, "found no ablift analyze commands in the skill"
