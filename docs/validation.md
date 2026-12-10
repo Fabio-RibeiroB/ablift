@@ -77,6 +77,16 @@ The margins differ by scenario, so the power is neither close to 0 nor to 1.
 | `revenue-heavy` | fixed, margin 30% | 2,000 | 41 (2.1% ± 0.3) | 1,069 (53.4% ± 1.1) | meets claim |
 | `revenue-cuped` | fixed, margin 1% | 2,000 | 50 (2.5% ± 0.3) | 1,274 (63.7% ± 1.1) | meets claim |
 
+## Reliability of the probability of beating control
+
+A Bayesian analysis reports `probability_beats_control`, and `--recommend` compares it with `bayes_prob_beats_control`, 0.95 by default. This table checks that the number means what it says: of the runs reported at about 0.9, about 90% should have a treatment that truly beats control.
+
+Each run draws its own true parameters, simulates both arms, and is analysed once with `--method bayesian` and `samples=4000`. Each row runs 20,000 experiments. The runs are grouped into 14 bins of reported probability: 0.1 wide from 0.1 to 0.9, with each end split at the decision threshold, so 0.90–0.95, 0.95–0.99 and 0.99–1.00 at the top and 0.00–0.01, 0.01–0.05 and 0.05–0.10 at the bottom. Each bin is half-open, `[low, high)`, and 1.0 is in the top bin. Each bin shows its runs, the mean reported probability, and the observed win rate with one Monte Carlo SE.
+
+- **`conv-5`, matched prior Beta(200, 3800):** both arms' true conversion rates are drawn from Beta(200, 3800), whose mean is 5%, with 10,000 visitors per arm. The treatment truly wins when its true rate is above control's. The analysis passes the same prior through `priors.beta`, so the reported probability is the exact posterior probability up to the posterior draws, and the row is calibrated by construction. It checks the Beta-Binomial implementation, prior included, under a matched prior. It says nothing about how the default prior behaves on realistic effects.
+
+The rule was posted on [issue #395](https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. Only bins with at least 100 runs are judged. In each judged bin, the observed win rate must be within three Monte Carlo SEs of the bin's mean reported probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. A row that misses it in any bin is marked **approximate**. Across 14 bins, a correct implementation misses about 4% of the time.
+
 ## What each method claims
 
 A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, `sqrt(0.05 * 0.95 / runs)`, or `sqrt(0.025 * 0.975 / runs)` for non-inferiority. A row that misses one is kept as it is and marked **approximate**, never reseeded or tuned. A misuse row is marked "inflated, as expected" when its false-positive rate is at least 10%.
@@ -96,7 +106,7 @@ Each claim holds only under its method's assumptions, so a row that meets it her
 uv run python scripts/make_validation_page.py --jobs 2
 ```
 
-The last run took 145 seconds of wall time and 284 CPU-seconds with `--jobs 2` on a 4-core machine. The simulated experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with `BASE = 373` and part 0 for the null set, 1 for the effect set and 2 for the margin set, so every method sees the same data and adding a row changes no other row. Each Bayesian run's `random_seed` comes from `SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below feed the tables and the tests.
+The last run took 145 seconds of wall time and 284 CPU-seconds with `--jobs 2` on a 4-core machine. The simulated experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with `BASE = 373` and part 0 for the null set, 1 for the effect set, 2 for the margin set and 3 for the calibration set, so every method sees the same data and adding a row changes no other row. Each Bayesian run's `random_seed` comes from `SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below feed the tables and the tests.
 
 <!-- validation-data
 {

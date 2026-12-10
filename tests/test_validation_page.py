@@ -172,6 +172,106 @@ def test_fixed_checked_at_20_looks_matches_armitage_mcpherson_rowe() -> None:
     assert abs(rate - 0.248) <= 3 * _se(0.248, counts["runs"]) + 0.02
 
 
+# --- Fast: the calibration helpers -----------------------------------------------------------------
+
+BIN_BOUNDS = [
+    (0.0, 0.01),
+    (0.01, 0.05),
+    (0.05, 0.1),
+    *((k / 10, (k + 1) / 10) for k in range(1, 9)),
+    (0.9, 0.95),
+    (0.95, 0.99),
+    (0.99, 1.0),
+]
+
+
+def test_calibration_bins_cover_0_to_1_without_gaps_or_overlaps() -> None:
+    # Every reported probability is k / samples; each lands in exactly the bin whose
+    # [low, high) holds it, with 1.0 in the top bin.
+    for k in range(page.BAYES_SAMPLES + 1):
+        p = k / page.BAYES_SAMPLES
+        holding = [
+            i
+            for i, (low, high) in enumerate(BIN_BOUNDS)
+            if low - 1e-12 <= p < high - 1e-12 or (p == 1.0 and i == len(BIN_BOUNDS) - 1)
+        ]
+        assert holding == [page.calibration_bin(p)], p
+
+
+@pytest.mark.parametrize(
+    ("p", "bounds"),
+    [(0.0, (0.0, 0.01)), (0.5, (0.5, 0.6)), (0.95, (0.95, 0.99)), (0.99, (0.99, 1.0))]
+    + [(1.0, (0.99, 1.0)), (3799 / 4000, (0.9, 0.95)), (39 / 4000, (0.0, 0.01))],
+)
+def test_edge_probabilities_land_in_the_right_bin(p: float, bounds: tuple[float, float]) -> None:
+    assert BIN_BOUNDS[page.calibration_bin(p)] == bounds
+
+
+def test_bin_edges_mirror_around_one_half() -> None:
+    edges = page.CALIBRATION_EDGES
+    assert len(edges) == 15
+    assert [round(1 - e, 10) for e in reversed(edges)] == [round(e, 10) for e in edges]
+
+
+def test_observed_se_is_the_binomial_standard_error() -> None:
+    se = page.observed_se({"runs": 400, "wins": 360, "reported_sum": 362.0})
+    assert se == pytest.approx(stats.binom.std(400, 0.9) / 400)
+    assert se == pytest.approx(0.015)
+    assert page.observed_se({"runs": 0, "wins": 0, "reported_sum": 0.0}) is None
+
+
+def _bin(runs: int, mean_reported: float, observed: float) -> dict[str, Any]:
+    return {"runs": runs, "wins": round(observed * runs), "reported_sum": mean_reported * runs}
+
+
+def test_a_bin_is_within_up_to_3_se_of_its_mean_reported_probability() -> None:
+    # m = 0.9 at 400 runs: 3 SE = 3 * sqrt(0.9 * 0.1 / 400) = 0.045, i.e. 18 wins.
+    assert page.bin_verdict(_bin(400, 0.9, 0.9 - 0.0425)) == "within"  # 17 wins short
+    assert page.bin_verdict(_bin(400, 0.9, 0.9 - 0.0475)) == "outside"  # 19 wins short
+    assert page.bin_verdict(_bin(400, 0.9, 0.9 + 0.0425)) == "within"
+    assert page.bin_verdict(_bin(400, 0.9, 0.9 + 0.0475)) == "outside"
+
+
+def test_the_se_is_taken_at_the_mean_reported_probability() -> None:
+    # Observed 1.0 has an SE of 0, yet 1.0 is within 3 * sqrt(0.99 * 0.01 / 400) = 0.0149 of 0.99.
+    assert page.bin_verdict(_bin(400, 0.99, 1.0)) == "within"
+
+
+def test_only_bins_with_at_least_100_runs_are_judged() -> None:
+    assert page.bin_verdict(_bin(99, 0.5, 0.0)) == "not judged"
+    assert page.bin_verdict(_bin(100, 0.5, 0.0)) == "outside"
+    assert page.bin_verdict(_bin(100, 0.5, 0.5)) == "within"
+    assert page.bin_verdict({"runs": 0, "wins": 0, "reported_sum": 0.0}) == "not judged"
+
+
+def test_a_row_misses_its_claim_exactly_in_the_bins_outside() -> None:
+    bins = [_bin(100, 0.5, 0.5)] * 14
+    assert page.calibration_misses(bins) == []
+    bins = [*bins[:13], _bin(400, 0.995, 0.9)]
+    (miss,) = page.calibration_misses(bins)
+    assert "0.99–1.00" in miss
+
+
+def test_matched_prior_truth_rates_follow_beta_200_3800() -> None:
+    rng = np.random.default_rng(0)
+    rates = np.array([page.draw_conv_truth(rng) for _ in range(20_000)])
+    mean, var = stats.beta.stats(200, 3800, moments="mv")
+    sd = math.sqrt(var)
+    n = rates.size
+    assert mean == pytest.approx(0.05)
+    assert abs(rates.mean() - mean) <= 4 * sd / math.sqrt(n)
+    # The SE of a sample SD is about sd / sqrt(2n) for a near-normal Beta.
+    assert abs(rates.std(ddof=1) - sd) <= 4 * sd / math.sqrt(2 * n)
+    # Control and treatment are independent draws.
+    assert abs(np.corrcoef(rates[:, 0], rates[:, 1])[0, 1]) <= 4 / math.sqrt(rates.shape[0])
+
+
+def test_the_treatment_truly_wins_only_when_its_rate_is_above_control() -> None:
+    assert page.truly_wins(0.05, 0.051)
+    assert not page.truly_wins(0.051, 0.05)
+    assert not page.truly_wins(0.05, 0.05)
+
+
 # --- Slow: the counts still reproduce ----------------------------------------------------------
 
 

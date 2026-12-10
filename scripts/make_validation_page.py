@@ -6,9 +6,10 @@ in-process. The simulated experiments depend only on the scenario and the part,
 same experiments (a row with fewer runs uses the first ones), and adding or changing a row
 never moves another row's numbers. Part 0 is the null set (no effect) and part 1 the effect
 set (the treatment multiplied by 1.05). Non-inferiority rows add part 2, the margin set (the
-treatment multiplied by 1 - margin). Bayesian posterior draws have their own seed per run,
-``SeedSequence([BASE, crc32("posterior/" + scenario), part, run])``, so they never consume the
-data stream.
+treatment multiplied by 1 - margin). The reliability table adds part 3, the calibration set
+(each run draws its true rates, then its data). Bayesian posterior draws have their own seed
+per run, ``SeedSequence([BASE, crc32("posterior/" + scenario), part, run])``, so they never
+consume the data stream.
 
 The page ends with the counts as JSON in an HTML comment. ``tests/test_validation_page.py``
 re-renders the page from it, checks the claims against it, and (slow) regenerates every
@@ -20,6 +21,7 @@ re-renders the page from it, checks the claims against it, and (slow) regenerate
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
 import os
@@ -48,6 +50,13 @@ LOOKS = 20
 BAYES_SAMPLES = 4000
 DATA_START = "<!-- validation-data"
 DATA_END = "-->"
+# The truth of the conversion calibration set: both arms' true rates come from this Beta
+# (alpha, beta), whose mean is 5%. The matched-prior row analyses with the same prior.
+CONV_TRUTH = (200.0, 3800.0)
+# The 14 bins of reported probability, half-open [low, high) with 1.0 in the top bin.
+CALIBRATION_EDGES = (0.0, 0.01, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0)
+# A calibration bin is judged only when it has at least this many runs.
+MIN_JUDGED_RUNS = 100
 
 # --- Scenarios ------------------------------------------------------------------------------
 
@@ -464,7 +473,7 @@ def run_all(jobs: int) -> dict[str, Any]:
     cpu = time.process_time() - cpu
     if jobs > 1:
         cpu += sum(task_cpu for *_, task_cpu in done)
-    results: dict[str, dict[str, dict[str, int]]] = {r.id: {} for r in ROWS}
+    results: dict[str, dict[str, dict[str, Any]]] = {r.id: {} for r in ROWS}
     for row_id, part, counts, _ in done:
         results[row_id][str(part)] = counts
     return {
@@ -490,9 +499,61 @@ def mc_se(p: float, runs: int) -> float:
     return math.sqrt(p * (1.0 - p) / runs)
 
 
-def claim_misses(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+def draw_conv_truth(rng: np.random.Generator) -> tuple[float, float]:
+    """One calibration run's true conversion rates, (control, treatment), from CONV_TRUTH."""
+    control, treatment = rng.beta(*CONV_TRUTH, size=2)
+    return float(control), float(treatment)
+
+
+def truly_wins(control: float, treatment: float) -> bool:
+    return treatment > control
+
+
+_EDGES_K = [round(e * BAYES_SAMPLES) for e in CALIBRATION_EDGES]
+
+
+def calibration_bin(p: float) -> int:
+    """The index of the bin that holds a reported probability.
+
+    ablift reports ``probability_beats_control`` as k / BAYES_SAMPLES, so the bin is found on
+    the integer k, which makes the edges exact.
+    """
+    k = round(p * BAYES_SAMPLES)
+    return min(bisect.bisect_right(_EDGES_K, k) - 1, len(_EDGES_K) - 2)
+
+
+def bin_label(i: int) -> str:
+    return f"{CALIBRATION_EDGES[i]:.2f}–{CALIBRATION_EDGES[i + 1]:.2f}"
+
+
+def observed_se(b: dict[str, Any]) -> float | None:
+    """The Monte Carlo SE of a bin's observed win rate; None for an empty bin."""
+    return mc_se(b["wins"] / b["runs"], b["runs"]) if b["runs"] else None
+
+
+def bin_verdict(b: dict[str, Any]) -> str:
+    """'not judged' below MIN_JUDGED_RUNS runs, else whether the observed win rate is within
+    3 Monte Carlo SEs of the bin's mean reported probability m, with the SE taken at m."""
+    if b["runs"] < MIN_JUDGED_RUNS:
+        return "not judged"
+    m = b["reported_sum"] / b["runs"]
+    gap = abs(b["wins"] / b["runs"] - m)
+    return "within" if gap <= 3 * mc_se(m, b["runs"]) else "outside"
+
+
+def calibration_misses(bins: list[dict[str, Any]]) -> list[str]:
+    return [
+        f"bin {bin_label(i)} observed win rate more than 3 SE from the mean reported"
+        for i, b in enumerate(bins)
+        if bin_verdict(b) == "outside"
+    ]
+
+
+def claim_misses(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     """The claimed bounds this row misses; empty when it meets them or claims nothing."""
     counts = rows[row.id]
+    if row.claim == "calibration":
+        return calibration_misses(counts["3"]["bins"])
     misses = []
     if row.claim == "non_inferiority":
         at_margin = counts["2"]
@@ -525,7 +586,7 @@ def _cell(count: int, runs: int) -> str:
     return f"{count:,} ({100 * p:.1f}% ± {100 * mc_se(p, runs):.1f})"
 
 
-def _status_text(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> str:
+def _status_text(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> str:
     if row.claim == "none":
         return "reported only"
     if claim_misses(row, rows):
@@ -533,7 +594,7 @@ def _status_text(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> str:
     return "inflated, as expected" if row.claim == "misuse" else "meets claim"
 
 
-def _table(table: int, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+def _table(table: int, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     lines = [
         "| Scenario | Method | Runs per set | False positives (null set) "
         "| Absolute coverage (effect set) | Relative coverage (effect set) | No finite bound "
@@ -564,7 +625,7 @@ def _table(table: int, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
     return lines
 
 
-def _non_inferiority_table(rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+def _non_inferiority_table(rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     lines = [
         "| Scenario | Method | Runs per set | Non-inferior at a true lift of -margin "
         "| Non-inferior at a true lift of 0 (power) | Status |",
@@ -677,6 +738,38 @@ def render(data: dict[str, Any]) -> str:
         "",
         *_non_inferiority_table(rows),
         "",
+        "## Reliability of the probability of beating control",
+        "",
+        "A Bayesian analysis reports `probability_beats_control`, and `--recommend` compares it "
+        "with `bayes_prob_beats_control`, 0.95 by default. This table checks that the number "
+        "means what it says: of the runs reported at about 0.9, about 90% should have a "
+        "treatment that truly beats control.",
+        "",
+        "Each run draws its own true parameters, simulates both arms, and is analysed once with "
+        f"`--method bayesian` and `samples={BAYES_SAMPLES}`. Each row runs 20,000 experiments. "
+        "The runs are grouped into 14 bins of reported probability: 0.1 wide from 0.1 to 0.9, "
+        "with each end split at the decision threshold, so 0.90–0.95, 0.95–0.99 and 0.99–1.00 "
+        "at the top and 0.00–0.01, 0.01–0.05 and 0.05–0.10 at the bottom. Each bin is "
+        "half-open, `[low, high)`, and 1.0 is in the top bin. Each bin shows its runs, the "
+        "mean reported probability, and the observed win rate with one Monte Carlo SE.",
+        "",
+        f"- **`conv-5`, matched prior Beta({CONV_TRUTH[0]:.0f}, {CONV_TRUTH[1]:.0f}):** both "
+        f"arms' true conversion rates are drawn from Beta({CONV_TRUTH[0]:.0f}, "
+        f"{CONV_TRUTH[1]:.0f}), whose mean is 5%, with 10,000 visitors per arm. The treatment "
+        "truly wins when its true rate is above control's. The analysis passes the same prior "
+        "through `priors.beta`, so the reported probability is the exact posterior probability "
+        "up to the posterior draws, and the row is calibrated by construction. It checks the "
+        "Beta-Binomial implementation, prior included, under a matched prior. It says nothing "
+        "about how the default prior behaves on realistic effects.",
+        "",
+        "The rule was posted on [issue #395]"
+        "(https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. "
+        f"Only bins with at least {MIN_JUDGED_RUNS} runs are judged. In each judged bin, the "
+        "observed win rate must be within three Monte Carlo SEs of the bin's mean reported "
+        "probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. A row that misses "
+        "it in any bin is marked **approximate**. Across 14 bins, a correct implementation "
+        "misses about 4% of the time.",
+        "",
         "## What each method claims",
         "",
         "A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, "
@@ -734,8 +827,9 @@ def render(data: dict[str, Any]) -> str:
         f"The last run took {rt['wall_seconds']} seconds of wall time and {rt['cpu_seconds']} "
         f"CPU-seconds with `--jobs {rt['jobs']}` on a {rt['cpus']}-core machine. The simulated "
         "experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with "
-        f"`BASE = {data['base_seed']}` and part 0 for the null set, 1 for the effect set and 2 "
-        "for the margin set, so every method sees the same data and adding a row changes no other row. Each Bayesian "
+        f"`BASE = {data['base_seed']}` and part 0 for the null set, 1 for the effect set, 2 "
+        "for the margin set and 3 for the calibration set, so every method sees the same data "
+        "and adding a row changes no other row. Each Bayesian "
         "run's `random_seed` comes from "
         '`SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below '
         "feed the tables and the tests.",
