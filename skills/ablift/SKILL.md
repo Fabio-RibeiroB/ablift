@@ -12,15 +12,15 @@ description: Analyze A/B or A/B/n experiments and geo or switchback panels (diff
 Verify randomization health before trusting any lift estimate.
 
 - Visitor counts only: run `ablift srm --visitors 50000,48500` (pass `--expected-split 90,10` or `control=0.9,v1=0.1` for unequal allocations).
-- Pre-flight dry run: pass `--validate-only` on `ablift analyze` to validate inputs and surface SRM, CUPED, and ARPU tail diagnostics without running inference or mutating `--state` (matches `ablift schema validate-output`).
-- Pre-period A/A test: run `ablift analyze <pre-period file> --aa` only on data from before the change launched (or a true A/A split), never on the experiment's results, where a real effect fails it, to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
+- Pre-flight dry run: run `ablift analyze <file> --method <method> --validate-only` to validate inputs and surface SRM, CUPED, and ARPU tail diagnostics without running inference or mutating `--state` (matches `ablift schema validate-output`).
+- Pre-period A/A test: run `ablift analyze <pre-period file> --method <method> --aa` only on data from before the change launched (or a true A/A split), never on the experiment's results, where a real effect fails it, to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
 - Full analysis: inspect `srm.passed` and top-level `risk_flags` in `ablift analyze` JSON first.
 - **Gate:** if `srm.passed` is `false`, or `srm_detected`, `stratum_srm_detected`, `covariate_imbalance`, `covariate_leakage_suspected`, `duplicate_units`, `cross_arm_units`, `blank_outcome_imbalance` or `state_mismatch` appears in `risk_flags`, halt lift interpretation and report a data-quality investigation first (each gates `--recommend` to `investigate_data_quality`, and all except `state_mismatch` fail `--aa`).
 - **On a failed SRM check, size and localise it before reporting:** size the shortfall per arm, localise it with `--stratum-column`, and name the stage that caused it, following [`references/srm-and-data-quality.md`](references/srm-and-data-quality.md). Recommend fixing the cause and re-running the SRM check; reweighting the counts keeps the bias.
 
 ### 2. Choose the statistical method
 
-Match `--method` to the look cadence and decision frame:
+Always pass `--method`. If the look cadence is unknown, ask the user; when unsure, use `sequential`, which stays valid at any look cadence. Match `--method` to the look cadence and decision frame:
 
 - `sequential` (mSPRT, always-valid): use for interim looks, daily monitoring, and any running experiment re-checked on cumulative data.
 - `fixed` (z / Welch t / Fisher exact): use strictly for a single pre-committed final read after the planned sample size or runtime completes.
