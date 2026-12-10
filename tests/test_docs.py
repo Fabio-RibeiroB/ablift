@@ -230,6 +230,14 @@ def test_skill_is_lean_and_works_offline() -> None:
     )
 
 
+def test_skill_analyze_commands_name_a_method() -> None:
+    text = "\n".join(p.read_text(encoding="utf-8") for p in SKILL_FILES).replace("\\\n", " ")
+    commands = re.findall(r"ablift analyze [^`\n]+", text)
+    assert commands, "found no ablift analyze commands in the skill"
+    missing = [c for c in commands if "--method" not in c]
+    assert not missing, "These skill commands do not pass --method:\n" + "\n".join(missing)
+
+
 def test_readme_installs_every_skill_file() -> None:
     install = README.read_text(encoding="utf-8").split("### Give it to your agent", 1)[1]
     install = install.split("\n## ", 1)[0]
