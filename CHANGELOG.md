@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 <!-- towncrier release notes start -->
 
+## [0.12.0] - 2026-12-10
+
+Behaviour changes to act on when upgrading:
+
+- **Aggregated ratio sums can now exit `1`:** ratio JSON whose sums of squares cannot resolve the variance (numerators and denominators far from zero with a small spread) is rejected instead of reporting `p_value` 0 with a zero-width interval. Pass the row-level export instead.
+- **Sequential `--state` with a sign flip:** a treatment whose `absolute_lift` changed sign since its first significant look is now decided on this look's e-value, not the running max. Under `holm` this can change other arms' `p_value` too.
+- **Rerun or recheck affected analyses:** results change for `--winsorize-covariates` with `--cuped-missing indicator` (adjusted lifts and intervals), and for runs that mixed CLI threshold flags, `decision_policy` and `decision_thresholds` (Bayesian recommendations).
+
+### Added
+
+- `analyze --method fixed` takes `--non-inferiority-margin M` (or `non_inferiority_margin`) to test that a treatment is no more than a relative `M` worse: each comparison reports `non_inferiority`, decided on `relative_ci_low > -M`, and `--recommend` ships the non-inferior arm with the largest lift, citing evidence kind `relative_ci_low`. ([#372](https://github.com/ablift/ablift/issues/372))
+
+### Fixed
+
+- Bayesian analyses of constant arms whose means differ only by float rounding (such as 10 x `0.1` against 7 x `0.1`) now report an `absolute_lift` of exactly `0` and the same rate for the tied arms, so `--aa` and `--aa-resamples` no longer flag every run as a false positive. ([#399](https://github.com/ablift/ablift/issues/399))
+- `--method sequential --state` no longer decides a treatment on an earlier look's running-max e-value when its `absolute_lift` has since changed sign; under `holm` such a treatment could be marked significant once another arm crossed. Its `p_value` and verdict now come from this look's e-value, which can also raise other arms' Holm `p_value`. ([#400](https://github.com/ablift/ablift/issues/400))
+- A sequential `--state` look that pins `--sequential-tau` to the value of an earlier sparse look no longer fails with "not a usable ablift state file" when a look in between ran with another unpinned default tau. ([#401](https://github.com/ablift/ablift/issues/401))
+- Row-level `ratio` input with numerators and denominators far from zero (such as `1e9 + {0, 1}`) no longer loses its variance to float64 rounding, which reported `p_value` 0 with a zero-width interval. Aggregated ratio sums whose sums of squares lose that variance are now rejected; pass row-level data instead. ([#402](https://github.com/ablift/ablift/issues/402))
+- `analyze` no longer resets `decision_thresholds` fields when a CLI threshold flag or another layer's `decision_policy` is set: each layer overrides only the fields it sets, an input file's `decision_thresholds` overrides `[tool.ablift.decision_policy]`, and a file with both blocks uses the `decision_thresholds` fields `decision_policy` leaves unset. Recheck Bayesian recommendations from runs that mixed them. ([#403](https://github.com/ablift/ablift/issues/403))
+- `ablift duration` no longer hangs on a heavily skewed `--expected-split` such as `1000000000,1`, and `ablift power` no longer drops visitors when splitting an `--n-total` above 2^53. Splits and planned totals of 2^32 visitors or more now use exact quotas and can differ by one visitor. ([#404](https://github.com/ablift/ablift/issues/404))
+- Reading a plain CSV with one very long cell no longer uses memory proportional to the row count times that cell's length; a 1 MB file with an 80 KB cell drops from about 8 GB to 60 MB peak. ([#405](https://github.com/ablift/ablift/issues/405))
+- `--winsorize-covariates` with `--cuped-missing indicator` now caps each covariate at the quantile of its non-blank values and fills blanks with 0 afterwards. Before, the 0-filled blanks pulled the cap down, left negative covariates uncapped, and failed when about `Q` or more of the cells were blank. Rerun affected analyses: adjusted lifts and intervals can change. ([#406](https://github.com/ablift/ablift/issues/406))
+- Group-sequential O'Brien-Fleming repeated p-values at an early first look no longer stop at about `2.4e-4` (at 1% information) for very large `|z|`: the spending function and first-look boundary are now computed in logs, so the reported p-value and first-look `critical_values` follow the exact closed form instead of an underflowed one. ([#408](https://github.com/ablift/ablift/issues/408))
+
+### Documentation
+
+- The README opens with a banner plotting the relative lifts and anytime-valid intervals of the sequential checkout example, drawn from real `ablift analyze` output. ([#371](https://github.com/ablift/ablift/issues/371))
+- New `docs/validation.md` shows the simulated false-positive rate and interval coverage of `fixed`, `sequential`, `group-sequential` and `bayesian` across five scenarios, including what happens when a `fixed` or `bayesian` result is checked at every look. ([#373](https://github.com/ablift/ablift/issues/373))
+- Documented how to check for a novelty effect: compare the lift across first-exposure cohorts with `--stratum-column`, with SQL for a fixed per-unit outcome window and the limits of the check. ([#375](https://github.com/ablift/ablift/issues/375))
+- The agent skill now calls a non-inferior arm a winner only when its comparison is also `significant` with a positive `relative_lift`, as the `--recommend` rationale does. It no longer uses `relative_ci_low > 0`, which on a sparse conversion table can clear 0 while Fisher's exact test is not significant. ([#416](https://github.com/ablift/ablift/issues/416))
+- Every `ablift analyze` command in the agent skill now passes `--method`. The skill tells agents to ask the user for the method when the look cadence is unknown, and to use `sequential` when unsure. ([#430](https://github.com/ablift/ablift/issues/430))
+- A new paragraph in `docs/agents.md` on the winner's curse: an agent that keeps shipping the best arm overstates its cumulative gain, and how to guard against it with a ROPE, confirmation runs and a holdout.
+
+
 ## [0.11.0] - 2026-12-09
 
 Behaviour changes to act on when upgrading:

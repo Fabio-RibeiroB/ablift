@@ -29,6 +29,7 @@ from .models import (
     NigPrior,
     RowArpuMomentsPayload,
     RowCupedMomentsPayload,
+    RowRatioMomentsPayload,
     SecondaryMetricInput,
     StratumInput,
     VariantInput,
@@ -39,6 +40,7 @@ from .stats import (
     check_alpha_floor,
     check_arpu_precision,
     check_count_magnitude,
+    check_ratio_precision,
     quantile_and_variance,
     sum_of_squares_is_feasible,
     validate_ratio_aggregates,
@@ -119,6 +121,14 @@ def _check_arpu_comparisons(variants: list[VariantInput], label: str) -> None:
             check_arpu_precision(control, treatment, label)
 
 
+def _check_ratio_comparisons(variants: list[VariantInput], label: str) -> None:
+    """Each treatment against the control must have a variance its ratio sums can resolve."""
+    control = next(v for v in variants if v.is_control)
+    for treatment in variants:
+        if treatment is not control:
+            check_ratio_precision(control, treatment, label)
+
+
 def _is_bool(value: object) -> bool:
     """A Python or numpy boolean (``numpy.bool_`` is not a ``bool`` subclass)."""
     return isinstance(value, bool) or (
@@ -136,6 +146,16 @@ def _is_count(value: object) -> bool:
     return _is_integer(value) or (
         isinstance(value, float) and not _is_bool(value) and value.is_integer()
     )
+
+
+def check_threshold_fields(thresholds: dict[str, Any]) -> None:
+    """Reject fields the legacy ``decision_thresholds`` block does not take, ``enabled`` included."""
+    unknown = sorted(set(thresholds) - (_DECISION_POLICY_KEYS - {"enabled"}))
+    if unknown:
+        raise ValueError(
+            f"Unknown decision_thresholds field(s): {', '.join(map(str, unknown))}. "
+            f"Expected any of: {', '.join(sorted(_DECISION_POLICY_KEYS - {'enabled'}))}."
+        )
 
 
 def _parse_thresholds(raw: dict[str, Any]) -> DecisionThresholds:
@@ -237,13 +257,18 @@ def parse_payload(payload: dict) -> AnalysisInput:
         raise ValueError(f"Invalid input structure: {exc}") from exc
 
 
+# Variant fields only row-level connectors set: raw sums cannot resolve them far from zero.
+_ROW_ONLY_FIELDS = ("revenue_centred_ss", "ratio_centred_sums")
+
+
 def _variant(row: dict[str, Any]) -> VariantInput:
     """A variant from JSON, which may not carry the moments only raw rows can give."""
-    if "revenue_centred_ss" in row:
-        raise ValueError(
-            "'revenue_centred_ss' is internal: it is computed from row-level data and cannot be "
-            "supplied in JSON."
-        )
+    for key in _ROW_ONLY_FIELDS:
+        if key in row:
+            raise ValueError(
+                f"'{key}' is internal: it is computed from row-level data and cannot be "
+                "supplied in JSON."
+            )
     return VariantInput(**row)
 
 
@@ -648,6 +673,7 @@ _INTERNAL_CARRIERS: dict[str, tuple[type, str]] = {
     "_cuped_cross_fit": (CrossFitCupedPayload, "cross-fitting"),
     "_cuped_row_moments": (RowCupedMomentsPayload, "CUPED moments"),
     "_arpu_row_moments": (RowArpuMomentsPayload, "ARPU moments"),
+    "_ratio_row_moments": (RowRatioMomentsPayload, "ratio moments"),
 }
 
 
@@ -837,6 +863,15 @@ def _parse_payload(payload: dict) -> AnalysisInput:
                 variant.revenue_centred_ss = arpu_moments.strata.get(stratum.name, {}).get(
                     variant.name
                 )
+    ratio_moments: RowRatioMomentsPayload | None = carriers.get("_ratio_row_moments")
+    if ratio_moments is not None:
+        for variant in variants:
+            variant.ratio_centred_sums = ratio_moments.arms.get(variant.name)
+        for stratum in strata:
+            for variant in stratum.variants:
+                variant.ratio_centred_sums = ratio_moments.strata.get(stratum.name, {}).get(
+                    variant.name
+                )
     _reject_unused_sampling_settings(
         payload, method, input_interpretation, cross_fit_cuped=cross_fit_cuped
     )
@@ -871,12 +906,7 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             source="decision_policy",
         )
     elif threshold_payload is not None and method == "bayesian":
-        unknown_thresholds = sorted(set(threshold_payload) - (_DECISION_POLICY_KEYS - {"enabled"}))
-        if unknown_thresholds:
-            raise ValueError(
-                f"Unknown decision_thresholds field(s): {', '.join(map(str, unknown_thresholds))}. "
-                f"Expected any of: {', '.join(sorted(_DECISION_POLICY_KEYS - {'enabled'}))}."
-            )
+        check_threshold_fields(threshold_payload)
         decision_policy = DecisionPolicy(
             enabled=True,
             thresholds=_parse_thresholds(threshold_payload),
@@ -1019,6 +1049,8 @@ def _validate_variant_metrics(variants: list[VariantInput], metric: str, label: 
             validate_ratio_aggregates(variant.visitors, *values, label=f"{label} ({variant.name})")
     if metric == "arpu":
         _check_arpu_comparisons(variants, f"{label}: ")
+    elif metric == "ratio":
+        _check_ratio_comparisons(variants, f"{label}: ")
 
 
 def _resolve_submetric_variants(
@@ -1554,12 +1586,12 @@ def _hashed(item: Any) -> Any:
     """``asdict(item)`` without unset quantile fields or guardrail ``test``, so hashes of inputs
     from before they existed are unchanged."""
     out = asdict(item)
-    for key in ("values", "quantile", "test", "revenue_centred_ss"):
+    for key in ("values", "quantile", "test", *_ROW_ONLY_FIELDS):
         if out.get(key) is None:
             out.pop(key, None)
     if isinstance(out.get("variants"), list):
         for row in out["variants"]:
-            for key in ("values", "revenue_centred_ss"):
+            for key in ("values", *_ROW_ONLY_FIELDS):
                 if row.get(key) is None:
                     row.pop(key, None)
     return out

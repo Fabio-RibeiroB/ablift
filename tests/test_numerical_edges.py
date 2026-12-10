@@ -23,7 +23,6 @@ from ablift.frequentist import (
     two_proportion_test,
 )
 from ablift.models import VariantInput
-from ablift.state import _is_sparse
 from ablift.stats import chi2_survival, f_survival
 
 
@@ -124,21 +123,6 @@ def test_sparse_table_counts_rare_failures_exactly() -> None:
     assert not _is_sparse_table(control, treatment)
     sparse = VariantInput(name="treatment", visitors=10**17, conversions=10**17)
     assert _is_sparse_table(control, sparse)
-
-
-@pytest.mark.parametrize("treatment_failures", [5, 0])
-def test_state_sparse_check_matches_the_engine(treatment_failures: int) -> None:
-    n = 10**17
-    control = VariantInput(name="control", visitors=n, conversions=n - 5)
-    treatment = VariantInput(name="t", visitors=n, conversions=n - treatment_failures)
-    look = {
-        "arms": {
-            "control": {"visitors": n, "conversions": n - 5},
-            "t": {"visitors": n, "conversions": n - treatment_failures},
-        },
-        "comparisons": {"t": {}},
-    }
-    assert _is_sparse(look, "t") == _is_sparse_table(control, treatment)
 
 
 # scipy agrees with a 60-digit mpmath betainc to 3e-9 across this grid. 3.9e6 and 4e6

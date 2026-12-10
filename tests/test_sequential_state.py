@@ -381,6 +381,56 @@ class TestStickyStopping:
         assert comp["significant"] is False
         assert comp["raw_p_value"] == pytest.approx(min(1.0, 1.0 / comp["e_value"]))
 
+    def test_not_sticky_when_the_running_max_had_the_other_sign(self, tmp_path):
+        """Regression for #400: B's running max came from a positive look that Holm did not
+        reject; once C crosses, Holm's threshold for B halves, but B's lift is now negative."""
+        args = ("--sequential-tau", "0.02", "--correction", "holm")
+        look_1 = {"control": (10000, 1000), "B": (10000, 1135), "C": (10000, 1000)}
+        first = ok(run_look(tmp_path, look_1, *args))
+        b_first = first["comparisons"][0]
+        assert b_first["absolute_lift"] > 0
+        assert b_first["significant"] is False  # e ~20.4: below Holm's top threshold of 40
+        assert b_first["e_value"] > 20  # but above the second threshold
+
+        look_2 = {"control": (40000, 4400), "B": (40000, 4200), "C": (40000, 5000)}
+        out = ok(run_look(tmp_path, look_2, *args))
+
+        b, c = out["comparisons"]
+        seq = out["analysis_settings"]["sequential_state"]
+        assert c["significant"] is True
+        assert b["absolute_lift"] < 0
+        # The running max is still reported (from look 1) but not decided on.
+        assert seq["running_max_e_values"]["B"] == b_first["e_value"]
+        assert seq["running_max_look_numbers"]["B"] == 1
+        assert seq["decision_e_values"]["B"] == b["e_value"]
+        assert b["significant"] is False
+        assert b["raw_p_value"] == pytest.approx(min(1.0, 1.0 / b["e_value"]))
+
+    def test_not_sticky_when_this_look_has_zero_lift(self, tmp_path):
+        args = ("--sequential-tau", "0.02", "--correction", "holm")
+        ok(run_look(tmp_path, {"control": (10000, 1000), "B": (10000, 1135)}, *args))
+        out = ok(run_look(tmp_path, {"control": (40000, 4400), "B": (40000, 4400)}, *args))
+        b = out["comparisons"][0]
+        assert b["absolute_lift"] == 0
+        assert out["analysis_settings"]["sequential_state"]["decision_e_values"] == {
+            "B": b["e_value"]
+        }
+        assert b["significant"] is False
+
+    def test_sticky_when_the_running_max_had_the_same_sign(self, tmp_path):
+        """The #400 guard only drops a running max whose sign differs from this look's."""
+        args = ("--sequential-tau", "0.02", "--correction", "holm")
+        look_1 = {"control": (10000, 1000), "B": (10000, 1135), "C": (10000, 1000)}
+        first = ok(run_look(tmp_path, look_1, *args))
+        look_2 = {"control": (40000, 4400), "B": (40000, 4440), "C": (40000, 5000)}
+        out = ok(run_look(tmp_path, look_2, *args))
+        b = out["comparisons"][0]
+        seq = out["analysis_settings"]["sequential_state"]
+        assert b["absolute_lift"] > 0
+        assert b["e_value"] < 20  # this look alone would not reject
+        assert seq["decision_e_values"]["B"] == first["comparisons"][0]["e_value"]
+        assert b["significant"] is True
+
     @pytest.mark.parametrize("correction", ["bh"])
     def test_fdr_corrections_decide_on_the_current_look(self, tmp_path, correction):
         args = ("--sequential-tau", TAU, "--correction", correction)
@@ -818,6 +868,78 @@ class TestContradictoryTau:
             0.002,
             0.002,
         ]
+
+    def test_an_explicit_tau_may_pin_the_value_of_an_earlier_unpinned_look(self, tmp_path):
+        # Looks 1 and 2 are too sparse to pin their default taus (0.002, then 0.00233...).
+        # Look 3 pins 0.002 explicitly: look 3 pinned it, not look 1, so look 2 broke no pin
+        # (#401).
+        ok(run_look(tmp_path, {"control": (100, 2), "B": (100, 2)}))
+        ok(run_look(tmp_path, {"control": (150, 3), "B": (150, 4)}))
+        out = ok(
+            run_look(tmp_path, {"control": (160, 3), "B": (160, 4)}, "--sequential-tau", "0.002")
+        )
+
+        seq = out["analysis_settings"]["sequential_state"]
+        assert seq["sequential_tau_pinned"] == {"B": True}
+        # Look 1 ran with the same tau, so it counts toward the running max: current behaviour,
+        # pinned here so a change to which looks count is deliberate.
+        assert seq["running_max_look_numbers"] == {"B": 1}
+        state = read_state(tmp_path)
+        assert state["sequential_tau"] == {"B": 0.002}
+        assert state["sequential_tau_explicit"] == ["B"]
+        assert [look["comparisons"]["B"]["sequential_tau"] for look in state["looks"]] == [
+            0.002,
+            pytest.approx(0.0023333333333333335),
+            0.002,
+        ]
+        assert validate_json_schema(state, get_schema("sequential-state")) == []
+        # The next look reuses the pin and loads the file look 3 wrote.
+        out = ok(run_look(tmp_path, {"control": (170, 3), "B": (170, 4)}))
+        assert out["analysis_settings"]["sequential_state"]["sequential_tau"] == {"B": 0.002}
+
+    def test_an_explicit_tau_may_pin_the_value_of_an_earlier_zero_revenue_look(self, tmp_path):
+        # ARPU with both means 0 does not pin its default tau, which still varies with the
+        # variance; the sparse-conversions rule never applied to it (#401).
+        state = str(tmp_path / "rev.state.json")
+
+        def look(revenue: dict[str, tuple[int, float, float]], *extra: str) -> dict:
+            data = arpu_input(tmp_path / "rev.json", revenue)
+            args = ["analyze", data, "--no-config", "--state", state, *extra]
+            return ok(CliRunner().invoke(cli, args))["analysis_settings"]["sequential_state"]
+
+        first = look({"control": (100, 0.0, 400.0), "B": (100, 0.0, 400.0)})
+        second = look({"control": (200, 0.0, 900.0), "B": (200, 0.0, 900.0)})
+        tau = first["sequential_tau"]["B"]
+        assert second["sequential_tau"]["B"] != tau
+        assert not first["sequential_tau_pinned"]["B"] and not second["sequential_tau_pinned"]["B"]
+        third = look(
+            {"control": (300, 0.0, 1000.0), "B": (300, 5.0, 1000.0)}, "--sequential-tau", repr(tau)
+        )
+        assert third["sequential_tau"] == {"B": tau}
+        assert look({"control": (400, 0.0, 1100.0), "B": (400, 5.0, 1100.0)})["sequential_tau"] == {
+            "B": tau
+        }
+        written = json.loads(Path(state).read_text(encoding="utf-8"))
+        assert written["sequential_tau"] == {"B": tau}
+        assert validate_json_schema(written, get_schema("sequential-state")) == []
+
+    def test_an_unforced_look_after_the_last_look_with_the_pinned_tau_is_rejected(self, tmp_path):
+        # Edited: look 3 ran with another tau after look 2 pinned 0.004, and no later look
+        # ran with 0.004 again.
+        for arms in (LOOK_1, LOOK_2, LOOK_3):
+            ok(run_look(tmp_path, arms, "--sequential-tau", TAU))
+        state = read_state(tmp_path)
+        state["looks"][0]["comparisons"]["B"]["sequential_tau"] = 0.5
+        state["looks"][2]["comparisons"]["B"]["sequential_tau"] = 0.5
+        (tmp_path / "exp.state.json").write_text(json.dumps(state), encoding="utf-8")
+        before = (tmp_path / "exp.state.json").read_bytes()
+        assert_clean_failure(
+            run_look(tmp_path, LOOK_3),
+            1,
+            "not a usable ablift state file",
+            "looks[2].comparisons.B.sequential_tau is 0.5",
+        )
+        assert (tmp_path / "exp.state.json").read_bytes() == before
 
     def test_a_forced_look_may_change_tau(self, tmp_path):
         ok(run_look(tmp_path, LOOK_1, "--sequential-tau", TAU))

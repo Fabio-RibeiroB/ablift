@@ -16,9 +16,11 @@ import pytest
 from click.testing import CliRunner
 from scipy import stats as scipy_stats
 
+from ablift.bayesian import _snap_zero_variance_ties
 from ablift.cli import cli
 from ablift.connectors import build_payload_from_rows
 from ablift.engine import analyze, parse_payload
+from ablift.models import VariantInput
 
 OFFSETS = (0.0, 1e7, 1e9)
 METHODS = ("fixed", "sequential", "bayesian")
@@ -193,6 +195,37 @@ def test_bayesian_arpu_zero_variance_rounding_tie_does_not_ship() -> None:
     assert comp["ci_low"] == 0.0
     assert comp["ci_high"] == 0.0
     assert res["recommendation"]["action"] == "continue_collecting_data"
+
+
+def test_bayesian_arpu_zero_variance_rounding_tie_has_zero_lift() -> None:
+    """A snapped tie reports a lift of exactly 0, inside its own [0, 0] interval (#399)."""
+    rows = [{"arm": "control", "revenue": "0.1"} for _ in range(10)] + [
+        {"arm": "treatment", "revenue": "0.1"} for _ in range(7)
+    ]
+    res = _run(rows, "bayesian", samples=1_000, random_seed=42)
+    comp = res["comparisons"][0]
+    assert (comp["absolute_lift"], comp["ci_low"], comp["ci_high"]) == (0.0, 0.0, 0.0)
+    assert comp["relative_lift"] == 0.0
+    assert comp["control_rate"] == comp["treatment_rate"]
+
+
+def test_snap_keeps_rates_that_differ_beyond_rounding() -> None:
+    """Tied constant draws align the rates only when the rates also tie within rounding.
+
+    A safeguard: under the reference prior a constant arm's draws equal its rate, and the CLI's
+    prior limits keep custom priors from collapsing different means onto one constant. If draws
+    ever tied while the rates did not, the point estimates must not be overwritten.
+    """
+    arms = [
+        VariantInput(name="c", visitors=10, is_control=True),
+        VariantInput(name="t", visitors=7),
+    ]
+    draws = [np.full(4, 0.15), np.full(4, 0.15)]
+    rates, snapped = _snap_zero_variance_ties(arms, [0.1, 0.2], draws)
+    assert rates == [0.1, 0.2]
+    assert snapped[1] is snapped[0]
+    tied_rates, _ = _snap_zero_variance_ties(arms, [0.1, 0.1 + 1e-17], draws)
+    assert tied_rates == [0.1, 0.1]
 
 
 def test_bayesian_arpu_zero_variance_real_lift_is_preserved() -> None:

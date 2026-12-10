@@ -15,7 +15,12 @@ import numpy as np
 
 from .frequentist import SRM_THRESHOLD, interval_alpha
 from .jsonio import decode_utf8
-from .models import CrossFitCupedPayload, RowArpuMomentsPayload, RowCupedMomentsPayload
+from .models import (
+    CrossFitCupedPayload,
+    RowArpuMomentsPayload,
+    RowCupedMomentsPayload,
+    RowRatioMomentsPayload,
+)
 from .stats import (
     MAX_BOOTSTRAP_DRAWS,
     bootstrap_mean_diff_ci,
@@ -25,6 +30,7 @@ from .stats import (
     row_centred_ss,
     row_level_cuped_moments,
     row_level_tail_diagnostics,
+    row_ratio_centred_sums,
     winsorize_pooled,
 )
 from .table import (
@@ -1017,11 +1023,6 @@ def _control_flags(
     }
 
 
-def _sequential_sum(values: np.ndarray) -> float:
-    """``total = 0.0; total += v`` over ``values`` in order, without numpy's pairwise sum."""
-    return float(np.cumsum(np.concatenate(([0.0], values)))[-1])
-
-
 def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) -> dict[str, Any]:
     if defaults.get("winsorize") is not None:
         raise UsageOptionError("--winsorize is only supported for row-level ARPU data.")
@@ -1076,30 +1077,39 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
     if num_all is None or den_all is None or bool((den_all < 0.0).any()):
         _raise_first_invalid(table, names, rows_by_variant, (num_col, den_col), nonnegative=den_col)
 
-    def _ratio_sums(positions: np.ndarray) -> dict[str, float]:
+    arm_sums: dict[str, tuple[float, float, float]] = {}
+    strata_sums: dict[str, dict[str, tuple[float, float, float]]] = {}
+
+    def _ratio_sums(
+        positions: np.ndarray, centred: dict[str, tuple[float, float, float]], name: str
+    ) -> dict[str, float]:
         num = num_all[positions]
         den = den_all[positions]
-        # Sum in row order like the per-row loop this replaced, so results stay bit-identical.
-        # Overflow to inf is silent, as it was with Python floats; validation reports it.
+        # Overflow to inf is silent here; validation reports it.
         with np.errstate(over="ignore", invalid="ignore"):
+            # The raw sums give the means and the checks; the variance comes from sums centred
+            # on each arm's mean, which a large offset cannot cancel away (issue #402).
+            centred[name] = row_ratio_centred_sums(num, den)
             return {
-                "numerator_sum": _sequential_sum(num),
-                "numerator_sum_squares": _sequential_sum(num * num),
-                "denominator_sum": _sequential_sum(den),
-                "denominator_sum_squares": _sequential_sum(den * den),
-                "numerator_denominator_sum": _sequential_sum(num * den),
+                "numerator_sum": float(np.sum(num)),
+                "numerator_sum_squares": float(num @ num),
+                "denominator_sum": float(np.sum(den)),
+                "denominator_sum_squares": float(den @ den),
+                "numerator_denominator_sum": float(num @ den),
             }
 
     variants: list[dict[str, Any]] = []
     for name, positions in zip(names, positions_by_variant, strict=True):
-        variants.append(
-            {
-                "name": name,
-                "is_control": is_control[name],
-                "visitors": int(positions.size),
-                **_ratio_sums(positions),
-            }
-        )
+        variant_obj: dict[str, Any] = {
+            "name": name,
+            "is_control": is_control[name],
+            "visitors": int(positions.size),
+        }
+        if positions.size:
+            variant_obj.update(_ratio_sums(positions, arm_sums, name))
+        else:
+            variant_obj.update(dict.fromkeys(_RATIO_SUM_ROLES, 0.0))
+        variants.append(variant_obj)
 
     strata_payload: list[dict[str, Any]] | None = None
     if stratum_col is not None:
@@ -1119,12 +1129,13 @@ def _build_payload_from_ratio_row_level(table: Table, defaults: dict[str, Any]) 
                         "name": v_name,
                         "is_control": is_control[v_name],
                         "visitors": int(sel.size),
-                        **_ratio_sums(sel),
+                        **_ratio_sums(sel, strata_sums.setdefault(s_name, {}), v_name),
                     }
                 )
             if s_variants:  # none when every outcome in the stratum is blank
                 strata_payload.append({"name": s_name, "variants": s_variants})
 
+    interpretation["_ratio_row_moments"] = RowRatioMomentsPayload(arm_sums, strata_sums)
     column_roles: dict[str, str] = {
         "variant": variant_col,
         "numerator": num_col,
@@ -1169,7 +1180,9 @@ def _winsorize_covariates(
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Cap each covariate at its own pooled ``quantile`` (``--winsorize-covariates``).
 
-    A covariate holding only 0 and 1 is left as it is: it has no tail to cap. A cap that
+    Blank cells (NaN, under ``--cuped-missing indicator``) take no part in the cap and stay
+    blank, so the cap and counts describe observed values only and the fill comes after
+    (issue #406). A covariate holding only 0 and 1 is left as it is: it has no tail to cap. A cap that
     would make a covariate constant is an error rather than a silent loss: CUPED gives a
     constant covariate no weight, so its variance reduction would drop to 0. Returns the
     capped matrices and each capped covariate's winsorization diagnostics.
@@ -1177,23 +1190,23 @@ def _winsorize_covariates(
     mats = {name: mat.copy() for name, mat in cov_mats.items()}
     diags: dict[str, Any] = {}
     for j, c in enumerate(cov_cols):
-        raw = {name: mat[:, j] for name, mat in cov_mats.items()}
+        raw = {name: mat[~np.isnan(mat[:, j]), j] for name, mat in cov_mats.items()}
         pooled = np.concatenate(list(raw.values()))
         if np.isin(pooled, (0.0, 1.0)).all():
             continue
-        capped, diag = winsorize_pooled(raw, quantile)
+        _, diag = winsorize_pooled(raw, quantile)
         cap = diag["cap_value"]
         if cap <= pooled.min() < pooled.max():
             raise ValueError(
                 f"--winsorize-covariates would cap covariate '{c}' at {cap:g}, its smallest "
-                f"value, which {np.mean(pooled == pooled.min()):.1%} of rows hold: the capped "
+                f"value, which {np.mean(pooled == pooled.min()):.1%} of its non-blank values hold: the capped "
                 "covariate is constant, so CUPED would remove no variance with it. Run without "
                 "--winsorize-covariates to use it uncapped, or cap the other covariates upstream."
             )
         diag.pop("quantile", None)
         diags[c] = diag
-        for name, mat in mats.items():
-            mat[:, j] = capped[name]
+        for mat in mats.values():
+            mat[:, j] = np.minimum(mat[:, j], cap)  # NaN stays NaN
     return mats, diags
 
 
@@ -1555,19 +1568,19 @@ def _build_payload_from_row_level(
         copies = _covariates_equal_to_outcome(raw_arrays, cov_mats, cov_cols)
         if copies:
             extra_interpretation["covariates_equal_to_outcome"] = copies
-        if cov_mats and missing_indicator:
-            cov_mats, cov_names, extra_interpretation["cuped_missing"] = _fill_blank_covariates(
-                cov_mats, cov_cols
-            )
         if winsorize is not None:
             arrays, winsor_diag = winsorize_pooled(raw_arrays, winsorize)
             if winsorize_covariates:
                 cov_mats, winsor_diag["covariates"] = _winsorize_covariates(
-                    cov_mats, cov_names, winsorize
+                    cov_mats, cov_cols, winsorize
                 )
             extra_interpretation["winsorization"] = winsor_diag
         else:
             arrays = raw_arrays
+        if cov_mats and missing_indicator:
+            cov_mats, cov_names, extra_interpretation["cuped_missing"] = _fill_blank_covariates(
+                cov_mats, cov_cols
+            )
 
         if primary_metric != "quantile":
             extra_interpretation["arpu_tail_diagnostics"] = row_level_tail_diagnostics(arrays)

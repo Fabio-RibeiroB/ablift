@@ -654,8 +654,21 @@ def _parse_decimals(
     return Numbers(data, starts, starts + lengths, values)
 
 
+# Fixed-width factoring pads every cell to the longest one. It runs while that padding stays
+# within a few words per row or a few times the column's own size; otherwise one long cell
+# would cost rows x its length in memory (#405).
+_PADDED_WORDS_PER_ROW = 4
+_PADDED_TO_NEEDED_WORDS = 4
+
+
 def _factor_cells(data: bytes, buf: np.ndarray, starts: np.ndarray, lengths: np.ndarray) -> Factor:
     """Factor cells by their bytes, keeping first-appearance order."""
+    n_words = (int(lengths.max(initial=0)) + 7) // 8
+    needed_words = starts.size + int(lengths.sum()) // 8
+    if n_words > _PADDED_WORDS_PER_ROW and (
+        n_words * starts.size > _PADDED_TO_NEEDED_WORDS * needed_words
+    ):
+        return _factor_slices(data, starts, starts + lengths)
     # Cells hold no NUL, so equal words mean equal cells.
     words = _cell_words(buf, starts, lengths) or [np.zeros(starts.size, dtype=np.uint64)]
     codes = np.full(starts.size, -1, dtype=np.intp)
@@ -683,3 +696,17 @@ def _factor_cells(data: bytes, buf: np.ndarray, starts: np.ndarray, lengths: np.
     ends = starts + lengths
     distinct = [data[int(starts[r]) : int(ends[r])].decode("utf-8") for r in first_rows]
     return Factor(distinct, codes)
+
+
+def _factor_slices(data: bytes, starts: np.ndarray, ends: np.ndarray) -> Factor:
+    """Factor cells by their bytes one at a time, in memory proportional to the cells."""
+    index: dict[bytes, int] = {}
+    codes = np.fromiter(
+        (
+            index.setdefault(data[s:e], len(index))
+            for s, e in zip(starts.tolist(), ends.tolist(), strict=True)
+        ),
+        dtype=np.intp,
+        count=starts.size,
+    )
+    return Factor([cell.decode("utf-8") for cell in index], codes)
