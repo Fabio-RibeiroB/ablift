@@ -423,28 +423,35 @@ def test_discovery_works_offline_in_an_empty_directory(args, tmp_path):
 def test_no_ansi_on_a_tty_with_no_color_and_clicolor(args, exit_code):
     """Even attached to a terminal, ``NO_COLOR=1 CLICOLOR=0`` keeps every path uncoloured."""
     import pty
+    import select
+    import time
 
     primary, secondary = pty.openpty()
     env = {**os.environ, "NO_COLOR": "1", "CLICOLOR": "0"}
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "ablift.cli", *args],
-            stdin=subprocess.DEVNULL,
-            stdout=secondary,
-            stderr=secondary,
-            timeout=30,
-            env=env,
-        )
-    finally:
-        os.close(secondary)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "ablift.cli", *args],
+        stdin=subprocess.DEVNULL,
+        stdout=secondary,
+        stderr=secondary,
+        env=env,
+    )
+    # Drain the primary while the child runs: macOS pty buffers are smaller than
+    # `--help`, and macOS drops unread output once every secondary fd closes, so
+    # this process keeps `secondary` open until the final drain (#427).
     output = b""
+    deadline = time.monotonic() + 30
     try:
-        while chunk := os.read(primary, 65536):
-            output += chunk
-    except OSError:
-        pass
+        while True:
+            exited = proc.poll() is not None
+            while select.select([primary], [], [], 0.05)[0]:
+                output += os.read(primary, 65536)
+            if exited or time.monotonic() > deadline:
+                break
     finally:
+        if proc.poll() is None:
+            proc.kill()
+        os.close(secondary)
         os.close(primary)
-    assert proc.returncode == exit_code, output
+    assert proc.wait() == exit_code, output
     assert output.strip()
     assert ANSI.encode() not in output
