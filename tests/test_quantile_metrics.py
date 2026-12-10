@@ -443,7 +443,7 @@ def test_cli_rejects_covariates_and_strata(tmp_path: Path, header: str, option: 
     assert code == 2 and "--primary-metric quantile cannot be combined" in out, out
 
 
-def test_cli_rejects_aggregated_table_and_default_method() -> None:
+def test_cli_rejects_aggregated_table_and_other_methods() -> None:
     code, out = _cli(
         str(EXAMPLES / "checkout_test.csv"),
         "--method",
@@ -455,7 +455,8 @@ def test_cli_rejects_aggregated_table_and_default_method() -> None:
     )
     assert code == 1 and "needs row-level input" in out
     code, out = _cli(
-        str(EXAMPLES / "latency_rows.csv"), "--primary-metric", "quantile", "--quantile", "0.5"
+        str(EXAMPLES / "latency_rows.csv"),
+        *("--method", "bayesian", "--primary-metric", "quantile", "--quantile", "0.5"),
     )
     assert code == 1 and "method 'fixed' only, got 'bayesian'" in out
 

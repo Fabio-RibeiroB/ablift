@@ -148,7 +148,7 @@ class TestFlagNeedsASecondLook:
 
 
 class TestStateNeedsAChosenMethod:
-    def test_state_with_the_silent_bayesian_fallback_exits_2(self, tmp_path: Path):
+    def test_state_with_no_method_exits_2(self, tmp_path: Path):
         state = tmp_path / "exp.state.json"
         payload = _payload()
         del payload["method"], payload["samples"], payload["random_seed"]
@@ -161,7 +161,7 @@ class TestStateNeedsAChosenMethod:
         for source in (src, str(csv)):
             result = _run(source, "--state", str(state))
             assert result.exit_code == 2, result.output
-            assert "--state needs an explicit method" in result.output
+            assert "analyze needs a method" in result.output
         assert not state.exists()
 
     @pytest.mark.parametrize("where", ["flag", "json", "config"])

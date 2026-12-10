@@ -682,6 +682,22 @@ def _resolve_input(input_arg: str | None, input_opt: str | None) -> str | None:
     return input_arg if input_arg is not None else input_opt
 
 
+# analyze runs no method by default: the method decides what every number means (AGENTS.md).
+MISSING_METHOD_ERROR = (
+    "analyze needs a method: pass --method bayesian, sequential, group-sequential or fixed, "
+    'or set "method" in the input JSON or method in [tool.ablift] (pyproject.toml). When '
+    "unsure, use sequential, which stays valid at any look cadence."
+)
+
+
+def _require_method(*sources: Any) -> str:
+    """The first method given, in order of precedence; exit 2 when no source gave one."""
+    method = next((m for m in sources if m is not None), None)
+    if method is None:
+        raise click.UsageError(MISSING_METHOD_ERROR)
+    return str(method)
+
+
 def _resolve_analyze_input(input_arg: str | None, input_opt: str | None) -> str:
     """Return the input path for ``ablift analyze``; ``'-'`` means stdin.
 
@@ -731,6 +747,7 @@ def _load_analysis_payload(
     config_payload = {
         k: v for k, v in config_payload.items() if k not in {"columns", "cuped_r_squared"}
     }
+    config_method = config_payload.get("method")
     config_primary_metric = (
         str(config_payload["primary_metric"])
         if config_payload.get("primary_metric") is not None
@@ -740,10 +757,10 @@ def _load_analysis_payload(
     def load_json(raw: str) -> dict[str, Any]:
         _reject_row_only_options_for_json(_deep_merge(config_payload, defaults))
         input_payload = loads_json_input(raw)
-        input_method = input_payload.get("method") if isinstance(input_payload, dict) else None
-        method = str(
-            defaults.get("method") or input_method or config_payload.get("method") or "bayesian"
-        )
+        if not isinstance(input_payload, dict):
+            raise ValueError("Input must be a JSON object.")
+        input_method = input_payload.get("method")
+        method = _require_method(defaults.get("method"), input_method, config_method)
         if defaults.get("method") is not None and input_method not in {None, method}:
             # Like `duration`: --method overrides the file's method, so the file's settings
             # scoped to its own method were written for a different run.
@@ -753,9 +770,7 @@ def _load_analysis_payload(
         scoped = _drop_unused_method_settings(
             config_payload, method, bootstrap=bootstrap, cuped_cross_fit=cuped_cross_fit
         )
-        input_metric = (
-            input_payload.get("primary_metric") if isinstance(input_payload, dict) else None
-        )
+        input_metric = input_payload.get("primary_metric")
         effective_metric = str(
             defaults.get("primary_metric")
             or input_metric
@@ -784,7 +799,18 @@ def _load_analysis_payload(
                 scoped = {**scoped, "rope": filtered_rope}
         return _merge_json_payload(input_payload, scoped, defaults, method=method)
 
-    method = str(defaults.get("method") or config_payload.get("method") or "bayesian")
+    suffix = "" if input_path == "-" else Path(input_path).suffix.lower()
+    raw: str | None = None
+    if input_path == "-":
+        raw = _read_stdin()
+        if _stdin_format(raw, input_format) == "json":
+            return load_json(raw), None
+    elif input_format == "json" or (input_format is None and suffix == ".json"):
+        return load_json(Path(input_path).read_text(encoding="utf-8-sig")), None
+
+    # A table has no method field, so --method or [tool.ablift] must give one, checked before
+    # the rows are read.
+    method = _require_method(defaults.get("method"), config_method)
     merged_defaults = _deep_merge(
         *_fold_decision_thresholds(
             [
@@ -859,23 +885,12 @@ def _load_analysis_payload(
                 "--cuped-folds requires --covariate-column (or covariate= in --columns)."
             )
 
-    if input_path == "-":
-        raw = _read_stdin()
-        if _stdin_format(raw, input_format) == "json":
-            return load_json(raw), None
-        mapping = column_mapping()
-        _validate_tabular_cuped_folds(mapping)
-        check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
-        rows = read_csv_text(raw, mapping, variants=check_variants)
-        return tabular(rows, mapping, "stdin")
-
-    suffix = Path(input_path).suffix.lower()
-    if input_format == "json" or (input_format is None and suffix == ".json"):
-        return load_json(Path(input_path).read_text(encoding="utf-8-sig")), None
-
     mapping = column_mapping()
     _validate_tabular_cuped_folds(mapping)
     check_variants = mapping is not None or merged_defaults.get("stratum_column") is None
+    if raw is not None:
+        rows = read_csv_text(raw, mapping, variants=check_variants)
+        return tabular(rows, mapping, "stdin")
     if input_format == "csv":
         rows = read_csv_text(_read_csv_file(input_path), mapping, variants=check_variants)
     elif suffix in {".csv", ".xlsx", ".xlsm"}:
@@ -1025,15 +1040,6 @@ EXAMPLE_INPUTS: dict[str, str] = {
 }
 
 
-# Printed on stderr when analyze gets no method from --method, the input JSON or
-# [tool.ablift]: the caller chooses the method (AGENTS.md), and 1.0 makes it required.
-IMPLICIT_METHOD_WARNING = (
-    "Warning: no method given, so analyze falls back to --method bayesian. The fallback "
-    "will be removed in 1.0: pass --method (bayesian, sequential, group-sequential or fixed), "
-    'or set "method" in the input JSON or [tool.ablift].'
-)
-
-
 def _validate_analyze_method_flags(
     *,
     effective_method: str,
@@ -1054,17 +1060,10 @@ def _validate_analyze_method_flags(
     spending: str | None = None,
     validate_only: bool = False,
     force: bool = False,
-    method_chosen: bool = True,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
             f"--sequential-tau only applies to --method sequential, not --method {effective_method}."
-        )
-    if state_path is not None and not method_chosen:
-        raise click.UsageError(
-            "--state needs an explicit method, because the state file records the looks of one "
-            "test: pass --method sequential, group-sequential or bayesian (or set method in the "
-            "input JSON or [tool.ablift])."
         )
     if state_path is not None and effective_method == "fixed":
         raise click.UsageError(

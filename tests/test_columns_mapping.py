@@ -92,9 +92,10 @@ def write_xlsx(tmp_path: Path, name: str, text: str) -> Path:
 
 
 def run(*args: object, input: str | None = None) -> Result:
-    return CliRunner().invoke(
-        cli, ["analyze", *map(str, args), "--no-config", "--experiment-name", "x"], input=input
-    )
+    argv = ["analyze", *map(str, args), "--no-config", "--experiment-name", "x"]
+    if "--method" not in argv:
+        argv += ["--method", "bayesian"]  # the method these tests were written against
+    return CliRunner().invoke(cli, argv, input=input)
 
 
 def ok(*args: object, input: str | None = None) -> str:
@@ -350,7 +351,10 @@ def chdir(path: Path):
 
 def run_in(path: Path, *args: object) -> Result:
     with chdir(path):
-        return CliRunner().invoke(cli, ["analyze", *map(str, args), "--experiment-name", "x"])
+        argv = ["analyze", *map(str, args), "--experiment-name", "x"]
+        if "--method" not in argv:
+            argv += ["--method", "bayesian"]  # the method these tests were written against
+        return CliRunner().invoke(cli, argv)
 
 
 CONFIG = """

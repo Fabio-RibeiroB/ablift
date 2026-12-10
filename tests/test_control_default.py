@@ -49,6 +49,8 @@ def test_an_is_control_column_still_wins_over_the_name():
 
 def test_two_arms_named_control_is_an_error():
     text = "variant,visitors,conversions\nControl,1000,60\ncontrol,1000,50\n"
-    res = CliRunner().invoke(cli, ["analyze", "-", "--no-config"], input=text)
+    res = CliRunner().invoke(
+        cli, ["analyze", "--method", "bayesian", "-", "--no-config"], input=text
+    )
     assert res.exit_code == 1
     assert "is_control" in res.output

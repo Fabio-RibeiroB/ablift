@@ -34,7 +34,8 @@ def _assert_clean_failure(result, match: str) -> None:
 
 def _analyze(payload: object, *extra: str):
     raw = payload if isinstance(payload, str) else json.dumps(payload)
-    return _run(["analyze", "-", *extra], stdin=raw)
+    method = [] if "--method" in extra else ["--method", "bayesian"]  # as these tests were written
+    return _run(["analyze", "-", *method, *extra], stdin=raw)
 
 
 def _with_control(**fields: Any) -> dict[str, Any]:
@@ -72,7 +73,7 @@ def test_analyze_rejects_duplicate_variant_names_in_json_file_issue_155(tmp_path
         ),
         encoding="utf-8",
     )
-    result = _run(["analyze", str(dup_file)])
+    result = _run(["analyze", str(dup_file), "--method", "bayesian"])
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert "control" in result.output, result.output

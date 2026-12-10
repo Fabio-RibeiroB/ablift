@@ -707,7 +707,16 @@ class TestCupedRowLevelAndCli:
             encoding="utf-8",
         )
         r_json = runner.invoke(
-            cli, ["analyze", "--input", str(json_path), "--covariate-column", "pre_x"]
+            cli,
+            [
+                "analyze",
+                "--method",
+                "bayesian",
+                "--input",
+                str(json_path),
+                "--covariate-column",
+                "pre_x",
+            ],
         )
         assert r_json.exit_code == 2
 
@@ -715,7 +724,16 @@ class TestCupedRowLevelAndCli:
         agg_csv = tmp_path / "agg.csv"
         agg_csv.write_text("variant,visitors,conversions\nc,100,10\nt,100,15\n", encoding="utf-8")
         r_agg = runner.invoke(
-            cli, ["analyze", "--input", str(agg_csv), "--covariate-column", "pre_x"]
+            cli,
+            [
+                "analyze",
+                "--method",
+                "bayesian",
+                "--input",
+                str(agg_csv),
+                "--covariate-column",
+                "pre_x",
+            ],
         )
         assert r_agg.exit_code == 2
 
@@ -729,6 +747,8 @@ class TestCupedRowLevelAndCli:
             cli,
             [
                 "analyze",
+                "--method",
+                "bayesian",
                 "--input",
                 str(ratio_csv),
                 "--primary-metric",
@@ -747,7 +767,16 @@ class TestCupedRowLevelAndCli:
         )
         for bad_spec in ["missing_col", "9", "variant", "outcome", "   "]:
             r_bad = runner.invoke(
-                cli, ["analyze", "--input", str(row_csv), "--covariate-column", bad_spec]
+                cli,
+                [
+                    "analyze",
+                    "--method",
+                    "bayesian",
+                    "--input",
+                    str(row_csv),
+                    "--covariate-column",
+                    bad_spec,
+                ],
             )
             assert r_bad.exit_code == 2, f"Expected exit 2 for {bad_spec!r}, got {r_bad.exit_code}"
 
@@ -758,7 +787,16 @@ class TestCupedRowLevelAndCli:
             encoding="utf-8",
         )
         r_miss = runner.invoke(
-            cli, ["analyze", "--input", str(missing_cov_csv), "--covariate-column", "pre_x"]
+            cli,
+            [
+                "analyze",
+                "--method",
+                "bayesian",
+                "--input",
+                str(missing_cov_csv),
+                "--covariate-column",
+                "pre_x",
+            ],
         )
         assert r_miss.exit_code == 1
 

@@ -731,7 +731,7 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
         # --stratum-column with JSON rejected (exit 2)
         res_json = self.runner.invoke(
             cli,
-            ["analyze", "-", "--no-config", "--stratum-column", "segment"],
+            ["analyze", "--method", "bayesian", "-", "--no-config", "--stratum-column", "segment"],
             input=json.dumps(
                 _conv_strata_payload(strata_spec=[("a", 100, 10, 100, 12), ("b", 100, 15, 100, 18)])
             ),
@@ -743,9 +743,9 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
             state_file = str(Path(tmp) / "exp.state.json")
             for extra in (
                 ["--method", "sequential", "--state", state_file],
-                ["--covariate-column", "pre"],
-                ["--winsorize", "0.99"],
-                ["--bootstrap-samples", "200"],
+                ["--method", "bayesian", "--covariate-column", "pre"],
+                ["--method", "bayesian", "--winsorize", "0.99"],
+                ["--method", "bayesian", "--bootstrap-samples", "200"],
             ):
                 res = self.runner.invoke(
                     cli,
@@ -796,6 +796,8 @@ class StratifiedInputsValidationAndCliTests(unittest.TestCase):
             cli,
             [
                 "analyze",
+                "--method",
+                "bayesian",
                 "-",
                 "--no-config",
                 "--columns",

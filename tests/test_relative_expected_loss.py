@@ -288,7 +288,10 @@ def workdir():
 
 
 def _invoke(*args: str):
-    return CliRunner().invoke(cli, list(args))
+    argv = list(args)
+    if argv[0] == "analyze" and "--method" not in argv:
+        argv += ["--method", "bayesian"]  # expected loss is a Bayesian rule
+    return CliRunner().invoke(cli, argv)
 
 
 def _cli_thresholds(*args: str) -> dict:

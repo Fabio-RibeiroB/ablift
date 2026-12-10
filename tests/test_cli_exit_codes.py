@@ -38,7 +38,10 @@ def assert_clean_failure(result: Result, code: int) -> None:
 def test_conversions_above_visitors_exit_one() -> None:
     # Valid usage, impossible data.
     stdin = "variant,visitors,conversions\ncontrol,100,140\nv1,100,10\n"
-    assert_clean_failure(invoke(["analyze", "--input", "-", "--input-format", "csv"], stdin), 1)
+    assert_clean_failure(
+        invoke(["analyze", "--method", "bayesian", "--input", "-", "--input-format", "csv"], stdin),
+        1,
+    )
 
 
 @pytest.mark.parametrize(
@@ -55,7 +58,7 @@ def test_bad_usage_exits_two(args: list[str]) -> None:
 
 
 WRITE_ARGS = [
-    ["analyze", "--input", CHECKOUT, "--report"],
+    ["analyze", "--input", CHECKOUT, "--method", "bayesian", "--report"],
     ["srm", "--visitors", "50000,48500", "--output"],
 ]
 WRITE_IDS = ["analyze-report", "srm-output"]
@@ -74,7 +77,7 @@ def test_unwritable_output_is_a_clean_error(args: list[str], tmp_path: Path) -> 
 
 @pytest.mark.parametrize(
     "args",
-    [["analyze", "--input", CHECKOUT, "--output"], *WRITE_ARGS],
+    [["analyze", "--method", "bayesian", "--input", CHECKOUT, "--output"], *WRITE_ARGS],
     ids=["analyze-output", *WRITE_IDS],
 )
 def test_output_path_that_is_a_directory_is_a_clean_error(args: list[str], tmp_path: Path) -> None:

@@ -116,11 +116,11 @@ psql "$DATABASE_URL" --csv -f query.sql \
 
 # SQLite (with CSV headers)
 sqlite3 -header -csv experiment.db < query.sql \
-  | ablift analyze --input - --input-format csv
+  | ablift analyze --input - --input-format csv --method sequential
 
 # DuckDB
 duckdb -csv experiment.duckdb < query.sql \
-  | ablift analyze --input - --input-format csv
+  | ablift analyze --input - --input-format csv --method sequential
 ```
 
 ## Optional CUPED variant

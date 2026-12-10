@@ -201,7 +201,8 @@ class RobustArpuIntegrationAndCliTests(unittest.TestCase):
                 encoding="utf-8",
             )
             bad_agg = runner.invoke(
-                cli, ["analyze", "--input", str(agg_csv), "--winsorize", "0.99"]
+                cli,
+                ["analyze", "--method", "bayesian", "--input", str(agg_csv), "--winsorize", "0.99"],
             )
             self.assertEqual(bad_agg.exit_code, 2, bad_agg.output)
             self.assertIn("row-level ARPU", bad_agg.output)
@@ -213,7 +214,16 @@ class RobustArpuIntegrationAndCliTests(unittest.TestCase):
                 encoding="utf-8",
             )
             bad_conv = runner.invoke(
-                cli, ["analyze", "--input", str(conv_csv), "--winsorize", "0.99"]
+                cli,
+                [
+                    "analyze",
+                    "--method",
+                    "bayesian",
+                    "--input",
+                    str(conv_csv),
+                    "--winsorize",
+                    "0.99",
+                ],
             )
             self.assertEqual(bad_conv.exit_code, 2, bad_conv.output)
             self.assertIn("row-level ARPU", bad_conv.output)

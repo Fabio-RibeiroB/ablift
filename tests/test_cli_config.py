@@ -54,7 +54,7 @@ class ProjectConfigTests(unittest.TestCase):
         path = self.pyproject("[tool.ablift]\nalpha = 0.1\nsamples = 2000\n")
         for src in ("in.csv", "in.json"):
             with self.subTest(src=src):
-                settings = self.analyze("--input", src)["analysis_settings"]
+                settings = self.analyze("--input", src, "--method", "bayesian")["analysis_settings"]
                 self.assertEqual(settings["config_source"], str(path))
                 self.assertEqual(settings["alpha"], 0.1)
                 self.assertEqual(settings["samples"], 2000)
@@ -86,16 +86,20 @@ class ProjectConfigTests(unittest.TestCase):
         self.pyproject('[tool.ablift]\nalpha = 0.1\nsamples = 2000\nmethod = "fixed"\n')
         for src in ("in.csv", "in.json"):
             with self.subTest(src=src):
-                data = self.analyze("--input", src, "--no-config")
+                # The config's method is ignored too, so no method is left.
+                with chdir(self.dir):
+                    unset = CliRunner().invoke(cli, ["analyze", "--input", src, "--no-config"])
+                self.assertEqual(unset.exit_code, 2, unset.output)
+                self.assertIn("analyze needs a method", unset.output)
+                data = self.analyze("--input", src, "--no-config", "--method", "bayesian")
                 settings = data["analysis_settings"]
                 self.assertIsNone(settings["config_source"])
-                self.assertEqual(data["method"], "bayesian")
                 self.assertEqual(settings["alpha"], 0.05)
                 self.assertEqual(settings["samples"], 50000)
 
     def test_no_config_skips_malformed_pyproject(self):
         self.pyproject("[tool.ablift\nthis is not toml")
-        settings = self.analyze("--input", "in.csv", "--no-config", "--samples", 2000)[
+        settings = self.analyze("--input", "in.csv", "--no-config", "--method", "bayesian")[
             "analysis_settings"
         ]
         self.assertIsNone(settings["config_source"])

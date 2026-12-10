@@ -57,6 +57,8 @@ def csv_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def _analyze(csv_path: Path, covariate: str, *extra: str) -> dict:
     args = ["analyze", str(csv_path), "--no-config", "--primary-metric", "arpu"]
     args += ["--columns", "variant=variant,outcome=revenue", "--covariate-column", covariate]
+    if "--method" not in extra:
+        args += ["--method", "bayesian"]  # the method these tests were written against
     res = CliRunner().invoke(cli, [*args, *extra])
     assert res.exit_code == 0, res.output
     data = json.loads(res.stdout)

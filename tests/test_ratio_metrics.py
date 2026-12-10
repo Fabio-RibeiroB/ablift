@@ -410,7 +410,15 @@ class RatioConnectorsAndCliTests(unittest.TestCase):
             )
             bad_res = runner.invoke(
                 cli,
-                ["analyze", "--input", str(bad_path), "--primary-metric", "ratio"],
+                [
+                    "analyze",
+                    "--method",
+                    "bayesian",
+                    "--input",
+                    str(bad_path),
+                    "--primary-metric",
+                    "ratio",
+                ],
             )
             self.assertNotEqual(bad_res.exit_code, 0)
             self.assertIn("cannot be negative", bad_res.output)

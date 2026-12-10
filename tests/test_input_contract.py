@@ -421,7 +421,7 @@ _NULLABLE_PATHS: tuple[tuple[str, tuple[Any, ...]], ...] = (
 def _null_and_omitted(seed_name: str, path: tuple[Any, ...]) -> tuple[dict, dict]:
     seed = SEEDS[seed_name]()
     if path == ("method",):
-        seed.pop("correction")  # the default method, bayesian, takes no correction
+        seed.pop("correction")  # parse_payload's default method, bayesian, takes no correction
     with_null, without = copy.deepcopy(seed), copy.deepcopy(seed)
     _get(with_null, path[:-1])[path[-1]] = None
     del _get(without, path[:-1])[path[-1]]
@@ -433,6 +433,11 @@ def test_null_means_the_same_as_leaving_the_field_out(seed_name, path):
     with_null, without = _null_and_omitted(seed_name, path)
     assert validate_json_schema(with_null, SCHEMA) == []
     a, b = _analyze(with_null), _analyze(without)
+    if path == ("method",):
+        # The CLI has no default method: a null one is as missing as an absent one.
+        assert a.exit_code == b.exit_code == 2, a.output
+        assert a.stderr == b.stderr and "analyze needs a method" in a.stderr
+        return
     assert a.exit_code == 0, a.output
     out_a, out_b = json.loads(a.stdout), json.loads(b.stdout)
     for d in (out_a, out_b):

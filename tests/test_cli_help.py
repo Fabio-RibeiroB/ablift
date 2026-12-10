@@ -73,12 +73,12 @@ class HelpHygieneTests(unittest.TestCase):
         )
         self.assertEqual(invalid, [], "ANALYZE_EPILOG examples use unknown --method")
 
-    def test_analyze_method_help_marks_implicit_fallback_deprecated(self):
+    def test_analyze_method_help_says_a_method_is_required(self):
         method_param = next(p for p in cli.commands["analyze"].params if p.name == "method")
         assert isinstance(method_param, click.Option)
         help_text = (method_param.help or "").lower()
-        self.assertIn("deprecated", help_text)
-        self.assertIn("1.0", help_text)
+        self.assertIn("required", help_text)
+        self.assertNotIn("default", help_text)
 
     def test_did_report_help_states_output_requirement(self):
         result = CliRunner().invoke(cli, ["did", "--help"])

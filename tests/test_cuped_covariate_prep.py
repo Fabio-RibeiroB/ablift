@@ -303,5 +303,7 @@ def test_invalid_config_value_is_rejected(
         ]
         path.write_text(json.dumps({"variants": variants}), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    result = CliRunner().invoke(cli, ["analyze", str(path)])
+    result = CliRunner().invoke(cli, ["analyze", str(path), "--method", "bayesian"])
     assert result.exit_code == 2, result.output
+    if suffix == ".csv":  # JSON input fails earlier, on the row-only option itself
+        assert "indcator" in result.output

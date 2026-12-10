@@ -26,7 +26,6 @@ from .cli_config import (
     EXAMPLE_INPUTS,
     FIXED_SEQ,
     GROUP_SEQ,
-    IMPLICIT_METHOD_WARNING,
     IO,
     METHOD,
     RECS,
@@ -442,8 +441,8 @@ cli.add_command(power)
     type=click.Choice(["bayesian", "sequential", "fixed", "group-sequential"]),
     default=None,
     help=(
-        "Statistical method ('group-sequential' needs --state). Default 'bayesian' "
-        "fallback is deprecated (warns on stderr, removed in 1.0)."
+        "Statistical method; required unless the input JSON or [tool.ablift] sets "
+        "'method' ('group-sequential' needs --state)."
     ),
 )
 @_option(
@@ -988,20 +987,10 @@ def analyze(
     if state_path is not None and input_payload.get("strata"):
         raise click.UsageError("Stratified analysis cannot be combined with --state.")
 
-    # Tables carry the fallback method in their payload, so only JSON input's own counts.
-    json_method = input_payload.get("method") if table_source is None else None
-    if not (method or config_payload.get("method") or json_method):
-        click.echo(IMPLICIT_METHOD_WARNING, err=True)
-    effective_method = str(input_payload.get("method") or "bayesian")
+    # _load_analysis_payload exits 2 unless --method, the JSON or [tool.ablift] gave a method.
+    effective_method = str(input_payload["method"])
     _validate_analyze_method_flags(
         effective_method=effective_method,
-        # A table payload always carries a method (the fallback when none was given), so only
-        # a JSON input's own method counts as chosen.
-        method_chosen=(
-            method is not None
-            or config_payload.get("method") is not None
-            or (table_source is None and bool(input_payload.get("method")))
-        ),
         sequential_tau=sequential_tau,
         prob_threshold=prob_threshold,
         max_expected_loss=max_expected_loss,

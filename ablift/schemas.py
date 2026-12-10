@@ -1208,12 +1208,12 @@ def build_analyze_input_schema() -> dict[str, Any]:
             "method": {
                 "type": ["string", "null"],
                 "enum": ["bayesian", "sequential", "fixed", "group-sequential", None],
-                "default": "bayesian",
                 "description": (
                     "Inference method: 'bayesian', 'sequential' (always-valid mSPRT), "
                     "'fixed' (single-look frequentist), or 'group-sequential' (a few planned "
                     "looks with Lan-DeMets alpha-spending boundaries; needs --state and, at the "
-                    "first look, --max-n-total)."
+                    "first look, --max-n-total). No default: when this is null or absent, "
+                    "--method or [tool.ablift] method must set it, or analyze exits 2."
                 ),
             },
             "primary_metric": {

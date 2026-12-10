@@ -1657,7 +1657,7 @@ def _build_payload_from_row_level(
             control_names = [n for n, is_c in is_control_by_name.items() if is_c]
             treatment_names = [n for n, is_c in is_control_by_name.items() if not is_c]
             if len(control_names) == 1 and treatment_names:
-                method = defaults.get("method") or "bayesian"
+                method = defaults.get("method")
                 raw_alpha = defaults.get("alpha")
                 alpha = 0.05 if raw_alpha is None else float(raw_alpha)
                 # Match the comparison intervals: 1 - alpha_per_comparison, or the Bayesian
@@ -2061,7 +2061,7 @@ def _build_final_payload(
         interpretation.update(extra_interpretation)
     payload: dict[str, Any] = {
         "experiment_name": defaults.get("experiment_name", "table_input_experiment"),
-        "method": defaults.get("method", "bayesian"),
+        "method": defaults.get("method"),
         "primary_metric": primary_metric,
         "alpha": defaults.get("alpha", 0.05),
         "correction": defaults.get("correction"),

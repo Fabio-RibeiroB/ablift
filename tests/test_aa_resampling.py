@@ -230,7 +230,9 @@ def test_conversion_sequential_is_conservative(tmp_path):
 @pytest.mark.slow
 def test_bayesian_two_sided_tail_is_near_alpha(tmp_path):
     path = _conversion_csv(tmp_path)
-    data = _run([path, "--aa", "--aa-resamples", "400", "--samples", "20000"])
+    data = _run(
+        [path, "--method", "bayesian", "--aa", "--aa-resamples", "400", "--samples", "20000"]
+    )
     resampling = data["aa_check"]["resampling"]
     assert validate_json_schema(data, get_schema("analyze-output")) == []
     assert resampling["p_value_type"] == "posterior_two_sided_tail"

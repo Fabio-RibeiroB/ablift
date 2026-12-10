@@ -27,9 +27,10 @@ CLEAN_CSV = "arm,users,conv\ncontrol,1000,50\nb,1000,65\n"
 
 
 def run(*args: object, input: str | None = None) -> Result:
-    return CliRunner().invoke(
-        cli, ["analyze", *map(str, args), "--no-config", "--experiment-name", "x"], input=input
-    )
+    argv = ["analyze", *map(str, args), "--no-config", "--experiment-name", "x"]
+    if "--method" not in argv:
+        argv += ["--method", "bayesian"]  # the method these tests were written against
+    return CliRunner().invoke(cli, argv, input=input)
 
 
 def ok(*args: object, input: str | None = None) -> str:

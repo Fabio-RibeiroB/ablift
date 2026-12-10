@@ -92,33 +92,53 @@ DAMAGED = "Could not read Excel workbook '{path}': "
     ("command", "corrupt", "suffix", "message"),
     [
         pytest.param(
-            ["analyze"],
+            ["analyze", "--method", "bayesian"],
             random_bytes,
             ".xlsx",
             "This file is not an Excel workbook",
             id="analyze-random-bytes",
         ),
         pytest.param(
-            ["analyze"],
+            ["analyze", "--method", "bayesian"],
             unrelated_zip,
             ".xlsm",
             "zip archive but not an Excel workbook",
             id="analyze-unrelated-zip",
         ),
         pytest.param(
-            ["analyze"],
+            ["analyze", "--method", "bayesian"],
             password_protected,
             ".xlsx",
             "password-protected workbook",
             id="analyze-password-protected",
         ),
-        pytest.param(["analyze"], csv_text, ".xlsx", "If it is CSV, rename it to .csv", id="csv"),
-        pytest.param(["analyze"], no_workbook_part, ".xlsx", DAMAGED, id="analyze-no-workbook"),
         pytest.param(
-            ["analyze"], truncated_sheet_xml, ".xlsx", DAMAGED, id="analyze-truncated-sheet"
+            ["analyze", "--method", "bayesian"],
+            csv_text,
+            ".xlsx",
+            "If it is CSV, rename it to .csv",
+            id="csv",
         ),
         pytest.param(
-            ["analyze"], corrupt_compressed_data, ".xlsx", DAMAGED, id="analyze-bad-deflate"
+            ["analyze", "--method", "bayesian"],
+            no_workbook_part,
+            ".xlsx",
+            DAMAGED,
+            id="analyze-no-workbook",
+        ),
+        pytest.param(
+            ["analyze", "--method", "bayesian"],
+            truncated_sheet_xml,
+            ".xlsx",
+            DAMAGED,
+            id="analyze-truncated-sheet",
+        ),
+        pytest.param(
+            ["analyze", "--method", "bayesian"],
+            corrupt_compressed_data,
+            ".xlsx",
+            DAMAGED,
+            id="analyze-bad-deflate",
         ),
         pytest.param(["did"], truncated_sheet_xml, ".xlsm", DAMAGED, id="did-truncated-sheet"),
         pytest.param(
@@ -333,7 +353,7 @@ def test_out_of_memory_is_not_reported_as_corruption(
     path = tmp_path / "big.xlsx"
     save_workbook(path)
 
-    result = invoke(["analyze", str(path)])
+    result = invoke(["analyze", str(path), "--method", "bayesian"])
 
     assert result.exit_code == 1, result.output
     assert "Ran out of memory" in result.output

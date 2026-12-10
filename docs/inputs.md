@@ -314,9 +314,9 @@ Notes:
 Warehouse and BI exports usually carry more columns than an analysis needs, such as `experiment_id, dt, country, variant_name, exposed_users, converters, revenue_sum`. Pass `--columns role=header,...` to say which header plays which role. `ablift` then reads only the mapped columns, in the positional order of the layout they describe, and ignores every other column, so the column order in the file no longer matters:
 
 ```bash
-ablift analyze examples/warehouse_export.csv \
+ablift analyze examples/warehouse_export.csv --method sequential \
   --columns variant=variant_name,visitors=exposed_users,conversions=converters,is_control=is_control
-ablift analyze examples/warehouse_export.csv \
+ablift analyze examples/warehouse_export.csv --method sequential \
   --columns variant=variant_name,visitors=exposed_users,revenue_sum=revenue_sum,revenue_sum_squares=revenue_sum_squares
 ```
 
@@ -427,14 +427,14 @@ Add `--validate-only` to check the panel and its [pre-flight diagnostics](method
 
 ```bash
 # Analyze a file using the positional INPUT argument
-ablift analyze examples/checkout_test.csv
+ablift analyze examples/checkout_test.csv --method sequential
 
 # Analyze piped JSON or CSV with '-' (format auto-detected)
-ablift example-input | ablift analyze -
-cat examples/conversion_multivariant.csv | ablift analyze -
+ablift example-input | ablift analyze - --method sequential
+cat examples/conversion_multivariant.csv | ablift analyze - --method sequential
 
 # Explicit --input - and --input-format still work
-cat examples/conversion_multivariant.csv | ablift analyze --input - --input-format csv
+cat examples/conversion_multivariant.csv | ablift analyze --input - --input-format csv --method sequential
 
 # Plan duration from piped JSON or CSV (auto-detected if --input-format is omitted)
 echo '{"method": "sequential", "baseline_rate": 0.04, "relative_mde": 0.05, "daily_traffic": 50000}' | ablift duration -
@@ -515,12 +515,12 @@ arpu = [-0.5, 0.5]
 CLI overrides for Bayesian priors and ROPE:
 
 ```bash
-ablift analyze examples/checkout_test.csv --prior-beta 2,18 --rope 0.005
-ablift analyze examples/arpu_bayesian.csv --prior-nig 10,1,2,50 --rope=-0.25,0.25
+ablift analyze examples/checkout_test.csv --method bayesian --prior-beta 2,18 --rope 0.005
+ablift analyze examples/arpu_bayesian.csv --method bayesian --prior-nig 10,1,2,50 --rope=-0.25,0.25
 ```
 
 Every `analyze` output records the file that was applied in `analysis_settings.config_source` (its absolute path, or `null` when no `[tool.ablift]` table was found). Pass `--no-config` to ignore `pyproject.toml` entirely, for example when running from a directory whose project config is not meant for this analysis:
 
 ```bash
-ablift analyze --input examples/checkout_test.csv --no-config
+ablift analyze --input examples/checkout_test.csv --no-config --method sequential
 ```
