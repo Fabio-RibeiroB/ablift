@@ -33,6 +33,8 @@ NON_INFERIORITY = [r for r in page.ROWS if r.table == 3]
 MISUSE = [r for r in page.ROWS if r.table == 2 and r.method in {"fixed", "bayesian"}]
 MATCHED = "calibration/conv-5/matched-prior"
 DEFAULT_PRIOR = "calibration/conv-5/default-prior"
+REVENUE_5 = "calibration/revenue-heavy/lift-sd-5"
+REVENUE_25 = "calibration/revenue-heavy/lift-sd-25"
 
 
 def _se(p: float, runs: int) -> float:
@@ -54,13 +56,19 @@ def test_page_rows_follow_the_scenario_list_in_order() -> None:
     assert many == [(s, m) for s in ("conv-5", "revenue-heavy") for m in methods]
     non_inferiority = [(r.scenario, r.method, r.margin) for r in NON_INFERIORITY]
     assert non_inferiority == [(s, "fixed", m) for s, m in page.NON_INFERIORITY_MARGINS.items()]
-    reliability = [(r.id, r.scenario, r.method, r.prior) for r in page.ROWS if r.table == 4]
+    reliability = [
+        (r.id, r.scenario, r.method, r.prior, r.lift_sd, r.claim) for r in page.ROWS if r.table == 4
+    ]
     assert reliability == [
-        (MATCHED, "conv-5", "bayesian", page.CONV_TRUTH),
-        (DEFAULT_PRIOR, "conv-5", "bayesian", None),
+        (MATCHED, "conv-5", "bayesian", page.CONV_TRUTH, None, "calibration"),
+        (DEFAULT_PRIOR, "conv-5", "bayesian", None, None, "none"),
+        (REVENUE_5, "revenue-heavy", "bayesian", None, 0.05, "model_check"),
+        (REVENUE_25, "revenue-heavy", "bayesian", None, 0.25, "model_check"),
     ]
     assert page.ROWS_BY_ID[MATCHED].label == "bayesian, matched prior Beta(200, 3800)"
     assert page.ROWS_BY_ID[DEFAULT_PRIOR].label == "bayesian, default prior Beta(1, 1)"
+    assert page.ROWS_BY_ID[REVENUE_5].label == "bayesian, lifts ~ N(0, 5%)"
+    assert page.ROWS_BY_ID[REVENUE_25].label == "bayesian, lifts ~ N(0, 25%)"
     table_rows = re.findall(r"^\| `([\w-]+)` \| ([^|]+) \|", TEXT, re.M)
     assert table_rows == [(r.scenario, r.label) for r in page.ROWS]
     assert sorted(COUNTS) == sorted(r.id for r in page.ROWS)
@@ -340,14 +348,174 @@ def test_reliability_rows_have_14_bins_that_add_up(row_id: str) -> None:
             assert low <= mean <= high
 
 
-def test_a_small_calibration_run_bins_every_run() -> None:
-    counts = page.simulate(MATCHED, 3, runs=300)
+@pytest.mark.parametrize("row_id", [MATCHED, REVENUE_5])
+def test_a_small_calibration_run_bins_every_run(row_id: str) -> None:
+    counts = page.simulate(row_id, 3, runs=300)
     bins = counts["bins"]
     assert counts["runs"] == 300
     assert len(bins) == 14
     assert sum(b["runs"] for b in bins) == 300
     assert all(0 <= b["wins"] <= b["runs"] for b in bins)
-    assert page.simulate(MATCHED, 3, runs=300) == counts
+    assert page.simulate(row_id, 3, runs=300) == counts
+
+
+# --- Fast: the revenue rows and their baseline ------------------------------------------------
+
+
+def test_baseline_matches_scipy_over_a_grid() -> None:
+    for z in (-4.0, -1.645, -0.3, 0.0, 0.7, 1.96, 3.5):
+        for sigma in (0.01, 0.1, 0.194, 0.5):
+            for tau in (0.01, 0.05, 0.25, 1.0):
+                expected = stats.norm.cdf(z * tau / math.sqrt(tau**2 + sigma**2))
+                assert page.baseline(z, sigma, tau) == pytest.approx(expected, abs=1e-12)
+
+
+def test_baseline_tends_to_the_flat_prior_and_to_one_half() -> None:
+    # A huge tau is a flat prior, so the baseline is Phi(z); a tiny one pins r at 0.
+    for z in (-2.0, 0.5, 1.645):
+        assert page.baseline(z, 0.194, 1e6) == pytest.approx(stats.norm.cdf(z), abs=1e-9)
+        assert page.baseline(z, 0.194, 1e-9) == pytest.approx(0.5, abs=1e-8)
+
+
+def test_baseline_is_symmetric_and_increasing_in_z() -> None:
+    zs = np.linspace(-5, 5, 41)
+    values = [page.baseline(float(z), 0.194, 0.05) for z in zs]
+    assert all(a < b for a, b in zip(values, values[1:], strict=False))
+    for z in zs:
+        z = float(z)
+        assert page.baseline(-z, 0.194, 0.05) == pytest.approx(1 - page.baseline(z, 0.194, 0.05))
+
+
+@pytest.mark.parametrize(
+    ("tau", "expected"), [(0.05, 0.659), (0.10, 0.775), (0.20, 0.881), (0.30, 0.916)]
+)
+def test_baseline_reproduces_fabios_table(tau: float, expected: float) -> None:
+    # Issue #395: at z = 1.645 (a flat-prior 0.95) and a relative SE of 19.4%. The table is to
+    # 3 decimals and gives 0.775 for 0.77449, so it is matched to 0.001.
+    assert page.baseline(1.645, 0.194, tau) == pytest.approx(expected, abs=1e-3)
+
+
+def test_relative_z_and_se_comes_from_the_difference_and_the_true_control_mean() -> None:
+    # Control mean 10, sd 20; treatment mean 11, sd 30; 400 per arm; true control mean 9.5.
+    def arm(n: int, mean: float, sd: float) -> dict[str, Any]:
+        return {
+            "visitors": n,
+            "revenue_sum": n * mean,
+            "revenue_sum_squares": (n - 1) * sd**2 + n * mean**2,
+        }
+
+    z, sigma = page.relative_z_and_se(arm(400, 10.0, 20.0), arm(400, 11.0, 30.0), 9.5)
+    se = math.sqrt(900 / 400 + 400 / 400)
+    assert z == pytest.approx(1.0 / se)
+    assert sigma == pytest.approx(se / 9.5)
+
+
+def test_the_baseline_is_the_true_posterior_on_normal_arms() -> None:
+    """With exactly Normal arm means, the baseline is P(r > 0 | data), so in every bin of it
+    the true win rate matches its mean within Monte Carlo error. This is the case the baseline
+    claims to be exact in; a relative SE that moves with the control's noise fails it."""
+    rng = np.random.default_rng(7)
+    n, mu, sd, runs = 5_000, 6.0, 60.0, 100_000
+    for tau in (0.05, 0.25):
+        r = tau * rng.standard_normal(runs)
+        means = [rng.normal(mu * lift, sd / math.sqrt(n)) for lift in (np.ones(runs), 1 + r)]
+        variances = sd**2 * rng.chisquare(n - 1, (2, runs)) / (n - 1)
+        arms = [
+            [
+                {
+                    "visitors": n,
+                    "revenue_sum": n * m,
+                    "revenue_sum_squares": (n - 1) * v + n * m * m,
+                }
+                for m, v in zip(means[k], variances[k], strict=True)
+            ]
+            for k in (0, 1)
+        ]
+        base = np.array(
+            [
+                page.baseline(*page.relative_z_and_se(c, t, mu), tau)
+                for c, t in zip(*arms, strict=True)
+            ]
+        )
+        edges = np.quantile(base, np.linspace(0, 1, 11))
+        for low, high in zip(edges, edges[1:], strict=False):
+            in_bin = (base >= low) & (base <= high)
+            b = base[in_bin].mean()
+            assert abs((r[in_bin] > 0).mean() - b) <= 4 * math.sqrt(b * (1 - b) / in_bin.sum())
+
+
+def test_revenue_lifts_have_sd_tau_and_both_rows_share_u() -> None:
+    n = 2_000
+    low = page.revenue_experiments(page.ROWS_BY_ID[REVENUE_5], 3, n)
+    wide = page.revenue_experiments(page.ROWS_BY_ID[REVENUE_25], 3, n)
+    for tau, experiments in ((0.05, low), (0.25, wide)):
+        r = np.array([lift for lift, _ in experiments])
+        assert abs(r.mean()) <= 4 * tau / math.sqrt(n)
+        assert abs(r.std(ddof=1) - tau) <= 4 * tau / math.sqrt(2 * n)
+    for (r_low, arms_low), (r_wide, arms_wide) in zip(low, wide, strict=True):
+        assert r_wide == pytest.approx(5 * r_low)
+        assert arms_low[0] == arms_wide[0]
+
+
+def test_a_revenue_treatment_truly_wins_exactly_when_r_is_positive() -> None:
+    row = page.ROWS_BY_ID[REVENUE_25]
+    lifts = [r for r, _ in page.revenue_experiments(row, 3, 200)]
+    counts = page.simulate(REVENUE_25, 3, runs=200)
+    assert 0 < sum(r > 0 for r in lifts) < 200
+    assert sum(b["wins"] for b in counts["bins"]) == sum(r > 0 for r in lifts)
+
+
+def _rbin(runs: int, mean_baseline: float, observed: float, mean_reported: float = 0.5) -> Any:
+    return _bin(runs, mean_reported, observed) | {"baseline_sum": mean_baseline * runs}
+
+
+def test_revenue_bins_use_the_floor_when_3_se_is_smaller() -> None:
+    # b = 0.95 at 10,000 runs: 3 SE = 0.0065, so the 0.02 floor applies.
+    assert page.bin_verdict(_rbin(10_000, 0.95, 0.95 - 0.019), "model_check") == "within"
+    assert page.bin_verdict(_rbin(10_000, 0.95, 0.95 - 0.021), "model_check") == "outside"
+    assert page.bin_verdict(_rbin(10_000, 0.95, 0.95 + 0.019), "model_check") == "within"
+    assert page.bin_verdict(_rbin(10_000, 0.95, 0.95 + 0.021), "model_check") == "outside"
+
+
+def test_revenue_bins_use_3_se_when_it_is_larger_than_the_floor() -> None:
+    # b = 0.5 at 400 runs: 3 SE = 3 * sqrt(0.25 / 400) = 0.075.
+    assert page.bin_verdict(_rbin(400, 0.5, 0.5 - 0.0725), "model_check") == "within"
+    assert page.bin_verdict(_rbin(400, 0.5, 0.5 - 0.0775), "model_check") == "outside"
+
+
+def test_revenue_bins_ignore_the_reported_probability_and_small_bins() -> None:
+    # Reported 0.99 against an observed and baseline 0.6: no claim on that gap.
+    assert page.bin_verdict(_rbin(1_000, 0.6, 0.6, mean_reported=0.99), "model_check") == "within"
+    assert page.bin_verdict(_rbin(99, 0.5, 0.0), "model_check") == "not judged"
+    assert page.bin_verdict(_rbin(100, 0.5, 0.0), "model_check") == "outside"
+
+
+def test_a_revenue_row_misses_its_claim_exactly_in_the_bins_outside() -> None:
+    bins = [_rbin(1_000, 0.6, 0.6, mean_reported=0.99)] * 14
+    counts = {"3": {"runs": 14_000, "bins": bins}}
+    row = page.ROWS_BY_ID[REVENUE_5]
+    assert page.claim_misses(row, {REVENUE_5: counts}) == []
+    bins = [*bins[:13], _rbin(1_000, 0.6, 0.5)]
+    (miss,) = page.claim_misses(row, {REVENUE_5: {"3": {"runs": 14_000, "bins": bins}}})
+    assert "0.99–1.00" in miss and "baseline" in miss
+    assert page.bin_verdicts(row, bins) == ["within"] * 13 + ["outside"]
+
+
+def test_realistic_revenue_baseline_near_the_exact_normal_expectation() -> None:
+    """In the 0.95-0.99 bin of the 5% row, a flat prior reports about Phi(z), so the bin's mean
+    reported probability gives its typical z. Fabio's closed form Phi(z * tau / sqrt(tau^2 +
+    sigma^2)) at that z, tau = 0.05 and sigma = 0.194 (the scenario's relative SE) gives 0.68.
+
+    The tolerance is 0.03. Runs reach a high z more often when the sample variance is small
+    (no large buyer), so the runs in this bin average sigma = 0.176, not 0.194, which lifts
+    the closed form by about 0.016. The spread of sigma across runs (SD 0.048) adds about
+    0.007 more. A gap beyond 0.03 means the baseline is not the closed form."""
+    bins = COUNTS[REVENUE_5]["3"]["bins"]
+    (b,) = [b for i, b in enumerate(bins) if page.bin_label(i) == "0.95–0.99"]
+    z = NormalDist().inv_cdf(b["reported_sum"] / b["runs"])
+    expected = page.baseline(z, 0.194, 0.05)
+    assert expected == pytest.approx(0.68, abs=0.01)
+    assert abs(b["baseline_sum"] / b["runs"] - expected) <= 0.03
 
 
 # --- Slow: the counts still reproduce ----------------------------------------------------------
@@ -359,6 +527,22 @@ def test_a_small_calibration_run_bins_every_run() -> None:
     [pytest.param(r.id, p, id=f"{r.id}-{p}") for r in page.ROWS for p in r.parts],
 )
 def test_counts_on_the_page_reproduce(row_id: str, part: int) -> None:
-    assert page.simulate(row_id, part) == COUNTS[row_id][str(part)], (
+    """Integer counts and reported sums exactly; a baseline sum, a float sum of 20,000 terms,
+    to 1e-5, since its last bits can differ across platforms and NumPy versions."""
+    counts = page.simulate(row_id, part)
+    stored = COUNTS[row_id][str(part)]
+    message = (
         "the counts moved: regenerate with uv run python scripts/make_validation_page.py --jobs 2"
     )
+    if "bins" in counts:
+        for got, want in zip(counts["bins"], stored["bins"], strict=True):
+            assert got.keys() == want.keys(), message
+            if "baseline_sum" in got:
+                assert got.pop("baseline_sum") == pytest.approx(want["baseline_sum"], abs=1e-5), (
+                    message
+                )
+                want = {k: v for k, v in want.items() if k != "baseline_sum"}
+            assert got == want, message
+        assert counts["runs"] == stored["runs"], message
+    else:
+        assert counts == stored, message

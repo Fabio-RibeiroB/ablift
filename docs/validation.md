@@ -85,13 +85,19 @@ Each run draws its own true parameters, simulates both arms, and is analysed onc
 
 - **`conv-5`, matched prior Beta(200, 3800):** both arms' true conversion rates are drawn from Beta(200, 3800), whose mean is 5%, with 10,000 visitors per arm. The treatment truly wins when its true rate is above control's. The analysis passes the same prior through `priors.beta`, so the reported probability is the exact posterior probability up to the posterior draws, and the row is calibrated by construction. It checks the Beta-Binomial implementation, prior included, under a matched prior. It says nothing about how the default prior behaves on realistic effects.
 - **`conv-5`, default prior Beta(1, 1):** the same 20,000 experiments, with the same posterior seeds, analysed with no prior given. It is an illustration with no pass claim, so its bins are not judged. It shows that the flat prior's overconfidence hits conversion metrics too, not only revenue. The flat prior applies no shrinkage, so when true lifts are small compared with the noise, a reported probability overstates the chance that the treatment truly wins. The runs that cross 0.95 are partly the lucky ones, which is the [winner's curse](agents.md#agent-playbook).
+- **`revenue-heavy`, lifts ~ N(0, 5%):** each run draws a true relative lift `r` from N(0, 0.05²) and multiplies every treatment revenue value by `1 + r`, with 5,000 visitors per arm. The treatment truly wins when `r` is above 0. The analysis uses the default reference prior. Lifts of a few percent are realistic, and the relative SE here is about 19%, so the true lift is small compared with the noise.
+- **`revenue-heavy`, lifts ~ N(0, 25%):** the same draws with wider lifts, so the top and bottom bins fill up. Each run draws a standard normal `u` and sets `r = τu`, so both revenue rows see the same control data and the same `u`, scaled to their τ.
 
-The rule was posted on [issue #395](https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. Only bins with at least 100 runs are judged. In each judged bin, the observed win rate must be within three Monte Carlo SEs of the bin's mean reported probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. A row that misses it in any bin is marked **approximate**. Across 14 bins, a correct implementation misses about 5% of the time. The rule was posted as about 4%, but the two end bins hold only a few expected wins each, so their tails trip more often than a normal approximation says.
+Each revenue bin also shows the **baseline**, the mean probability that a correctly specified model would report. That model has a Normal likelihood for the run's relative estimate and the true lift distribution N(0, τ²) as its prior, so it reports `Φ(z · τ / sqrt(τ² + σ²))`. Here `z = (mean_t - mean_c) / se` with `se = sqrt(s_t² / n_t + s_c² / n_c)`, and `σ = se / μ_c` is the SE of the relative estimate, with `μ_c` the true control mean. Both come from the arms' sums, not from the reported probability, which can be exactly 0 or 1. The true control mean keeps the likelihood exact. The delta-method SE of `mean_t / mean_c - 1` moves with the noise in `mean_c`, and on exactly Normal arms it puts the baseline about 0.15 off the true posterior in the end bins. The gap between the mean reported probability and the baseline is the cost of the flat prior. The gap between the baseline and the observed win rate is the cost of the model, the Normal-Inverse-Gamma approximation to skewed, zero-inflated revenue.
+
+The rules were posted on [issue #395](https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. Only bins with at least 100 runs are judged. For the matched-prior row, the observed win rate in each judged bin must be within three Monte Carlo SEs of the bin's mean reported probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. Across 14 bins, a correct implementation misses about 5% of the time. The rule was posted as about 4%, but the two end bins hold only a few expected wins each, so their tails trip more often than a normal approximation says. For both revenue rows, the observed win rate in each judged bin must be within `max(3 SE, 0.02)` of the bin's mean baseline `b`, with the SE taken at `b`. The 0.02 floor is the smallest model error worth acting on. At 0.95 it means 7% wrong calls instead of 5%, which is 40% more. No row is judged on the gap between the reported probability and the observed win rate. A row that misses its rule in any bin is marked **approximate**.
 
 | Scenario | Method | Runs | Claim | Status |
 |---|---|---:|---|---|
 | `conv-5` | bayesian, matched prior Beta(200, 3800) | 20,000 | observed within 3 SE of the mean reported in every judged bin | meets claim |
 | `conv-5` | bayesian, default prior Beta(1, 1) | 20,000 | none (illustration) | reported only |
+| `revenue-heavy` | bayesian, lifts ~ N(0, 5%) | 20,000 | observed within max(3 SE, 0.02) of the mean baseline in every judged bin | meets claim |
+| `revenue-heavy` | bayesian, lifts ~ N(0, 25%) | 20,000 | observed within max(3 SE, 0.02) of the mean baseline in every judged bin | **approximate** |
 
 `conv-5`, bayesian, matched prior Beta(200, 3800):
 
@@ -131,6 +137,44 @@ The rule was posted on [issue #395](https://github.com/ablift/ablift/issues/395#
 | 0.95–0.99 | 1,666 | 0.973 | 0.947 ± 0.006 | not judged |
 | 0.99–1.00 | 2,162 | 0.997 | 0.992 ± 0.002 | not judged |
 
+`revenue-heavy`, bayesian, lifts ~ N(0, 5%):
+
+| Reported probability | Runs | Mean reported | Mean baseline | Observed win rate | Bin |
+|---|---:|---:|---:|---:|---|
+| 0.00–0.01 | 213 | 0.005 | 0.219 | 0.263 ± 0.030 | within |
+| 0.01–0.05 | 927 | 0.030 | 0.290 | 0.290 ± 0.015 | within |
+| 0.05–0.10 | 1,117 | 0.075 | 0.341 | 0.329 ± 0.014 | within |
+| 0.10–0.20 | 2,164 | 0.149 | 0.384 | 0.410 ± 0.011 | within |
+| 0.20–0.30 | 1,930 | 0.249 | 0.424 | 0.431 ± 0.011 | within |
+| 0.30–0.40 | 1,853 | 0.349 | 0.456 | 0.485 ± 0.012 | within |
+| 0.40–0.50 | 1,805 | 0.450 | 0.485 | 0.462 ± 0.012 | within |
+| 0.50–0.60 | 1,821 | 0.550 | 0.515 | 0.516 ± 0.012 | within |
+| 0.60–0.70 | 1,828 | 0.651 | 0.544 | 0.550 ± 0.012 | within |
+| 0.70–0.80 | 1,964 | 0.750 | 0.576 | 0.568 ± 0.011 | within |
+| 0.80–0.90 | 2,213 | 0.851 | 0.614 | 0.619 ± 0.010 | within |
+| 0.90–0.95 | 1,065 | 0.925 | 0.656 | 0.654 ± 0.015 | within |
+| 0.95–0.99 | 896 | 0.971 | 0.707 | 0.709 ± 0.015 | within |
+| 0.99–1.00 | 204 | 0.995 | 0.777 | 0.819 ± 0.027 | within |
+
+`revenue-heavy`, bayesian, lifts ~ N(0, 25%):
+
+| Reported probability | Runs | Mean reported | Mean baseline | Observed win rate | Bin |
+|---|---:|---:|---:|---:|---|
+| 0.00–0.01 | 2,310 | 0.002 | 0.007 | 0.006 ± 0.002 | within |
+| 0.01–0.05 | 1,651 | 0.027 | 0.054 | 0.061 ± 0.006 | within |
+| 0.05–0.10 | 1,136 | 0.073 | 0.117 | 0.129 ± 0.010 | within |
+| 0.10–0.20 | 1,579 | 0.147 | 0.198 | 0.245 ± 0.011 | outside |
+| 0.20–0.30 | 1,286 | 0.248 | 0.289 | 0.348 ± 0.013 | outside |
+| 0.30–0.40 | 1,177 | 0.349 | 0.376 | 0.427 ± 0.014 | outside |
+| 0.40–0.50 | 1,097 | 0.449 | 0.459 | 0.505 ± 0.015 | outside |
+| 0.50–0.60 | 1,086 | 0.551 | 0.542 | 0.575 ± 0.015 | within |
+| 0.60–0.70 | 1,269 | 0.651 | 0.623 | 0.660 ± 0.013 | within |
+| 0.70–0.80 | 1,332 | 0.750 | 0.706 | 0.712 ± 0.012 | within |
+| 0.80–0.90 | 1,760 | 0.853 | 0.796 | 0.807 ± 0.009 | within |
+| 0.90–0.95 | 1,219 | 0.926 | 0.866 | 0.896 ± 0.009 | outside |
+| 0.95–0.99 | 1,682 | 0.972 | 0.933 | 0.948 ± 0.005 | within |
+| 0.99–1.00 | 1,416 | 0.997 | 0.983 | 0.993 ± 0.002 | within |
+
 ## What each method claims
 
 A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, `sqrt(0.05 * 0.95 / runs)`, or `sqrt(0.025 * 0.975 / runs)` for non-inferiority. A row that misses one is kept as it is and marked **approximate**, never reseeded or tuned. A misuse row is marked "inflated, as expected" when its false-positive rate is at least 10%.
@@ -142,6 +186,10 @@ Each claim holds only under its method's assumptions, so a row that meets it her
 - **group-sequential** claims the same over its planned looks, here 20, when the looks happen as planned. Its boundaries assume each look's z-statistic is normal, so the guarantee is asymptotic: with heavy-tailed revenue and a small arm it can reject up to about 17% of the time at alpha 0.05 ([Group-sequential tests](methods.md#group-sequential-tests)).
 - **bayesian** reports posterior probabilities and credible intervals. It makes no frequentist claim, so its rows are reported only. The false-positive rule is the A/A check's: P(treatment beats control) at or beyond 97.5% or 2.5%. Repeated looks inflate it like they inflate the fixed test, and ablift flags them with `bayesian_repeated_looks` when it can see them through `--state`.
 - **fixed with a non-inferiority margin** claims that a treatment exactly `M` worse is called non-inferior at most 2.5% of the time (`alpha / 2`, one treatment). It rests on the same large-sample interval as the fixed rows above.
+
+Rows marked approximate, by row id (`table/scenario/method`), with the bound each misses.
+
+- `calibration/revenue-heavy/lift-sd-25`: bin 0.10–0.20 observed win rate more than max(3 SE, 0.02) from the mean baseline; bin 0.20–0.30 observed win rate more than max(3 SE, 0.02) from the mean baseline; bin 0.30–0.40 observed win rate more than max(3 SE, 0.02) from the mean baseline; bin 0.40–0.50 observed win rate more than max(3 SE, 0.02) from the mean baseline; bin 0.90–0.95 observed win rate more than max(3 SE, 0.02) from the mean baseline.
 
 ## Regenerate
 
@@ -379,6 +427,188 @@ The last run took 145 seconds of wall time and 284 CPU-seconds with `--jobs 2` o
       "reported_sum": 1424.6745,
       "runs": 1429,
       "wins": 1423
+     }
+    ],
+    "runs": 20000
+   }
+  },
+  "calibration/revenue-heavy/lift-sd-25": {
+   "3": {
+    "bins": [
+     {
+      "baseline_sum": 16.474223,
+      "reported_sum": 5.1005,
+      "runs": 2310,
+      "wins": 14
+     },
+     {
+      "baseline_sum": 89.616989,
+      "reported_sum": 44.63375,
+      "runs": 1651,
+      "wins": 101
+     },
+     {
+      "baseline_sum": 133.153648,
+      "reported_sum": 83.108,
+      "runs": 1136,
+      "wins": 147
+     },
+     {
+      "baseline_sum": 311.963292,
+      "reported_sum": 232.76425,
+      "runs": 1579,
+      "wins": 387
+     },
+     {
+      "baseline_sum": 372.112766,
+      "reported_sum": 318.54925,
+      "runs": 1286,
+      "wins": 448
+     },
+     {
+      "baseline_sum": 442.214942,
+      "reported_sum": 411.29875,
+      "runs": 1177,
+      "wins": 502
+     },
+     {
+      "baseline_sum": 503.215427,
+      "reported_sum": 492.51475,
+      "runs": 1097,
+      "wins": 554
+     },
+     {
+      "baseline_sum": 588.291937,
+      "reported_sum": 598.63075,
+      "runs": 1086,
+      "wins": 624
+     },
+     {
+      "baseline_sum": 790.416466,
+      "reported_sum": 825.79425,
+      "runs": 1269,
+      "wins": 838
+     },
+     {
+      "baseline_sum": 939.830328,
+      "reported_sum": 999.65475,
+      "runs": 1332,
+      "wins": 948
+     },
+     {
+      "baseline_sum": 1400.141091,
+      "reported_sum": 1501.3285,
+      "runs": 1760,
+      "wins": 1421
+     },
+     {
+      "baseline_sum": 1055.969186,
+      "reported_sum": 1128.76925,
+      "runs": 1219,
+      "wins": 1092
+     },
+     {
+      "baseline_sum": 1568.502742,
+      "reported_sum": 1635.54225,
+      "runs": 1682,
+      "wins": 1594
+     },
+     {
+      "baseline_sum": 1392.142136,
+      "reported_sum": 1411.254,
+      "runs": 1416,
+      "wins": 1406
+     }
+    ],
+    "runs": 20000
+   }
+  },
+  "calibration/revenue-heavy/lift-sd-5": {
+   "3": {
+    "bins": [
+     {
+      "baseline_sum": 46.72258,
+      "reported_sum": 1.12675,
+      "runs": 213,
+      "wins": 56
+     },
+     {
+      "baseline_sum": 268.616719,
+      "reported_sum": 28.15775,
+      "runs": 927,
+      "wins": 269
+     },
+     {
+      "baseline_sum": 381.031411,
+      "reported_sum": 84.19375,
+      "runs": 1117,
+      "wins": 368
+     },
+     {
+      "baseline_sum": 831.67091,
+      "reported_sum": 323.3115,
+      "runs": 2164,
+      "wins": 888
+     },
+     {
+      "baseline_sum": 817.803804,
+      "reported_sum": 479.752,
+      "runs": 1930,
+      "wins": 832
+     },
+     {
+      "baseline_sum": 844.16062,
+      "reported_sum": 647.16625,
+      "runs": 1853,
+      "wins": 899
+     },
+     {
+      "baseline_sum": 875.98515,
+      "reported_sum": 811.358,
+      "runs": 1805,
+      "wins": 834
+     },
+     {
+      "baseline_sum": 937.173818,
+      "reported_sum": 1002.362,
+      "runs": 1821,
+      "wins": 940
+     },
+     {
+      "baseline_sum": 994.775026,
+      "reported_sum": 1190.18775,
+      "runs": 1828,
+      "wins": 1006
+     },
+     {
+      "baseline_sum": 1130.399641,
+      "reported_sum": 1472.6925,
+      "runs": 1964,
+      "wins": 1116
+     },
+     {
+      "baseline_sum": 1358.564488,
+      "reported_sum": 1882.1865,
+      "runs": 2213,
+      "wins": 1369
+     },
+     {
+      "baseline_sum": 698.750361,
+      "reported_sum": 985.158,
+      "runs": 1065,
+      "wins": 697
+     },
+     {
+      "baseline_sum": 633.065604,
+      "reported_sum": 869.66275,
+      "runs": 896,
+      "wins": 635
+     },
+     {
+      "baseline_sum": 158.475414,
+      "reported_sum": 202.963,
+      "runs": 204,
+      "wins": 167
      }
     ],
     "runs": 20000
