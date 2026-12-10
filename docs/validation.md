@@ -79,7 +79,13 @@ The margins differ by scenario, so the power is neither close to 0 nor to 1.
 
 ## Reliability of the probability of beating control
 
-A Bayesian analysis reports `probability_beats_control`, and `--recommend` compares it with `bayes_prob_beats_control`, 0.95 by default. This table checks that the number means what it says: of the runs reported at about 0.9, about 90% should have a treatment that truly beats control.
+A Bayesian analysis reports `probability_beats_control`, and `--recommend` ships when it reaches `bayes_prob_beats_control` (`--prob-threshold`, 0.95 by default). The simulations in this section show how far to trust that number:
+
+- **The Beta-Binomial code is correct, prior included.** With a prior that matches how the true rates vary, the observed win rate matches the reported probability in 14 of 14 judged bins. A gap on your data comes from the prior or the model, not from the computation.
+- **With the default prior and small lifts, a reported probability is overconfident.** On realistic revenue lifts, a reported 0.97 truly wins about 71% of the time. The default prior is flat, so it does not pull a noisy estimate toward zero. Use an informative prior (`--prior-beta`, `--prior-nig`) or a stricter `bayes_prob_beats_control`.
+- **On skewed revenue, treat the probability as approximate.** Both revenue rows miss their rule. Even against the corrected baseline, the observed win rate is up to 0.06 off in the 25% row, and part of that gap comes from how this simulation applies the lift. Do not read a probability a few points past the threshold as a clear win.
+
+A reliable probability means what it says. Of the runs reported at about 0.9, about 90% should have a treatment that truly beats control.
 
 Each run draws its own true parameters, simulates both arms, and is analysed once with `--method bayesian` and `samples=4000`. Each row runs 20,000 experiments. The runs are grouped into 14 bins of reported probability: 0.1 wide from 0.1 to 0.9, with each end split at the decision threshold, so 0.90–0.95, 0.95–0.99 and 0.99–1.00 at the top and 0.00–0.01, 0.01–0.05 and 0.05–0.10 at the bottom. Each bin is half-open, `[low, high)`, and 1.0 is in the top bin. Each bin shows its runs, the mean reported probability, and the observed win rate with one Monte Carlo SE.
 
@@ -88,18 +94,23 @@ Each run draws its own true parameters, simulates both arms, and is analysed onc
 - **`revenue-heavy`, lifts ~ N(0, 5%):** each run draws a true relative lift `r` from N(0, 0.05²) and multiplies every treatment revenue value by `1 + r`, with 5,000 visitors per arm. The treatment truly wins when `r` is above 0. The analysis uses the default reference prior. Lifts of a few percent are realistic, and the relative SE here is about 19%, so the true lift is small compared with the noise.
 - **`revenue-heavy`, lifts ~ N(0, 25%):** the same draws with wider lifts, so the top and bottom bins fill up. Each run draws a standard normal `u` and sets `r = τu`, so both revenue rows see the same control data and the same `u`, scaled to their τ.
 
-Each revenue bin also shows the **baseline**, the mean probability that a correctly specified model would report. That model has a Normal likelihood for the run's relative estimate and the true lift distribution N(0, τ²) as its prior, so it reports `Φ(z · τ / sqrt(τ² + σ²))`. Here `z = (mean_t - mean_c) / se` with `se = sqrt(s_t² / n_t + s_c² / n_c)`, and `σ = se / μ_c` is the SE of the relative estimate, with `μ_c` the true control mean. Both come from the arms' sums, not from the reported probability, which can be exactly 0 or 1. The baseline is exact on Normal arms whose SD does not change with the lift. The gap between the mean reported probability and the baseline is the cost of the flat prior. The gap between the baseline and the observed win rate is model error that ablift and the baseline share, because both read the same `z`. It has two sources. Skewed, zero-inflated revenue is one: a large buyer raises both an arm's mean and its SE. This design is the other: multiplying the treatment by `1 + r` also scales its SD, and the baseline does not model that. At τ = 5% the SD moves by about 5%, so the second source is small. At τ = 25% it is large, so that row's gap does not measure the revenue model alone.
+Each revenue bin also shows two **baselines**, the mean probability that a correctly specified model would report. That model has a Normal likelihood for the run's relative estimate and the true lift distribution N(0, τ²) as its prior, so it reports `Φ(z · τ / sqrt(τ² + σ²))`. The two baselines differ in `z` and `σ`, and both come from the arms' sums, not from the reported probability, which can be exactly 0 or 1.
 
-The rules were posted on [issue #395](https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. Only bins with at least 100 runs are judged. For the matched-prior row, the observed win rate in each judged bin must be within three Monte Carlo SEs of the bin's mean reported probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. Across 14 bins, a correct implementation misses about 5% of the time. The rule was posted as about 4%, but the two end bins hold only a few expected wins each, so their tails trip more often than a normal approximation says. For both revenue rows, the observed win rate in each judged bin must be within `max(3 SE, 0.02)` of the bin's mean baseline `b`, with the SE taken at `b`. The 0.02 floor is the smallest model error worth acting on. At 0.95 it means 7% wrong calls instead of 5%, which is 40% more. No row is judged on the gap between the reported probability and the observed win rate. A row that misses its rule in any bin is marked **approximate**.
+- **Posted baseline:** the baseline in the rules posted before any run. It takes the relative estimate `rel = mean_t / mean_c - 1`, its delta-method SE `σ = (1 + rel) · sqrt(s_t² / (n_t · mean_t²) + s_c² / (n_c · mean_c²))`, and `z = rel / σ`. A row's status and each bin's verdict use this baseline.
+- **Corrected baseline:** changed after the first run, because the posted baseline is wrong even on exactly Normal arms ([details](#appendix-changes-after-the-first-run)). It takes `z = (mean_t - mean_c) / se` with `se = sqrt(s_t² / n_t + s_c² / n_c)`, and `σ = se / μ_c`, with `μ_c` the true control mean. It is exact on Normal arms whose SD does not change with the lift.
 
-One definition changed after the first run. The rules defined `σ` as the run's relative SE, the delta-method SE of `mean_t / mean_c - 1`. That baseline is wrong even on exactly Normal arms, because its SE grows with the estimate, and it puts the baseline about 0.15 off the true posterior in the end bins. Scored with it, the 5% row misses its rule in 6 of 14 bins and the 25% row in 11. The tables use the baseline above. The rule itself is unchanged.
+The gap between the mean reported probability and the corrected baseline is the cost of the flat prior. The gap between the corrected baseline and the observed win rate is model error that ablift and the baseline share, because both read the same `z`. It has two sources. Skewed, zero-inflated revenue is one, because a large buyer raises both an arm's mean and its SE. This design is the other. Multiplying the treatment by `1 + r` also scales its SD, and the baseline does not model that. At τ = 5% the SD moves by about 5%, so the second source is small. At τ = 25% it is large, so that row's gap does not measure the revenue model alone, and an additive-lift row is tracked in [issue #434](https://github.com/ablift/ablift/issues/434).
+
+The rules were posted on [issue #395](https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. Only bins with at least 100 runs are judged. For the matched-prior row, the observed win rate in each judged bin must be within three Monte Carlo SEs of the bin's mean reported probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. Across 14 bins, a correct implementation misses about 5% of the time. For both revenue rows, the observed win rate in each judged bin must be within `max(3 SE, 0.02)` of the bin's mean posted baseline `b`, with the SE taken at `b`. The 0.02 floor is the smallest model error worth acting on. At 0.95 it means 7% wrong calls instead of 5%, which is 40% more. No row is judged on the gap between the reported probability and the observed win rate. A row that misses its rule in any bin is marked **approximate**.
 
 | Scenario | Method | Runs | Claim | Status |
 |---|---|---:|---|---|
 | `conv-5` | bayesian, matched prior Beta(200, 3800) | 20,000 | observed within 3 SE of the mean reported in every judged bin | meets claim |
 | `conv-5` | bayesian, default prior Beta(1, 1) | 20,000 | none (illustration) | reported only |
-| `revenue-heavy` | bayesian, lifts ~ N(0, 5%) | 20,000 | observed within max(3 SE, 0.02) of the mean baseline in every judged bin | meets claim |
-| `revenue-heavy` | bayesian, lifts ~ N(0, 25%) | 20,000 | observed within max(3 SE, 0.02) of the mean baseline in every judged bin | **approximate** |
+| `revenue-heavy` | bayesian, lifts ~ N(0, 5%) | 20,000 | observed within max(3 SE, 0.02) of the mean posted baseline in every judged bin | **approximate** |
+| `revenue-heavy` | bayesian, lifts ~ N(0, 25%) | 20,000 | observed within max(3 SE, 0.02) of the mean posted baseline in every judged bin | **approximate** |
+
+Against the corrected baseline, the 5% row is within in all 14 judged bins and the 25% row misses in 5 of 14 judged bins.
 
 `conv-5`, bayesian, matched prior Beta(200, 3800):
 
@@ -141,41 +152,41 @@ One definition changed after the first run. The rules defined `σ` as the run's 
 
 `revenue-heavy`, bayesian, lifts ~ N(0, 5%):
 
-| Reported probability | Runs | Mean reported | Mean baseline | Observed win rate | Bin |
-|---|---:|---:|---:|---:|---|
-| 0.00–0.01 | 213 | 0.005 | 0.219 | 0.263 ± 0.030 | within |
-| 0.01–0.05 | 927 | 0.030 | 0.290 | 0.290 ± 0.015 | within |
-| 0.05–0.10 | 1,117 | 0.075 | 0.341 | 0.329 ± 0.014 | within |
-| 0.10–0.20 | 2,164 | 0.149 | 0.384 | 0.410 ± 0.011 | within |
-| 0.20–0.30 | 1,930 | 0.249 | 0.424 | 0.431 ± 0.011 | within |
-| 0.30–0.40 | 1,853 | 0.349 | 0.456 | 0.485 ± 0.012 | within |
-| 0.40–0.50 | 1,805 | 0.450 | 0.485 | 0.462 ± 0.012 | within |
-| 0.50–0.60 | 1,821 | 0.550 | 0.515 | 0.516 ± 0.012 | within |
-| 0.60–0.70 | 1,828 | 0.651 | 0.544 | 0.550 ± 0.012 | within |
-| 0.70–0.80 | 1,964 | 0.750 | 0.576 | 0.568 ± 0.011 | within |
-| 0.80–0.90 | 2,213 | 0.851 | 0.614 | 0.619 ± 0.010 | within |
-| 0.90–0.95 | 1,065 | 0.925 | 0.656 | 0.654 ± 0.015 | within |
-| 0.95–0.99 | 896 | 0.971 | 0.707 | 0.709 ± 0.015 | within |
-| 0.99–1.00 | 204 | 0.995 | 0.777 | 0.819 ± 0.027 | within |
+| Reported probability | Runs | Mean reported | Baseline (posted) | Baseline (corrected) | Observed win rate | Bin |
+|---|---:|---:|---:|---:|---:|---|
+| 0.00–0.01 | 213 | 0.005 | 0.061 | 0.219 | 0.263 ± 0.030 | outside |
+| 0.01–0.05 | 927 | 0.030 | 0.175 | 0.290 | 0.290 ± 0.015 | outside |
+| 0.05–0.10 | 1,117 | 0.075 | 0.269 | 0.341 | 0.329 ± 0.014 | outside |
+| 0.10–0.20 | 2,164 | 0.149 | 0.346 | 0.384 | 0.410 ± 0.011 | outside |
+| 0.20–0.30 | 1,930 | 0.249 | 0.409 | 0.424 | 0.431 ± 0.011 | within |
+| 0.30–0.40 | 1,853 | 0.349 | 0.452 | 0.456 | 0.485 ± 0.012 | within |
+| 0.40–0.50 | 1,805 | 0.450 | 0.485 | 0.485 | 0.462 ± 0.012 | within |
+| 0.50–0.60 | 1,821 | 0.550 | 0.514 | 0.515 | 0.516 ± 0.012 | within |
+| 0.60–0.70 | 1,828 | 0.651 | 0.540 | 0.544 | 0.550 ± 0.012 | within |
+| 0.70–0.80 | 1,964 | 0.750 | 0.564 | 0.576 | 0.568 ± 0.011 | within |
+| 0.80–0.90 | 2,213 | 0.851 | 0.591 | 0.614 | 0.619 ± 0.010 | within |
+| 0.90–0.95 | 1,065 | 0.925 | 0.618 | 0.656 | 0.654 ± 0.015 | within |
+| 0.95–0.99 | 896 | 0.971 | 0.645 | 0.707 | 0.709 ± 0.015 | outside |
+| 0.99–1.00 | 204 | 0.995 | 0.681 | 0.777 | 0.819 ± 0.027 | outside |
 
 `revenue-heavy`, bayesian, lifts ~ N(0, 25%):
 
-| Reported probability | Runs | Mean reported | Mean baseline | Observed win rate | Bin |
-|---|---:|---:|---:|---:|---|
-| 0.00–0.01 | 2,310 | 0.002 | 0.007 | 0.006 ± 0.002 | within |
-| 0.01–0.05 | 1,651 | 0.027 | 0.054 | 0.061 ± 0.006 | within |
-| 0.05–0.10 | 1,136 | 0.073 | 0.117 | 0.129 ± 0.010 | within |
-| 0.10–0.20 | 1,579 | 0.147 | 0.198 | 0.245 ± 0.011 | outside |
-| 0.20–0.30 | 1,286 | 0.248 | 0.289 | 0.348 ± 0.013 | outside |
-| 0.30–0.40 | 1,177 | 0.349 | 0.376 | 0.427 ± 0.014 | outside |
-| 0.40–0.50 | 1,097 | 0.449 | 0.459 | 0.505 ± 0.015 | outside |
-| 0.50–0.60 | 1,086 | 0.551 | 0.542 | 0.575 ± 0.015 | within |
-| 0.60–0.70 | 1,269 | 0.651 | 0.623 | 0.660 ± 0.013 | within |
-| 0.70–0.80 | 1,332 | 0.750 | 0.706 | 0.712 ± 0.012 | within |
-| 0.80–0.90 | 1,760 | 0.853 | 0.796 | 0.807 ± 0.009 | within |
-| 0.90–0.95 | 1,219 | 0.926 | 0.866 | 0.896 ± 0.009 | outside |
-| 0.95–0.99 | 1,682 | 0.972 | 0.933 | 0.948 ± 0.005 | within |
-| 0.99–1.00 | 1,416 | 0.997 | 0.983 | 0.993 ± 0.002 | within |
+| Reported probability | Runs | Mean reported | Baseline (posted) | Baseline (corrected) | Observed win rate | Bin |
+|---|---:|---:|---:|---:|---:|---|
+| 0.00–0.01 | 2,310 | 0.002 | 0.001 | 0.007 | 0.006 ± 0.002 | within |
+| 0.01–0.05 | 1,651 | 0.027 | 0.017 | 0.054 | 0.061 ± 0.006 | outside |
+| 0.05–0.10 | 1,136 | 0.073 | 0.066 | 0.117 | 0.129 ± 0.010 | outside |
+| 0.10–0.20 | 1,579 | 0.147 | 0.154 | 0.198 | 0.245 ± 0.011 | outside |
+| 0.20–0.30 | 1,286 | 0.248 | 0.267 | 0.289 | 0.348 ± 0.013 | outside |
+| 0.30–0.40 | 1,177 | 0.349 | 0.368 | 0.376 | 0.427 ± 0.014 | outside |
+| 0.40–0.50 | 1,097 | 0.449 | 0.457 | 0.459 | 0.505 ± 0.015 | outside |
+| 0.50–0.60 | 1,086 | 0.551 | 0.541 | 0.542 | 0.575 ± 0.015 | within |
+| 0.60–0.70 | 1,269 | 0.651 | 0.618 | 0.623 | 0.660 ± 0.013 | outside |
+| 0.70–0.80 | 1,332 | 0.750 | 0.692 | 0.706 | 0.712 ± 0.012 | within |
+| 0.80–0.90 | 1,760 | 0.853 | 0.769 | 0.796 | 0.807 ± 0.009 | outside |
+| 0.90–0.95 | 1,219 | 0.926 | 0.829 | 0.866 | 0.896 ± 0.009 | outside |
+| 0.95–0.99 | 1,682 | 0.972 | 0.890 | 0.933 | 0.948 ± 0.005 | outside |
+| 0.99–1.00 | 1,416 | 0.997 | 0.949 | 0.983 | 0.993 ± 0.002 | outside |
 
 ## What each method claims
 
@@ -191,7 +202,14 @@ Each claim holds only under its method's assumptions, so a row that meets it her
 
 Rows marked approximate, by row id (`table/scenario/method`), with the bound each misses.
 
-- `calibration/revenue-heavy/lift-sd-25`: bin 0.10–0.20 observed win rate more than max(3 SE, 0.02) from the mean baseline; bin 0.20–0.30 observed win rate more than max(3 SE, 0.02) from the mean baseline; bin 0.30–0.40 observed win rate more than max(3 SE, 0.02) from the mean baseline; bin 0.40–0.50 observed win rate more than max(3 SE, 0.02) from the mean baseline; bin 0.90–0.95 observed win rate more than max(3 SE, 0.02) from the mean baseline.
+- `calibration/revenue-heavy/lift-sd-5`: bin 0.00–0.01 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.01–0.05 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.05–0.10 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.10–0.20 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.95–0.99 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.99–1.00 observed win rate more than max(3 SE, 0.02) from the mean posted baseline.
+- `calibration/revenue-heavy/lift-sd-25`: bin 0.01–0.05 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.05–0.10 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.10–0.20 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.20–0.30 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.30–0.40 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.40–0.50 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.60–0.70 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.80–0.90 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.90–0.95 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.95–0.99 observed win rate more than max(3 SE, 0.02) from the mean posted baseline; bin 0.99–1.00 observed win rate more than max(3 SE, 0.02) from the mean posted baseline.
+
+## Appendix: changes after the first run
+
+**The revenue baseline's `σ`.** The rules defined `σ` as the delta-method SE of `rel = mean_t / mean_c - 1`, with `z = rel / σ`. That baseline is wrong even on exactly Normal arms. The noise in `mean_c` moves both `rel` and its SE, so the SE grows with the estimate. On exactly Normal arms, the posted baseline is about 0.15 off the true posterior in the end bins. The corrected baseline divides the difference in means by the true control mean, so its `σ` does not move with the estimate. The page reports the corrected baseline beside the posted one, but a rule changed after seeing the data does not decide a row's status. Against the posted baseline, the 5% row misses in 6 of 14 judged bins and the 25% row misses in 11 of 14 judged bins. Against the corrected baseline, the 5% row is within in all 14 judged bins and the 25% row misses in 5 of 14 judged bins.
+
+**The matched-prior row's false-alarm rate.** The rules said that across 14 bins a correct implementation misses about 4% of the time. Simulation puts it at about 5%. The two end bins hold only a few expected wins each, so their tails trip more often than a normal approximation says.
 
 ## Regenerate
 
@@ -439,84 +457,98 @@ The last run took 70 seconds of wall time and 140 CPU-seconds with `--jobs 2` on
     "bins": [
      {
       "baseline_sum": 16.474223,
+      "posted_baseline_sum": 2.075806,
       "reported_sum": 5.1005,
       "runs": 2310,
       "wins": 14
      },
      {
       "baseline_sum": 89.616989,
+      "posted_baseline_sum": 28.053221,
       "reported_sum": 44.63375,
       "runs": 1651,
       "wins": 101
      },
      {
       "baseline_sum": 133.153648,
+      "posted_baseline_sum": 74.643845,
       "reported_sum": 83.108,
       "runs": 1136,
       "wins": 147
      },
      {
       "baseline_sum": 311.963292,
+      "posted_baseline_sum": 243.38767,
       "reported_sum": 232.76425,
       "runs": 1579,
       "wins": 387
      },
      {
       "baseline_sum": 372.112766,
+      "posted_baseline_sum": 343.974178,
       "reported_sum": 318.54925,
       "runs": 1286,
       "wins": 448
      },
      {
       "baseline_sum": 442.214942,
+      "posted_baseline_sum": 433.417937,
       "reported_sum": 411.29875,
       "runs": 1177,
       "wins": 502
      },
      {
       "baseline_sum": 503.215427,
+      "posted_baseline_sum": 501.792271,
       "reported_sum": 492.51475,
       "runs": 1097,
       "wins": 554
      },
      {
       "baseline_sum": 588.291937,
+      "posted_baseline_sum": 587.515652,
       "reported_sum": 598.63075,
       "runs": 1086,
       "wins": 624
      },
      {
       "baseline_sum": 790.416466,
+      "posted_baseline_sum": 783.857971,
       "reported_sum": 825.79425,
       "runs": 1269,
       "wins": 838
      },
      {
       "baseline_sum": 939.830328,
+      "posted_baseline_sum": 921.30669,
       "reported_sum": 999.65475,
       "runs": 1332,
       "wins": 948
      },
      {
       "baseline_sum": 1400.141091,
+      "posted_baseline_sum": 1353.425845,
       "reported_sum": 1501.3285,
       "runs": 1760,
       "wins": 1421
      },
      {
       "baseline_sum": 1055.969186,
+      "posted_baseline_sum": 1010.714696,
       "reported_sum": 1128.76925,
       "runs": 1219,
       "wins": 1092
      },
      {
       "baseline_sum": 1568.502742,
+      "posted_baseline_sum": 1496.999796,
       "reported_sum": 1635.54225,
       "runs": 1682,
       "wins": 1594
      },
      {
       "baseline_sum": 1392.142136,
+      "posted_baseline_sum": 1344.04461,
       "reported_sum": 1411.254,
       "runs": 1416,
       "wins": 1406
@@ -530,84 +562,98 @@ The last run took 70 seconds of wall time and 140 CPU-seconds with `--jobs 2` on
     "bins": [
      {
       "baseline_sum": 46.72258,
+      "posted_baseline_sum": 12.889705,
       "reported_sum": 1.12675,
       "runs": 213,
       "wins": 56
      },
      {
       "baseline_sum": 268.616719,
+      "posted_baseline_sum": 162.131528,
       "reported_sum": 28.15775,
       "runs": 927,
       "wins": 269
      },
      {
       "baseline_sum": 381.031411,
+      "posted_baseline_sum": 299.996874,
       "reported_sum": 84.19375,
       "runs": 1117,
       "wins": 368
      },
      {
       "baseline_sum": 831.67091,
+      "posted_baseline_sum": 749.665924,
       "reported_sum": 323.3115,
       "runs": 2164,
       "wins": 888
      },
      {
       "baseline_sum": 817.803804,
+      "posted_baseline_sum": 789.768534,
       "reported_sum": 479.752,
       "runs": 1930,
       "wins": 832
      },
      {
       "baseline_sum": 844.16062,
+      "posted_baseline_sum": 836.701825,
       "reported_sum": 647.16625,
       "runs": 1853,
       "wins": 899
      },
      {
       "baseline_sum": 875.98515,
+      "posted_baseline_sum": 875.368536,
       "reported_sum": 811.358,
       "runs": 1805,
       "wins": 834
      },
      {
       "baseline_sum": 937.173818,
+      "posted_baseline_sum": 935.664124,
       "reported_sum": 1002.362,
       "runs": 1821,
       "wins": 940
      },
      {
       "baseline_sum": 994.775026,
+      "posted_baseline_sum": 986.810344,
       "reported_sum": 1190.18775,
       "runs": 1828,
       "wins": 1006
      },
      {
       "baseline_sum": 1130.399641,
+      "posted_baseline_sum": 1108.497474,
       "reported_sum": 1472.6925,
       "runs": 1964,
       "wins": 1116
      },
      {
       "baseline_sum": 1358.564488,
+      "posted_baseline_sum": 1307.973991,
       "reported_sum": 1882.1865,
       "runs": 2213,
       "wins": 1369
      },
      {
       "baseline_sum": 698.750361,
+      "posted_baseline_sum": 657.972236,
       "reported_sum": 985.158,
       "runs": 1065,
       "wins": 697
      },
      {
       "baseline_sum": 633.065604,
+      "posted_baseline_sum": 578.352131,
       "reported_sum": 869.66275,
       "runs": 896,
       "wins": 635
      },
      {
       "baseline_sum": 158.475414,
+      "posted_baseline_sum": 138.855708,
       "reported_sum": 202.963,
       "runs": 204,
       "wins": 167

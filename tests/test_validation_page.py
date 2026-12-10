@@ -395,19 +395,30 @@ def test_baseline_reproduces_fabios_table(tau: float, expected: float) -> None:
     assert page.baseline(1.645, 0.194, tau) == pytest.approx(expected, abs=1e-3)
 
 
+def _revenue_arm(n: int, mean: float, sd: float) -> dict[str, Any]:
+    return {
+        "visitors": n,
+        "revenue_sum": n * mean,
+        "revenue_sum_squares": (n - 1) * sd**2 + n * mean**2,
+    }
+
+
 def test_relative_z_and_se_comes_from_the_difference_and_the_true_control_mean() -> None:
     # Control mean 10, sd 20; treatment mean 11, sd 30; 400 per arm; true control mean 9.5.
-    def arm(n: int, mean: float, sd: float) -> dict[str, Any]:
-        return {
-            "visitors": n,
-            "revenue_sum": n * mean,
-            "revenue_sum_squares": (n - 1) * sd**2 + n * mean**2,
-        }
-
-    z, sigma = page.relative_z_and_se(arm(400, 10.0, 20.0), arm(400, 11.0, 30.0), 9.5)
+    control, treatment = _revenue_arm(400, 10.0, 20.0), _revenue_arm(400, 11.0, 30.0)
+    z, sigma = page.relative_z_and_se(control, treatment, 9.5)
     se = math.sqrt(900 / 400 + 400 / 400)
     assert z == pytest.approx(1.0 / se)
     assert sigma == pytest.approx(se / 9.5)
+
+
+def test_posted_sigma_is_the_delta_method_se_of_the_ratio() -> None:
+    # The same arms. rel = 11 / 10 - 1 = 0.1, and by hand
+    # sigma = 1.1 * sqrt(900 / (400 * 121) + 400 / (400 * 100)) = 1.1 * sqrt(0.0285950) = 0.186011.
+    control, treatment = _revenue_arm(400, 10.0, 20.0), _revenue_arm(400, 11.0, 30.0)
+    z, sigma = page.posted_relative_z_and_se(control, treatment)
+    assert sigma == pytest.approx(0.186011, abs=1e-6)
+    assert z == pytest.approx(0.1 / 0.186011, abs=1e-5)
 
 
 def test_the_baseline_is_the_true_posterior_on_normal_arms() -> None:
@@ -467,8 +478,18 @@ def test_a_revenue_treatment_truly_wins_exactly_when_r_is_positive() -> None:
     assert sum(b["wins"] for b in counts["bins"]) == sum(r > 0 for r in lifts)
 
 
-def _rbin(runs: int, mean_baseline: float, observed: float, mean_reported: float = 0.5) -> Any:
-    return _bin(runs, mean_reported, observed) | {"baseline_sum": mean_baseline * runs}
+def _rbin(
+    runs: int,
+    mean_posted: float,
+    observed: float,
+    mean_reported: float = 0.5,
+    mean_corrected: float | None = None,
+) -> Any:
+    corrected = mean_posted if mean_corrected is None else mean_corrected
+    return _bin(runs, mean_reported, observed) | {
+        "posted_baseline_sum": mean_posted * runs,
+        "baseline_sum": corrected * runs,
+    }
 
 
 def test_revenue_bins_use_the_floor_when_3_se_is_smaller() -> None:
@@ -499,8 +520,51 @@ def test_a_revenue_row_misses_its_claim_exactly_in_the_bins_outside() -> None:
     assert page.claim_misses(row, {REVENUE_5: counts}) == []
     bins = [*bins[:13], _rbin(1_000, 0.6, 0.5)]
     (miss,) = page.claim_misses(row, {REVENUE_5: {"3": {"runs": 14_000, "bins": bins}}})
-    assert "0.99–1.00" in miss and "baseline" in miss
+    assert "0.99–1.00" in miss and "posted baseline" in miss
     assert page.bin_verdicts(row, bins) == ["within"] * 13 + ["outside"]
+
+
+def test_the_status_uses_the_posted_baseline_and_the_corrected_line_its_own() -> None:
+    # The 5% row is far from its posted baseline in one bin and on its corrected baseline in
+    # all; the 25% row the other way round in two bins.
+    good = _rbin(1_000, 0.6, 0.6)
+    rows = {
+        REVENUE_5: {
+            "3": {
+                "runs": 14_000,
+                "bins": [good] * 13 + [_rbin(1_000, 0.3, 0.6, mean_corrected=0.6)],
+            }
+        },
+        REVENUE_25: {
+            "3": {
+                "runs": 14_000,
+                "bins": [good] * 12 + [_rbin(1_000, 0.6, 0.6, mean_corrected=0.3)] * 2,
+            }
+        },
+    }
+    assert len(page.claim_misses(page.ROWS_BY_ID[REVENUE_5], rows)) == 1
+    assert page.claim_misses(page.ROWS_BY_ID[REVENUE_25], rows) == []
+    assert page._status_text(page.ROWS_BY_ID[REVENUE_5], rows) == "**approximate**"
+    assert page._status_text(page.ROWS_BY_ID[REVENUE_25], rows) == "meets claim"
+    assert page._revenue_result(rows, "corrected") == (
+        "the 5% row is within in all 14 judged bins and the 25% row misses in 2 of 14 judged bins"
+    )
+    assert page._revenue_result(rows, "model_check") == (
+        "the 5% row misses in 1 of 14 judged bins and the 25% row is within in all 14 judged bins"
+    )
+
+
+def test_the_page_scores_the_revenue_rows_on_the_posted_baseline() -> None:
+    # Measured twice before this page: 6 and 11 misses on the posted rule, 0 and 5 on the
+    # corrected one.
+    for row_id, posted, corrected in ((REVENUE_5, 6, 0), (REVENUE_25, 11, 5)):
+        bins = COUNTS[row_id]["3"]["bins"]
+        assert len(page.claim_misses(page.ROWS_BY_ID[row_id], COUNTS)) == posted
+        assert len(page.calibration_misses(bins, "corrected")) == corrected
+    assert (
+        "Against the corrected baseline, the 5% row is within in all 14 judged bins and the "
+        "25% row misses in 5 of 14 judged bins." in TEXT
+    )
 
 
 def test_realistic_revenue_baseline_near_the_exact_normal_expectation() -> None:
@@ -529,8 +593,8 @@ def test_realistic_revenue_baseline_near_the_exact_normal_expectation() -> None:
     [pytest.param(r.id, p, id=f"{r.id}-{p}") for r in page.ROWS for p in r.parts],
 )
 def test_counts_on_the_page_reproduce(row_id: str, part: int) -> None:
-    """Integer counts and reported sums exactly; a baseline sum, a float sum of 20,000 terms,
-    to 1e-5, since its last bits can differ across platforms and NumPy versions."""
+    """Integer counts and reported sums exactly; the two baseline sums, float sums of 20,000
+    terms, to 1e-5, since their last bits can differ across platforms and NumPy versions."""
     counts = page.simulate(row_id, part)
     stored = COUNTS[row_id][str(part)]
     message = (
@@ -539,11 +603,10 @@ def test_counts_on_the_page_reproduce(row_id: str, part: int) -> None:
     if "bins" in counts:
         for got, want in zip(counts["bins"], stored["bins"], strict=True):
             assert got.keys() == want.keys(), message
-            if "baseline_sum" in got:
-                assert got.pop("baseline_sum") == pytest.approx(want["baseline_sum"], abs=1e-5), (
-                    message
-                )
-                want = {k: v for k, v in want.items() if k != "baseline_sum"}
+            for key in ("baseline_sum", "posted_baseline_sum"):
+                if key in got:
+                    assert got.pop(key) == pytest.approx(want[key], abs=1e-5), message
+                    want = {k: v for k, v in want.items() if k != key}
             assert got == want, message
         assert counts["runs"] == stored["runs"], message
     else:

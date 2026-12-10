@@ -459,9 +459,9 @@ def revenue_experiments(row: Row, part: int, runs: int) -> list[tuple[float, lis
 
 def _calibration_runs(
     row: Row, part: int, runs: int
-) -> list[tuple[bool, list[dict[str, Any]], float | None]]:
-    """Per run: whether the treatment truly wins, the arm summaries, and the baseline (None
-    for conversion rows)."""
+) -> list[tuple[bool, list[dict[str, Any]], tuple[float, float] | None]]:
+    """Per run: whether the treatment truly wins, the arm summaries, and the (corrected,
+    posted) baselines (None for conversion rows)."""
     if row.lift_sd is None:
         sc = SCENARIOS[row.scenario]
         names, sizes = ("control", "B"), (sc.n_control, sc.n_treatment)
@@ -481,7 +481,10 @@ def _calibration_runs(
         (
             r > 0,
             [control, treatment],
-            baseline(*relative_z_and_se(control, treatment, control_mean), lift_sd),
+            (
+                baseline(*relative_z_and_se(control, treatment, control_mean), lift_sd),
+                baseline(*posted_relative_z_and_se(control, treatment), lift_sd),
+            ),
         )
         for r, (control, treatment) in revenue_experiments(row, part, runs)
     ]
@@ -491,11 +494,12 @@ def _calibration_counts(row: Row, part: int, runs: int) -> dict[str, Any]:
     """Each run's reported ``probability_beats_control``, binned, with whether it truly won.
 
     ``reported_sum`` is the sum of k / BAYES_SAMPLES, exact at 5 decimals. Revenue rows add
-    ``baseline_sum``, rounded to 6 decimals, which replays only up to float summation error.
+    ``baseline_sum`` and ``posted_baseline_sum``, rounded to 6 decimals, which replay only up
+    to float summation error.
     """
     sc = SCENARIOS[row.scenario]
     reported_k = [0] * (len(CALIBRATION_EDGES) - 1)
-    baselines = [0.0] * len(reported_k)
+    baselines = [[0.0, 0.0] for _ in reported_k]
     bins = [{"runs": 0, "wins": 0} for _ in reported_k]
     for run, (wins, arms, base) in enumerate(_calibration_runs(row, part, runs)):
         payload = _payload(sc, row.method, arms, posterior_seed(row.scenario, part, run), None)
@@ -509,11 +513,13 @@ def _calibration_counts(row: Row, part: int, runs: int) -> dict[str, Any]:
         bins[i]["wins"] += wins
         reported_k[i] += round(comp.probability_beats_control * BAYES_SAMPLES)
         if base is not None:
-            baselines[i] += base
-    for b, k, base_sum in zip(bins, reported_k, baselines, strict=True):
+            baselines[i][0] += base[0]
+            baselines[i][1] += base[1]
+    for b, k, (base_sum, posted_sum) in zip(bins, reported_k, baselines, strict=True):
         b["reported_sum"] = round(k / BAYES_SAMPLES, 5)
         if row.lift_sd is not None:
             b["baseline_sum"] = round(base_sum, 6)
+            b["posted_baseline_sum"] = round(posted_sum, 6)
     return {"runs": runs, "bins": bins}
 
 
@@ -661,10 +667,30 @@ def truly_wins(control: float, treatment: float) -> bool:
     return treatment > control
 
 
+def _mean_and_var(arm: dict[str, Any]) -> tuple[float, float]:
+    return mean_and_var_from_aggregates(
+        arm["visitors"], arm["revenue_sum"], arm["revenue_sum_squares"]
+    )
+
+
+def posted_relative_z_and_se(
+    control: dict[str, Any], treatment: dict[str, Any]
+) -> tuple[float, float]:
+    """z and sigma for the baseline as posted on #395: the relative estimate
+    rel = m_t / m_c - 1, its delta-method SE
+    sigma = (1 + rel) * sqrt(v_t / (n_t m_t^2) + v_c / (n_c m_c^2)), and z = rel / sigma."""
+    (m_c, v_c), (m_t, v_t) = _mean_and_var(control), _mean_and_var(treatment)
+    rel = m_t / m_c - 1.0
+    sigma = (1.0 + rel) * math.sqrt(
+        v_t / (treatment["visitors"] * m_t * m_t) + v_c / (control["visitors"] * m_c * m_c)
+    )
+    return rel / sigma, sigma
+
+
 def relative_z_and_se(
     control: dict[str, Any], treatment: dict[str, Any], control_mean: float
 ) -> tuple[float, float]:
-    """z and sigma for the baseline, from two revenue arm summaries.
+    """z and sigma for the corrected baseline, from two revenue arm summaries.
 
     The difference d = m_t - m_c is Normal with mean control_mean * r and SE
     se = sqrt(s_t^2 / n_t + s_c^2 / n_c), so the relative estimate d / control_mean has SE
@@ -672,10 +698,7 @@ def relative_z_and_se(
     in r. The delta-method SE of m_t / m_c - 1 moves with the noise in m_c, which moves with d,
     and on exactly Normal arms puts the baseline about 0.15 off in the end bins.
     """
-    (m_c, v_c), (m_t, v_t) = (
-        mean_and_var_from_aggregates(a["visitors"], a["revenue_sum"], a["revenue_sum_squares"])
-        for a in (control, treatment)
-    )
+    (m_c, v_c), (m_t, v_t) = _mean_and_var(control), _mean_and_var(treatment)
     se = math.sqrt(v_t / treatment["visitors"] + v_c / control["visitors"])
     return (m_t - m_c) / se, se / control_mean
 
@@ -709,13 +732,20 @@ def observed_se(b: dict[str, Any]) -> float | None:
 
 
 # The bin rule of each judging reliability claim: the bin sum the observed win rate is
-# compared with, the floor under 3 SE, and how a miss reads.
+# compared with, the floor under 3 SE, and how a miss reads. "model_check" is the rule posted
+# on #395 and decides a revenue row's status. "corrected" is the same rule against the
+# baseline corrected after the first run, which the page reports beside it.
 BIN_RULES = {
     "calibration": ("reported_sum", 0.0, "more than 3 SE from the mean reported"),
     "model_check": (
+        "posted_baseline_sum",
+        MODEL_ERROR_FLOOR,
+        f"more than max(3 SE, {MODEL_ERROR_FLOOR}) from the mean posted baseline",
+    ),
+    "corrected": (
         "baseline_sum",
         MODEL_ERROR_FLOOR,
-        f"more than max(3 SE, {MODEL_ERROR_FLOOR}) from the mean baseline",
+        f"more than max(3 SE, {MODEL_ERROR_FLOOR}) from the mean corrected baseline",
     ),
 }
 
@@ -736,7 +766,8 @@ def bin_verdict(b: dict[str, Any], claim: str = "calibration") -> str:
 RELIABILITY_CLAIM_TEXT = {
     "calibration": "observed within 3 SE of the mean reported in every judged bin",
     "model_check": (
-        f"observed within max(3 SE, {MODEL_ERROR_FLOOR}) of the mean baseline in every judged bin"
+        f"observed within max(3 SE, {MODEL_ERROR_FLOOR}) of the mean posted baseline in every "
+        "judged bin"
     ),
     "none": "none (illustration)",
 }
@@ -878,14 +909,16 @@ def _bin_table(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str
         f"`{row.scenario}`, {row.label}:",
         "",
         "| Reported probability | Runs | Mean reported "
-        + ("| Mean baseline " if has_baseline else "")
+        + ("| Baseline (posted) | Baseline (corrected) " if has_baseline else "")
         + "| Observed win rate | Bin |",
-        "|---|---:|---:|" + ("---:|" if has_baseline else "") + "---:|---|",
+        "|---|---:|---:|" + ("---:|---:|" if has_baseline else "") + "---:|---|",
     ]
     bins = rows[row.id]["3"]["bins"]
     for i, (b, verdict) in enumerate(zip(bins, bin_verdicts(row, bins), strict=True)):
         se = observed_se(b)
-        means = ["reported_sum", "baseline_sum"] if has_baseline else ["reported_sum"]
+        means = ["reported_sum"]
+        if has_baseline:
+            means += ["posted_baseline_sum", "baseline_sum"]
         if se is None:
             cells = ["none"] * (len(means) + 1)
         else:
@@ -895,10 +928,37 @@ def _bin_table(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str
     return lines
 
 
+def _revenue_result(rows: dict[str, dict[str, dict[str, Any]]], claim: str) -> str:
+    """How each revenue row fares under one baseline's rule, as a clause."""
+    parts = []
+    for row in (r for r in ROWS if r.claim == "model_check"):
+        bins = rows[row.id]["3"]["bins"]
+        judged = sum(bin_verdict(b, claim) != "not judged" for b in bins)
+        misses = len(calibration_misses(bins, claim))
+        name = f"the {row.lift_sd:.0%} row"
+        parts.append(
+            f"{name} misses in {misses} of {judged} judged bins"
+            if misses
+            else f"{name} is within in all {judged} judged bins"
+        )
+    return " and ".join(parts)
+
+
 def render(data: dict[str, Any]) -> str:
     rows = data["rows"]
     rt = data["runtime"]
     approximate = [(r.id, claim_misses(r, rows)) for r in ROWS if claim_misses(r, rows)]
+    matched = rows["calibration/conv-5/matched-prior"]["3"]["bins"]
+    matched_verdicts = [bin_verdict(b) for b in matched]
+    matched_judged = sum(v != "not judged" for v in matched_verdicts)
+    matched_within = matched_verdicts.count("within")
+    top = rows["calibration/revenue-heavy/lift-sd-5"]["3"]["bins"][CALIBRATION_EDGES.index(0.95)]
+    top_reported, top_observed = top["reported_sum"] / top["runs"], top["wins"] / top["runs"]
+    wide_gap = max(
+        abs(b["wins"] - b["baseline_sum"]) / b["runs"]
+        for b in rows["calibration/revenue-heavy/lift-sd-25"]["3"]["bins"]
+        if b["runs"] >= MIN_JUDGED_RUNS
+    )
     scenario_lines = [f"- `{s.id}`: {s.description}" for s in SCENARIOS.values()]
     lines = [
         "# Validation",
@@ -990,10 +1050,27 @@ def render(data: dict[str, Any]) -> str:
         "",
         "## Reliability of the probability of beating control",
         "",
-        "A Bayesian analysis reports `probability_beats_control`, and `--recommend` compares it "
-        "with `bayes_prob_beats_control`, 0.95 by default. This table checks that the number "
-        "means what it says: of the runs reported at about 0.9, about 90% should have a "
-        "treatment that truly beats control.",
+        "A Bayesian analysis reports `probability_beats_control`, and `--recommend` ships when "
+        "it reaches `bayes_prob_beats_control` (`--prob-threshold`, 0.95 by default). The "
+        "simulations in this section show how far to trust that number:",
+        "",
+        "- **The Beta-Binomial code is correct, prior included.** With a prior that matches how "
+        "the true rates vary, the observed win rate matches the reported probability in "
+        f"{matched_within} of {matched_judged} judged bins. A gap on your data comes from the "
+        "prior or the model, not from the computation.",
+        "- **With the default prior and small lifts, a reported probability is overconfident.** "
+        f"On realistic revenue lifts, a reported {top_reported:.2f} truly wins about "
+        f"{top_observed:.0%} of the time. The default prior is flat, so it does not pull a noisy "
+        "estimate toward zero. Use an informative prior (`--prior-beta`, `--prior-nig`) or a "
+        "stricter `bayes_prob_beats_control`.",
+        "- **On skewed revenue, treat the probability as approximate.** Both revenue rows miss "
+        "their rule. Even against the corrected baseline, the observed win rate is up to "
+        f"{wide_gap:.2f} off in the 25% row, and part of that gap comes from how this "
+        "simulation applies the lift. Do not read a probability a few points past the "
+        "threshold as a clear win.",
+        "",
+        "A reliable probability means what it says. Of the runs reported at about 0.9, about "
+        "90% should have a treatment that truly beats control.",
         "",
         "Each run draws its own true parameters, simulates both arms, and is analysed once with "
         f"`--method bayesian` and `samples={BAYES_SAMPLES}`. Each row runs 20,000 experiments. "
@@ -1030,45 +1107,48 @@ def render(data: dict[str, Any]) -> str:
         "`r = τu`, so both revenue rows see the same control data and the same `u`, scaled to "
         "their τ.",
         "",
-        "Each revenue bin also shows the **baseline**, the mean probability that a correctly "
+        "Each revenue bin also shows two **baselines**, the mean probability that a correctly "
         "specified model would report. That model has a Normal likelihood for the run's "
         "relative estimate and the true lift distribution N(0, τ²) as its prior, so it reports "
-        "`Φ(z · τ / sqrt(τ² + σ²))`. Here `z = (mean_t - mean_c) / se` with "
-        "`se = sqrt(s_t² / n_t + s_c² / n_c)`, and `σ = se / μ_c` is the SE of the relative "
-        "estimate, with `μ_c` the true control mean. Both come from the arms' sums, not from the "
-        "reported probability, which can be exactly 0 or 1. The baseline is exact on Normal "
-        "arms whose SD does not change with the lift. The gap between the mean reported "
-        "probability and the baseline is the cost of the flat prior. The gap between the "
-        "baseline and the observed win rate is model error that ablift and the baseline share, "
-        "because both read the same `z`. It has two sources. Skewed, zero-inflated revenue is "
-        "one: a large buyer raises both an arm's mean and its SE. This design is the other: "
-        "multiplying the treatment by `1 + r` also scales its SD, and the baseline does not "
-        "model that. At τ = 5% the SD moves by about 5%, so the second source is small. At "
-        "τ = 25% it is large, so that row's gap does not measure the revenue model alone.",
+        "`Φ(z · τ / sqrt(τ² + σ²))`. The two baselines differ in `z` and `σ`, and both come from "
+        "the arms' sums, not from the reported probability, which can be exactly 0 or 1.",
+        "",
+        "- **Posted baseline:** the baseline in the rules posted before any run. It takes the "
+        "relative estimate `rel = mean_t / mean_c - 1`, its delta-method SE "
+        "`σ = (1 + rel) · sqrt(s_t² / (n_t · mean_t²) + s_c² / (n_c · mean_c²))`, and "
+        "`z = rel / σ`. A row's status and each bin's verdict use this baseline.",
+        "- **Corrected baseline:** changed after the first run, because the posted baseline is "
+        "wrong even on exactly Normal arms ([details](#appendix-changes-after-the-first-run)). "
+        "It takes `z = (mean_t - mean_c) / se` with `se = sqrt(s_t² / n_t + s_c² / n_c)`, and "
+        "`σ = se / μ_c`, with `μ_c` the true control mean. It is exact on Normal arms whose SD "
+        "does not change with the lift.",
+        "",
+        "The gap between the mean reported probability and the corrected baseline is the cost "
+        "of the flat prior. The gap between the corrected baseline and the observed win rate is "
+        "model error that ablift and the baseline share, because both read the same `z`. It has "
+        "two sources. Skewed, zero-inflated revenue is one, because a large buyer raises both "
+        "an arm's mean and its SE. This design is the other. Multiplying the treatment by "
+        "`1 + r` also scales its SD, and the baseline does not model that. At τ = 5% the SD "
+        "moves by about 5%, so the second source is small. At τ = 25% it is large, so that "
+        "row's gap does not measure the revenue model alone, and an additive-lift row is "
+        "tracked in [issue #434](https://github.com/ablift/ablift/issues/434).",
         "",
         "The rules were posted on [issue #395]"
         "(https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. "
         f"Only bins with at least {MIN_JUDGED_RUNS} runs are judged. For the matched-prior "
         "row, the observed win rate in each judged bin must be within three Monte Carlo SEs of "
         "the bin's mean reported probability `m`, with the SE taken at `m`: "
-        "`sqrt(m(1 - m) / runs)`. Across 14 bins, a correct implementation "
-        "misses about 5% of the time. The rule was posted as about 4%, but the two end bins "
-        "hold only a few expected wins each, so their tails trip more often than a normal "
-        "approximation says. For both revenue rows, the observed win rate in each judged bin "
-        f"must be within `max(3 SE, {MODEL_ERROR_FLOOR})` of the bin's mean baseline `b`, with "
+        "`sqrt(m(1 - m) / runs)`. Across 14 bins, a correct implementation misses about 5% of "
+        "the time. For both revenue rows, the observed win rate in each judged bin must be "
+        f"within `max(3 SE, {MODEL_ERROR_FLOOR})` of the bin's mean posted baseline `b`, with "
         f"the SE taken at `b`. The {MODEL_ERROR_FLOOR} floor is the smallest model error worth "
         "acting on. At 0.95 it means 7% wrong calls instead of 5%, which is 40% more. No row "
         "is judged on the gap between the reported probability and the observed win rate. A "
         "row that misses its rule in any bin is marked **approximate**.",
         "",
-        "One definition changed after the first run. The rules defined `σ` as the run's "
-        "relative SE, the delta-method SE of `mean_t / mean_c - 1`. That baseline is wrong even "
-        "on exactly Normal arms, because its SE grows with the estimate, and it puts the "
-        "baseline about 0.15 off the true posterior in the end bins. Scored with it, the 5% row "
-        "misses its rule in 6 of 14 bins and the 25% row in 11. The tables use the baseline "
-        "above. The rule itself is unchanged.",
-        "",
         *_reliability_table(rows),
+        "",
+        f"Against the corrected baseline, {_revenue_result(rows, 'corrected')}.",
         "",
         *(line for r in ROWS if r.table == 4 for line in [*_bin_table(r, rows), ""]),
         "## What each method claims",
@@ -1118,6 +1198,24 @@ def render(data: dict[str, Any]) -> str:
             "",
         ]
     lines += [
+        "## Appendix: changes after the first run",
+        "",
+        "**The revenue baseline's `σ`.** The rules defined `σ` as the delta-method SE of "
+        "`rel = mean_t / mean_c - 1`, with `z = rel / σ`. That baseline is wrong even on "
+        "exactly Normal arms. The noise in `mean_c` moves both `rel` and its SE, so the SE "
+        "grows with the estimate. On exactly Normal arms, the posted baseline is about 0.15 off "
+        "the true posterior in the end bins. The corrected baseline divides the difference in "
+        "means by the true control mean, so its `σ` does not move with the estimate. The page "
+        "reports the corrected baseline beside the posted one, but a rule changed after seeing "
+        "the data does not decide a row's status. Against the posted baseline, "
+        f"{_revenue_result(rows, 'model_check')}. Against the corrected baseline, "
+        f"{_revenue_result(rows, 'corrected')}.",
+        "",
+        "**The matched-prior row's false-alarm rate.** The rules said that across 14 bins a "
+        "correct implementation misses about 4% of the time. Simulation puts it at about 5%. "
+        "The two end bins hold only a few expected wins each, so their tails trip more often "
+        "than a normal approximation says.",
+        "",
         "## Regenerate",
         "",
         "<!-- docs-test: skip -->",
