@@ -1014,10 +1014,12 @@ def render(data: dict[str, Any]) -> str:
         "- **`conv-5`, default prior Beta(1, 1):** the same 20,000 experiments, with the same "
         "posterior seeds, analysed with no prior given. It is an illustration with no pass "
         "claim, so its bins are not judged. It shows that the flat prior's overconfidence hits "
-        "conversion metrics too, not only revenue. The flat prior applies no shrinkage, so when "
-        "true lifts are small compared with the noise, a reported probability overstates the "
-        "chance that the treatment truly wins. The runs that cross 0.95 are partly the lucky "
-        "ones, which is the [winner's curse](agents.md#agent-playbook).",
+        "conversion metrics too, not only revenue. The flat prior applies no shrinkage. Here "
+        "the true differences average about 1.6 standard errors, and the matched prior pulls "
+        "each estimate about 29% toward zero, so a flat-prior probability still overstates the "
+        "chance that the treatment truly wins. The gap grows as true lifts shrink compared "
+        "with the noise. The runs that cross 0.95 are partly the lucky ones, which is the "
+        "[winner's curse](agents.md#agent-playbook).",
         "- **`revenue-heavy`, lifts ~ N(0, 5%):** each run draws a true relative lift `r` "
         "from N(0, 0.05²) and multiplies every treatment revenue value by `1 + r`, with 5,000 "
         "visitors per arm. The treatment truly wins when `r` is above 0. The analysis uses the "
