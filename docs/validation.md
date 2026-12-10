@@ -198,7 +198,7 @@ Rows marked approximate, by row id (`table/scenario/method`), with the bound eac
 uv run python scripts/make_validation_page.py --jobs 2
 ```
 
-The last run took 145 seconds of wall time and 284 CPU-seconds with `--jobs 2` on a 4-core machine. The simulated experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with `BASE = 373` and part 0 for the null set, 1 for the effect set, 2 for the margin set and 3 for the calibration set, so every method sees the same data and adding a row changes no other row. Each Bayesian run's `random_seed` comes from `SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below feed the tables and the tests.
+The last run took 70 seconds of wall time and 140 CPU-seconds with `--jobs 2` on a 20-core machine. The simulated experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with `BASE = 373` and part 0 for the null set, 1 for the effect set, 2 for the margin set and 3 for the calibration set, so every method sees the same data and adding a row changes no other row. Each Bayesian run's `random_seed` comes from `SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below feed the tables and the tests.
 
 <!-- validation-data
 {
@@ -841,10 +841,10 @@ The last run took 145 seconds of wall time and 284 CPU-seconds with `--jobs 2` o
   }
  },
  "runtime": {
-  "cpu_seconds": 284,
-  "cpus": 4,
+  "cpu_seconds": 140,
+  "cpus": 20,
   "jobs": 2,
-  "wall_seconds": 145
+  "wall_seconds": 70
  }
 }
 -->
