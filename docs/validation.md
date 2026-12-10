@@ -84,12 +84,14 @@ A Bayesian analysis reports `probability_beats_control`, and `--recommend` compa
 Each run draws its own true parameters, simulates both arms, and is analysed once with `--method bayesian` and `samples=4000`. Each row runs 20,000 experiments. The runs are grouped into 14 bins of reported probability: 0.1 wide from 0.1 to 0.9, with each end split at the decision threshold, so 0.90–0.95, 0.95–0.99 and 0.99–1.00 at the top and 0.00–0.01, 0.01–0.05 and 0.05–0.10 at the bottom. Each bin is half-open, `[low, high)`, and 1.0 is in the top bin. Each bin shows its runs, the mean reported probability, and the observed win rate with one Monte Carlo SE.
 
 - **`conv-5`, matched prior Beta(200, 3800):** both arms' true conversion rates are drawn from Beta(200, 3800), whose mean is 5%, with 10,000 visitors per arm. The treatment truly wins when its true rate is above control's. The analysis passes the same prior through `priors.beta`, so the reported probability is the exact posterior probability up to the posterior draws, and the row is calibrated by construction. It checks the Beta-Binomial implementation, prior included, under a matched prior. It says nothing about how the default prior behaves on realistic effects.
+- **`conv-5`, default prior Beta(1, 1):** the same 20,000 experiments, with the same posterior seeds, analysed with no prior given. It is an illustration with no pass claim, so its bins are not judged. It shows that the flat prior's overconfidence hits conversion metrics too, not only revenue. The flat prior applies no shrinkage, so when true lifts are small compared with the noise, a reported probability overstates the chance that the treatment truly wins. The runs that cross 0.95 are partly the lucky ones, which is the [winner's curse](agents.md#agent-playbook).
 
 The rule was posted on [issue #395](https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. Only bins with at least 100 runs are judged. In each judged bin, the observed win rate must be within three Monte Carlo SEs of the bin's mean reported probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. A row that misses it in any bin is marked **approximate**. Across 14 bins, a correct implementation misses about 5% of the time. The rule was posted as about 4%, but the two end bins hold only a few expected wins each, so their tails trip more often than a normal approximation says.
 
 | Scenario | Method | Runs | Claim | Status |
 |---|---|---:|---|---|
 | `conv-5` | bayesian, matched prior Beta(200, 3800) | 20,000 | observed within 3 SE of the mean reported in every judged bin | meets claim |
+| `conv-5` | bayesian, default prior Beta(1, 1) | 20,000 | none (illustration) | reported only |
 
 `conv-5`, bayesian, matched prior Beta(200, 3800):
 
@@ -109,6 +111,25 @@ The rule was posted on [issue #395](https://github.com/ablift/ablift/issues/395#
 | 0.90–0.95 | 1,216 | 0.927 | 0.920 ± 0.008 | within |
 | 0.95–0.99 | 1,562 | 0.973 | 0.970 ± 0.004 | within |
 | 0.99–1.00 | 1,429 | 0.997 | 0.996 ± 0.002 | within |
+
+`conv-5`, bayesian, default prior Beta(1, 1):
+
+| Reported probability | Runs | Mean reported | Observed win rate | Bin |
+|---|---:|---:|---:|---|
+| 0.00–0.01 | 2,122 | 0.002 | 0.008 ± 0.002 | not judged |
+| 0.01–0.05 | 1,619 | 0.027 | 0.057 ± 0.006 | not judged |
+| 0.05–0.10 | 1,171 | 0.073 | 0.111 ± 0.009 | not judged |
+| 0.10–0.20 | 1,625 | 0.147 | 0.188 ± 0.010 | not judged |
+| 0.20–0.30 | 1,275 | 0.249 | 0.271 ± 0.012 | not judged |
+| 0.30–0.40 | 1,105 | 0.349 | 0.399 ± 0.015 | not judged |
+| 0.40–0.50 | 1,097 | 0.450 | 0.452 ± 0.015 | not judged |
+| 0.50–0.60 | 1,026 | 0.550 | 0.527 ± 0.016 | not judged |
+| 0.60–0.70 | 1,125 | 0.651 | 0.593 ± 0.015 | not judged |
+| 0.70–0.80 | 1,217 | 0.752 | 0.725 ± 0.013 | not judged |
+| 0.80–0.90 | 1,675 | 0.853 | 0.819 ± 0.009 | not judged |
+| 0.90–0.95 | 1,115 | 0.926 | 0.875 ± 0.010 | not judged |
+| 0.95–0.99 | 1,666 | 0.973 | 0.947 ± 0.006 | not judged |
+| 0.99–1.00 | 2,162 | 0.997 | 0.992 ± 0.002 | not judged |
 
 ## What each method claims
 
@@ -207,6 +228,83 @@ The last run took 145 seconds of wall time and 284 CPU-seconds with `--jobs 2` o
    "0": {
     "false_positives": 0,
     "runs": 1000
+   }
+  },
+  "calibration/conv-5/default-prior": {
+   "3": {
+    "bins": [
+     {
+      "reported_sum": 5.20925,
+      "runs": 2122,
+      "wins": 18
+     },
+     {
+      "reported_sum": 43.68525,
+      "runs": 1619,
+      "wins": 92
+     },
+     {
+      "reported_sum": 85.25625,
+      "runs": 1171,
+      "wins": 130
+     },
+     {
+      "reported_sum": 239.1165,
+      "runs": 1625,
+      "wins": 306
+     },
+     {
+      "reported_sum": 316.97,
+      "runs": 1275,
+      "wins": 346
+     },
+     {
+      "reported_sum": 385.92425,
+      "runs": 1105,
+      "wins": 441
+     },
+     {
+      "reported_sum": 494.0535,
+      "runs": 1097,
+      "wins": 496
+     },
+     {
+      "reported_sum": 564.1515,
+      "runs": 1026,
+      "wins": 541
+     },
+     {
+      "reported_sum": 732.65125,
+      "runs": 1125,
+      "wins": 667
+     },
+     {
+      "reported_sum": 915.56175,
+      "runs": 1217,
+      "wins": 882
+     },
+     {
+      "reported_sum": 1429.37575,
+      "runs": 1675,
+      "wins": 1372
+     },
+     {
+      "reported_sum": 1032.94425,
+      "runs": 1115,
+      "wins": 976
+     },
+     {
+      "reported_sum": 1620.739,
+      "runs": 1666,
+      "wins": 1577
+     },
+     {
+      "reported_sum": 2156.48425,
+      "runs": 2162,
+      "wins": 2144
+     }
+    ],
+    "runs": 20000
    }
   },
   "calibration/conv-5/matched-prior": {

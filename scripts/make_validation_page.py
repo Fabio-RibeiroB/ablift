@@ -242,6 +242,18 @@ def _rows() -> list[Row]:
             prior=CONV_TRUTH,
         )
     )
+    rows.append(
+        Row(
+            "calibration/conv-5/default-prior",
+            4,
+            "conv-5",
+            "bayesian",
+            20_000,
+            (3,),
+            "none",
+            "bayesian, default prior Beta(1, 1)",
+        )
+    )
     return rows
 
 
@@ -387,22 +399,34 @@ def _non_inferiority_counts(row: Row, part: int, runs: int) -> dict[str, int]:
     return counts
 
 
+def calibration_experiments(
+    row: Row, part: int, runs: int
+) -> list[tuple[float, float, tuple[int, int]]]:
+    """The row's simulated experiments: per run, the (control, treatment) true rates drawn
+    from CONV_TRUTH and the (control, treatment) conversions. The row's prior plays no part,
+    so every row of the scenario sees the same experiments."""
+    sc = SCENARIOS[row.scenario]
+    rng = np.random.default_rng(seed_sequence(row.scenario, part))
+    experiments = []
+    for _ in range(runs):
+        control, treatment = draw_conv_truth(rng)
+        x_c, x_t = rng.binomial([sc.n_control, sc.n_treatment], [control, treatment])
+        experiments.append((control, treatment, (int(x_c), int(x_t))))
+    return experiments
+
+
 def _calibration_counts(row: Row, part: int, runs: int) -> dict[str, Any]:
     """Each run's reported ``probability_beats_control``, binned, with whether it truly won.
 
-    Each run draws both arms' true rates from CONV_TRUTH, then their conversions. The draws do
-    not depend on the row's prior, so every row of the scenario sees the same experiments.
     ``reported_sum`` is the sum of k / BAYES_SAMPLES, exact at 5 decimals.
     """
     sc = SCENARIOS[row.scenario]
-    rng = np.random.default_rng(seed_sequence(row.scenario, part))
     reported_k = [0] * (len(CALIBRATION_EDGES) - 1)
     bins = [{"runs": 0, "wins": 0} for _ in reported_k]
-    for run in range(runs):
-        control, treatment = draw_conv_truth(rng)
-        conversions = rng.binomial([sc.n_control, sc.n_treatment], [control, treatment])
+    experiments = calibration_experiments(row, part, runs)
+    for run, (control, treatment, conversions) in enumerate(experiments):
         arms = [
-            {"name": name, "visitors": n, "conversions": int(x)}
+            {"name": name, "visitors": n, "conversions": x}
             for name, n, x in zip(
                 ("control", "B"), (sc.n_control, sc.n_treatment), conversions, strict=True
             )
@@ -602,6 +626,20 @@ def bin_verdict(b: dict[str, Any]) -> str:
     return "within" if gap <= 3 * mc_se(m, b["runs"]) else "outside"
 
 
+# The Claim cell of each reliability row, by its claim. Only "calibration" judges its bins.
+RELIABILITY_CLAIM_TEXT = {
+    "calibration": "observed within 3 SE of the mean reported in every judged bin",
+    "none": "none (illustration)",
+}
+
+
+def bin_verdicts(row: Row, bins: list[dict[str, Any]]) -> list[str]:
+    """Each bin's verdict under the row's claim; a row with no claim judges no bin."""
+    if row.claim != "calibration":
+        return ["not judged"] * len(bins)
+    return [bin_verdict(b) for b in bins]
+
+
 def calibration_misses(bins: list[dict[str, Any]]) -> list[str]:
     return [
         f"bin {bin_label(i)} observed win rate more than 3 SE from the mean reported"
@@ -612,6 +650,8 @@ def calibration_misses(bins: list[dict[str, Any]]) -> list[str]:
 
 def claim_misses(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     """The claimed bounds this row misses; empty when it meets them or claims nothing."""
+    if row.claim == "none":
+        return []
     counts = rows[row.id]
     if row.claim == "calibration":
         return calibration_misses(counts["3"]["bins"])
@@ -716,7 +756,7 @@ def _reliability_table(rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
             f"`{row.scenario}`",
             row.label,
             f"{rows[row.id]['3']['runs']:,}",
-            "observed within 3 SE of the mean reported in every judged bin",
+            RELIABILITY_CLAIM_TEXT[row.claim],
             _status_text(row, rows),
         ]
         lines.append("| " + " | ".join(cells) + " |")
@@ -730,14 +770,15 @@ def _bin_table(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str
         "| Reported probability | Runs | Mean reported | Observed win rate | Bin |",
         "|---|---:|---:|---:|---|",
     ]
-    for i, b in enumerate(rows[row.id]["3"]["bins"]):
+    bins = rows[row.id]["3"]["bins"]
+    for i, (b, verdict) in enumerate(zip(bins, bin_verdicts(row, bins), strict=True)):
         se = observed_se(b)
         if se is None:
             mean = observed = "none"
         else:
             mean = f"{b['reported_sum'] / b['runs']:.3f}"
             observed = f"{b['wins'] / b['runs']:.3f} ± {se:.3f}"
-        cells = [bin_label(i), f"{b['runs']:,}", mean, observed, bin_verdict(b)]
+        cells = [bin_label(i), f"{b['runs']:,}", mean, observed, verdict]
         lines.append("| " + " | ".join(cells) + " |")
     return lines
 
@@ -858,6 +899,13 @@ def render(data: dict[str, Any]) -> str:
         "up to the posterior draws, and the row is calibrated by construction. It checks the "
         "Beta-Binomial implementation, prior included, under a matched prior. It says nothing "
         "about how the default prior behaves on realistic effects.",
+        "- **`conv-5`, default prior Beta(1, 1):** the same 20,000 experiments, with the same "
+        "posterior seeds, analysed with no prior given. It is an illustration with no pass "
+        "claim, so its bins are not judged. It shows that the flat prior's overconfidence hits "
+        "conversion metrics too, not only revenue. The flat prior applies no shrinkage, so when "
+        "true lifts are small compared with the noise, a reported probability overstates the "
+        "chance that the treatment truly wins. The runs that cross 0.95 are partly the lucky "
+        "ones, which is the [winner's curse](agents.md#agent-playbook).",
         "",
         "The rule was posted on [issue #395]"
         "(https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. "

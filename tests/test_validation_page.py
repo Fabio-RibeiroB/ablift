@@ -32,6 +32,7 @@ CALIBRATED = [r for r in CALIBRATED if r.table == 1 or (r.table == 2 and r.metho
 NON_INFERIORITY = [r for r in page.ROWS if r.table == 3]
 MISUSE = [r for r in page.ROWS if r.table == 2 and r.method in {"fixed", "bayesian"}]
 MATCHED = "calibration/conv-5/matched-prior"
+DEFAULT_PRIOR = "calibration/conv-5/default-prior"
 
 
 def _se(p: float, runs: int) -> float:
@@ -54,8 +55,12 @@ def test_page_rows_follow_the_scenario_list_in_order() -> None:
     non_inferiority = [(r.scenario, r.method, r.margin) for r in NON_INFERIORITY]
     assert non_inferiority == [(s, "fixed", m) for s, m in page.NON_INFERIORITY_MARGINS.items()]
     reliability = [(r.id, r.scenario, r.method, r.prior) for r in page.ROWS if r.table == 4]
-    assert reliability == [(MATCHED, "conv-5", "bayesian", page.CONV_TRUTH)]
+    assert reliability == [
+        (MATCHED, "conv-5", "bayesian", page.CONV_TRUTH),
+        (DEFAULT_PRIOR, "conv-5", "bayesian", None),
+    ]
     assert page.ROWS_BY_ID[MATCHED].label == "bayesian, matched prior Beta(200, 3800)"
+    assert page.ROWS_BY_ID[DEFAULT_PRIOR].label == "bayesian, default prior Beta(1, 1)"
     table_rows = re.findall(r"^\| `([\w-]+)` \| ([^|]+) \|", TEXT, re.M)
     assert table_rows == [(r.scenario, r.label) for r in page.ROWS]
     assert sorted(COUNTS) == sorted(r.id for r in page.ROWS)
@@ -89,6 +94,26 @@ def test_every_method_sees_the_same_experiments() -> None:
     first = page.simulate("one-look/conv-5/fixed", 0, runs=200)
     many = page.simulate(f"{page.LOOKS}-looks/conv-5/fixed", 0, runs=200)
     assert first["false_positives"] <= many["false_positives"]
+
+
+def test_both_conv_5_calibration_rows_see_the_same_experiments() -> None:
+    matched, default = page.ROWS_BY_ID[MATCHED], page.ROWS_BY_ID[DEFAULT_PRIOR]
+    assert matched.parts == default.parts == (3,)
+    assert matched.runs == default.runs
+    experiments = page.calibration_experiments(matched, 3, 200)
+    assert page.calibration_experiments(default, 3, 200) == experiments
+    # The truth varies from run to run, so equal lists are not a constant.
+    assert len({(control, treatment) for control, treatment, _ in experiments}) == 200
+
+
+def test_the_matched_prior_changes_the_reported_probabilities() -> None:
+    # Same experiments, so the same runs truly win; only the reported probabilities move.
+    matched = page.simulate(MATCHED, 3, runs=200)
+    default = page.simulate(DEFAULT_PRIOR, 3, runs=200)
+    assert sum(b["wins"] for b in matched["bins"]) == sum(b["wins"] for b in default["bins"])
+    assert [b["reported_sum"] for b in matched["bins"]] != [
+        b["reported_sum"] for b in default["bins"]
+    ]
 
 
 def test_run_counts_match_the_spec() -> None:
@@ -258,6 +283,27 @@ def test_a_row_misses_its_claim_exactly_in_the_bins_outside() -> None:
     bins = [*bins[:13], _bin(400, 0.995, 0.9)]
     (miss,) = page.calibration_misses(bins)
     assert "0.99–1.00" in miss
+
+
+def test_an_illustration_row_is_never_judged() -> None:
+    # Every bin is far from its mean reported probability, so a judged row misses in all 14.
+    bins = [_bin(1_000, 0.95, 0.5)] * 14
+    counts = {"3": {"runs": 14_000, "bins": bins}}
+    default, matched = page.ROWS_BY_ID[DEFAULT_PRIOR], page.ROWS_BY_ID[MATCHED]
+    assert page.claim_misses(default, {DEFAULT_PRIOR: counts}) == []
+    assert page.bin_verdicts(default, bins) == ["not judged"] * 14
+    assert len(page.claim_misses(matched, {MATCHED: counts})) == 14
+    assert page.bin_verdicts(matched, bins) == ["outside"] * 14
+
+
+def test_the_page_marks_the_default_prior_row_as_an_illustration() -> None:
+    row = page.ROWS_BY_ID[DEFAULT_PRIOR]
+    (summary,) = re.findall(rf"^\| `conv-5` \| {re.escape(row.label)} \|.*$", TEXT, re.M)
+    assert "none (illustration)" in summary
+    assert "reported only" in summary
+    section = TEXT.split(f"`conv-5`, {row.label}:", 1)[1].split("\n\n", 2)[1]
+    verdicts = re.findall(r"^\| \d\.\d\d–.* \| ([^|]+) \|$", section, re.M)
+    assert verdicts == ["not judged"] * 14
 
 
 def test_matched_prior_truth_rates_follow_beta_200_3800() -> None:
