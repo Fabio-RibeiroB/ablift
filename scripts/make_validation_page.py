@@ -753,7 +753,7 @@ def observed_se(b: dict[str, Any]) -> float | None:
 
 # The bin rule of each judging reliability claim: the bin sum the observed win rate is
 # compared with, the floor under 3 SE, and how a miss reads. "model_check" is the rule posted
-# on #395 and decides a revenue row's status. "corrected" is the same rule against the
+# on #395 and decides the multiplicative revenue rows' status. "corrected" is the same rule against the
 # baseline corrected after the first run, which the page reports beside the posted one. It
 # decides the additive-lift row's status, whose rule was posted on #434 before its run.
 BIN_RULES = {
@@ -1095,11 +1095,14 @@ def render(data: dict[str, Any]) -> str:
         f"{top_observed:.0%} of the time. The default prior is flat, so it does not pull a noisy "
         "estimate toward zero. Use an informative prior (`--prior-beta`, `--prior-nig`) or a "
         "stricter `bayes_prob_beats_control`.",
-        "- **On skewed revenue at 5,000 per arm, the model adds little error.** With an "
-        f"additive lift, the revenue row {additive_verdict}: the observed win rate is at most "
-        f"{additive_gap:.3f} from the corrected baseline. On the same experiments with a "
-        f"multiplicative lift the gap reaches {wide_gap:.3f}, mostly because scaling the "
-        "treatment also scales its SD. Smaller arms were not checked, and there the model's "
+        "- **On skewed revenue at 5,000 per arm, the model's error is small but not ruled "
+        f"out.** With an additive lift, the revenue row {additive_verdict}, and the observed "
+        f"win rate is at most {additive_gap:.3f} from the corrected baseline. That is just "
+        f"above the {MODEL_ERROR_FLOOR} floor, and in the middle bins the rule allows 3 SE, "
+        f"more than {MODEL_ERROR_FLOOR}, so it cannot rule out a model error of about "
+        f"{MODEL_ERROR_FLOOR} there. On the same experiments with a multiplicative lift the "
+        f"gap reaches {wide_gap:.3f}, mostly because scaling the treatment also scales its "
+        "SD. Smaller arms were not checked, and there the model's "
         "approximation on heavy-tailed revenue is expected to be weaker. The flat prior's overconfidence "
         "remains, so do not read a probability a few points past the threshold as a clear "
         "win.",
@@ -1171,8 +1174,8 @@ def render(data: dict[str, Any]) -> str:
         "treatment by `1 + r` also scales its SD, and the baseline does not model that. At "
         "τ = 5% the SD moves by about 5%, so the second source is small. At τ = 25% it is "
         "large, so that row's gap does not measure the revenue model alone. The additive row "
-        "removes the second source, so its gap is the cost of the Normal-Inverse-Gamma model "
-        "on this revenue, at 5,000 per arm.",
+        "removes the second source, so its gap is the cost of the Normal model on this revenue, "
+        "at 5,000 per arm.",
         "",
         "The rules were posted on [issue #395]"
         "(https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. "
@@ -1251,7 +1254,9 @@ def render(data: dict[str, Any]) -> str:
         "the true posterior in the end bins. The corrected baseline divides the difference in "
         "means by the true control mean, so its `σ` does not move with the estimate. The page "
         "reports the corrected baseline beside the posted one, but a rule changed after seeing "
-        "the data does not decide a row's status. Against the posted baseline, "
+        "the data does not decide a row's status. The additive row's rule named the corrected "
+        "baseline before that row's run, so it decides that row's status. Against the posted "
+        "baseline, "
         f"{_revenue_result(rows, 'model_check')}. Against the corrected baseline, "
         f"{_revenue_result(rows, 'corrected')}.",
         "",

@@ -461,7 +461,7 @@ def test_the_baseline_is_the_true_posterior_on_normal_arms() -> None:
             assert abs((r[in_bin] > 0).mean() - b) <= 4 * math.sqrt(b * (1 - b) / in_bin.sum())
 
 
-def test_revenue_lifts_have_sd_tau_and_both_rows_share_u() -> None:
+def test_revenue_lifts_have_sd_tau_and_both_multiplicative_rows_share_u() -> None:
     n = 2_000
     low = page.revenue_experiments(page.ROWS_BY_ID[REVENUE_5], 3, n)
     wide = page.revenue_experiments(page.ROWS_BY_ID[REVENUE_25], 3, n)
