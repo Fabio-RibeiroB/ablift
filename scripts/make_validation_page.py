@@ -6,9 +6,10 @@ in-process. The simulated experiments depend only on the scenario and the part,
 same experiments (a row with fewer runs uses the first ones), and adding or changing a row
 never moves another row's numbers. Part 0 is the null set (no effect) and part 1 the effect
 set (the treatment multiplied by 1.05). Non-inferiority rows add part 2, the margin set (the
-treatment multiplied by 1 - margin). Bayesian posterior draws have their own seed per run,
-``SeedSequence([BASE, crc32("posterior/" + scenario), part, run])``, so they never consume the
-data stream.
+treatment multiplied by 1 - margin). The reliability table adds part 3, the calibration set
+(each run draws its true parameters, then its data). Bayesian posterior draws have their own seed
+per run, ``SeedSequence([BASE, crc32("posterior/" + scenario), part, run])``, so they never
+consume the data stream.
 
 The page ends with the counts as JSON in an HTML comment. ``tests/test_validation_page.py``
 re-renders the page from it, checks the claims against it, and (slow) regenerates every
@@ -20,6 +21,7 @@ re-renders the page from it, checks the claims against it, and (slow) regenerate
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
 import os
@@ -29,6 +31,7 @@ from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import NormalDist
 from typing import Any
 
 import numpy as np
@@ -38,6 +41,7 @@ from ablift.engine import analyze, parse_payload
 from ablift.frequentist import _frequentist_comparisons
 from ablift.group_sequential import boundaries
 from ablift.models import AnalysisInput, VariantInput
+from ablift.stats import mean_and_var_from_aggregates
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "docs" / "validation.md"
@@ -48,6 +52,16 @@ LOOKS = 20
 BAYES_SAMPLES = 4000
 DATA_START = "<!-- validation-data"
 DATA_END = "-->"
+# The truth of the conversion calibration set: both arms' true rates come from this Beta
+# (alpha, beta), whose mean is 5%. The matched-prior row analyses with the same prior.
+CONV_TRUTH = (200.0, 3800.0)
+# The 14 bins of reported probability, half-open [low, high) with 1.0 in the top bin.
+CALIBRATION_EDGES = (0.0, 0.01, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0)
+# A calibration bin is judged only when it has at least this many runs.
+MIN_JUDGED_RUNS = 100
+# The smallest model error worth acting on: a revenue bin passes within max(3 SE, this) of its
+# mean baseline. At 0.95 it means 7% wrong calls instead of 5%.
+MODEL_ERROR_FLOOR = 0.02
 
 # --- Scenarios ------------------------------------------------------------------------------
 
@@ -149,16 +163,21 @@ SCENARIOS: dict[str, Scenario] = {
 @dataclass(frozen=True)
 class Row:
     id: str
-    table: int  # 1: one planned look; 2: 20 equal looks; 3: non-inferiority at one look
+    # 1: one planned look; 2: 20 equal looks; 3: non-inferiority at one look; 4: reliability
+    table: int
     scenario: str
     method: str  # fixed, sequential, bayesian, group-sequential
     runs: int
     # 0: null set (false positives, or non-inferiority power), 1: effect set (coverage),
-    # 2: margin set (non-inferiority passes at a true lift of -margin)
+    # 2: margin set (non-inferiority passes at a true lift of -margin),
+    # 3: calibration set (true parameters drawn per run)
     parts: tuple[int, ...]
-    claim: str  # "calibrated", "misuse", "non_inferiority" or "none"
+    # "calibrated", "misuse", "non_inferiority", "calibration", "model_check" or "none"
+    claim: str
     label: str
     margin: float | None = None  # relative non-inferiority margin, table 3 only
+    prior: tuple[float, float] | None = None  # Beta(alpha, beta) analysis prior, table 4 only
+    lift_sd: float | None = None  # SD of the true relative lift, table 4 revenue rows only
 
 
 ONE_LOOK_METHODS = ("fixed", "sequential", "bayesian")
@@ -215,6 +234,45 @@ def _rows() -> list[Row]:
                 "non_inferiority",
                 f"fixed, margin {margin:.0%}",
                 margin,
+            )
+        )
+    rows.append(
+        Row(
+            "calibration/conv-5/matched-prior",
+            4,
+            "conv-5",
+            "bayesian",
+            20_000,
+            (3,),
+            "calibration",
+            f"bayesian, matched prior Beta({CONV_TRUTH[0]:.0f}, {CONV_TRUTH[1]:.0f})",
+            prior=CONV_TRUTH,
+        )
+    )
+    rows.append(
+        Row(
+            "calibration/conv-5/default-prior",
+            4,
+            "conv-5",
+            "bayesian",
+            20_000,
+            (3,),
+            "none",
+            "bayesian, default prior Beta(1, 1)",
+        )
+    )
+    for name, lift_sd in (("lift-sd-5", 0.05), ("lift-sd-25", 0.25)):
+        rows.append(
+            Row(
+                f"calibration/revenue-heavy/{name}",
+                4,
+                "revenue-heavy",
+                "bayesian",
+                20_000,
+                (3,),
+                "model_check",
+                f"bayesian, lifts ~ N(0, {lift_sd:.0%})",
+                lift_sd=lift_sd,
             )
         )
     return rows
@@ -362,6 +420,109 @@ def _non_inferiority_counts(row: Row, part: int, runs: int) -> dict[str, int]:
     return counts
 
 
+def calibration_experiments(
+    row: Row, part: int, runs: int
+) -> list[tuple[float, float, tuple[int, int]]]:
+    """The row's simulated experiments: per run, the (control, treatment) true rates drawn
+    from CONV_TRUTH and the (control, treatment) conversions. The row's prior plays no part,
+    so every row of the scenario sees the same experiments."""
+    sc = SCENARIOS[row.scenario]
+    rng = np.random.default_rng(seed_sequence(row.scenario, part))
+    experiments = []
+    for _ in range(runs):
+        control, treatment = draw_conv_truth(rng)
+        x_c, x_t = rng.binomial([sc.n_control, sc.n_treatment], [control, treatment])
+        experiments.append((control, treatment, (int(x_c), int(x_t))))
+    return experiments
+
+
+def revenue_experiments(row: Row, part: int, runs: int) -> list[tuple[float, list[dict[str, Any]]]]:
+    """The revenue row's simulated experiments: per run, the true relative lift r and the
+    (control, treatment) arm summaries. Each run draws a standard normal u and sets
+    r = lift_sd * u before drawing its data, so rows with different lift SDs see the same
+    control data and the same u."""
+    sc = SCENARIOS[row.scenario]
+    assert row.lift_sd is not None
+    rng = np.random.default_rng(seed_sequence(row.scenario, part))
+    experiments = []
+    for _ in range(runs):
+        r = row.lift_sd * float(rng.standard_normal())
+        arms = [
+            _arm(
+                name, _look_sums(_draw_heavy_revenue(rng, n, lift), [n], sc.metric), 0, n, sc.metric
+            )
+            for name, n, lift in (("control", sc.n_control, 1.0), ("B", sc.n_treatment, 1.0 + r))
+        ]
+        experiments.append((r, arms))
+    return experiments
+
+
+def _calibration_runs(
+    row: Row, part: int, runs: int
+) -> list[tuple[bool, list[dict[str, Any]], tuple[float, float] | None]]:
+    """Per run: whether the treatment truly wins, the arm summaries, and the (corrected,
+    posted) baselines (None for conversion rows)."""
+    if row.lift_sd is None:
+        sc = SCENARIOS[row.scenario]
+        names, sizes = ("control", "B"), (sc.n_control, sc.n_treatment)
+        return [
+            (
+                truly_wins(control, treatment),
+                [
+                    {"name": name, "visitors": n, "conversions": x}
+                    for name, n, x in zip(names, sizes, conversions, strict=True)
+                ],
+                None,
+            )
+            for control, treatment, conversions in calibration_experiments(row, part, runs)
+        ]
+    lift_sd, control_mean = row.lift_sd, SCENARIOS[row.scenario].control_mean
+    return [
+        (
+            r > 0,
+            [control, treatment],
+            (
+                baseline(*relative_z_and_se(control, treatment, control_mean), lift_sd),
+                baseline(*posted_relative_z_and_se(control, treatment), lift_sd),
+            ),
+        )
+        for r, (control, treatment) in revenue_experiments(row, part, runs)
+    ]
+
+
+def _calibration_counts(row: Row, part: int, runs: int) -> dict[str, Any]:
+    """Each run's reported ``probability_beats_control``, binned, with whether it truly won.
+
+    ``reported_sum`` is the sum of k / BAYES_SAMPLES, exact at 5 decimals. Revenue rows add
+    ``baseline_sum`` and ``posted_baseline_sum``, rounded to 6 decimals, which replay only up
+    to float summation error.
+    """
+    sc = SCENARIOS[row.scenario]
+    reported_k = [0] * (len(CALIBRATION_EDGES) - 1)
+    baselines = [[0.0, 0.0] for _ in reported_k]
+    bins = [{"runs": 0, "wins": 0} for _ in reported_k]
+    for run, (wins, arms, base) in enumerate(_calibration_runs(row, part, runs)):
+        payload = _payload(sc, row.method, arms, posterior_seed(row.scenario, part, run), None)
+        if row.prior is not None:
+            alpha, beta = row.prior
+            payload["priors"] = {"beta": {"alpha_prior": alpha, "beta_prior": beta}}
+        (comp,) = analyze(parse_payload(payload)).comparisons
+        assert comp.probability_beats_control is not None
+        i = calibration_bin(comp.probability_beats_control)
+        bins[i]["runs"] += 1
+        bins[i]["wins"] += wins
+        reported_k[i] += round(comp.probability_beats_control * BAYES_SAMPLES)
+        if base is not None:
+            baselines[i][0] += base[0]
+            baselines[i][1] += base[1]
+    for b, k, (base_sum, posted_sum) in zip(bins, reported_k, baselines, strict=True):
+        b["reported_sum"] = round(k / BAYES_SAMPLES, 5)
+        if row.lift_sd is not None:
+            b["baseline_sum"] = round(base_sum, 6)
+            b["posted_baseline_sum"] = round(posted_sum, 6)
+    return {"runs": runs, "bins": bins}
+
+
 def _excludes(ci: tuple[float | None, float | None], truth: float) -> bool:
     """Whether the interval excludes the truth. A ``null`` bound excludes nothing on its side."""
     low, high = ci
@@ -371,7 +532,7 @@ def _excludes(ci: tuple[float | None, float | None], truth: float) -> bool:
 # --- One (row, part) ------------------------------------------------------------------------
 
 
-def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
+def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, Any]:
     """Run one (row, part) and return its counts.
 
     Part 0 counts runs with a false positive at any look. Part 1 counts, for the absolute and
@@ -383,6 +544,8 @@ def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
     row = ROWS_BY_ID[row_id]
     if row.table == 3:
         return _non_inferiority_counts(row, part, row.runs if runs is None else runs)
+    if row.table == 4:
+        return _calibration_counts(row, part, row.runs if runs is None else runs)
     sc = SCENARIOS[row.scenario]
     rng = np.random.default_rng(seed_sequence(row.scenario, part))
     lift = LIFT if part == 1 else 1.0
@@ -399,7 +562,7 @@ def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
     # ablift reports no relative interval for group-sequential, so there is none to check.
     kinds = ("abs",) if row.method == "group-sequential" else ("abs", "rel")
     runs = row.runs if runs is None else runs
-    counts = {"runs": runs}
+    counts: dict[str, Any] = {"runs": runs}
     if part == 0:
         counts["false_positives"] = 0
     else:
@@ -437,7 +600,7 @@ def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
     return counts
 
 
-def _timed(task: tuple[str, int]) -> tuple[str, int, dict[str, int], float]:
+def _timed(task: tuple[str, int]) -> tuple[str, int, dict[str, Any], float]:
     start = time.process_time()
     counts = simulate(*task)
     return task[0], task[1], counts, time.process_time() - start
@@ -445,6 +608,10 @@ def _timed(task: tuple[str, int]) -> tuple[str, int, dict[str, int], float]:
 
 def _cost(task: tuple[str, int]) -> float:
     row = ROWS_BY_ID[task[0]]
+    if row.table == 4:
+        # One Bayesian call per run on drawn counts: measured at about the cost of a one-look
+        # Bayesian run (0.62 ms against 0.66 ms, and 0.23 ms for fixed).
+        return row.runs * 4.0
     per_call = 4.0 if row.method == "bayesian" else 1.0
     return row.runs * (LOOKS if row.table == 2 else 1) * per_call
 
@@ -464,7 +631,7 @@ def run_all(jobs: int) -> dict[str, Any]:
     cpu = time.process_time() - cpu
     if jobs > 1:
         cpu += sum(task_cpu for *_, task_cpu in done)
-    results: dict[str, dict[str, dict[str, int]]] = {r.id: {} for r in ROWS}
+    results: dict[str, dict[str, dict[str, Any]]] = {r.id: {} for r in ROWS}
     for row_id, part, counts, _ in done:
         results[row_id][str(part)] = counts
     return {
@@ -490,9 +657,144 @@ def mc_se(p: float, runs: int) -> float:
     return math.sqrt(p * (1.0 - p) / runs)
 
 
-def claim_misses(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+def draw_conv_truth(rng: np.random.Generator) -> tuple[float, float]:
+    """One calibration run's true conversion rates, (control, treatment), from CONV_TRUTH."""
+    control, treatment = rng.beta(*CONV_TRUTH, size=2)
+    return float(control), float(treatment)
+
+
+def truly_wins(control: float, treatment: float) -> bool:
+    return treatment > control
+
+
+def _mean_and_var(arm: dict[str, Any]) -> tuple[float, float]:
+    return mean_and_var_from_aggregates(
+        arm["visitors"], arm["revenue_sum"], arm["revenue_sum_squares"]
+    )
+
+
+def posted_relative_z_and_se(
+    control: dict[str, Any], treatment: dict[str, Any]
+) -> tuple[float, float]:
+    """z and sigma for the baseline as posted on #395: the relative estimate
+    rel = m_t / m_c - 1, its delta-method SE
+    sigma = (1 + rel) * sqrt(v_t / (n_t m_t^2) + v_c / (n_c m_c^2)), and z = rel / sigma."""
+    (m_c, v_c), (m_t, v_t) = _mean_and_var(control), _mean_and_var(treatment)
+    rel = m_t / m_c - 1.0
+    sigma = (1.0 + rel) * math.sqrt(
+        v_t / (treatment["visitors"] * m_t * m_t) + v_c / (control["visitors"] * m_c * m_c)
+    )
+    return rel / sigma, sigma
+
+
+def relative_z_and_se(
+    control: dict[str, Any], treatment: dict[str, Any], control_mean: float
+) -> tuple[float, float]:
+    """z and sigma for the corrected baseline, from two revenue arm summaries.
+
+    The difference d = m_t - m_c is Normal with mean control_mean * r and SE
+    se = sqrt(s_t^2 / n_t + s_c^2 / n_c), so the relative estimate d / control_mean has SE
+    sigma = se / control_mean, and z = d / se. The true control mean makes the likelihood exact
+    in r. The delta-method SE of m_t / m_c - 1 moves with the noise in m_c, which moves with d,
+    and on exactly Normal arms puts the baseline about 0.15 off in the end bins.
+    """
+    (m_c, v_c), (m_t, v_t) = _mean_and_var(control), _mean_and_var(treatment)
+    se = math.sqrt(v_t / treatment["visitors"] + v_c / control["visitors"])
+    return (m_t - m_c) / se, se / control_mean
+
+
+def baseline(z: float, sigma: float, tau: float) -> float:
+    """P(r > 0) under a correctly specified model: an estimate z * sigma ~ N(r, sigma^2) and
+    the true lift distribution r ~ N(0, tau^2) as the prior."""
+    return NormalDist().cdf(z * tau / math.sqrt(tau * tau + sigma * sigma))
+
+
+_EDGES_K = [round(e * BAYES_SAMPLES) for e in CALIBRATION_EDGES]
+
+
+def calibration_bin(p: float) -> int:
+    """The index of the bin that holds a reported probability.
+
+    ablift reports ``probability_beats_control`` as k / BAYES_SAMPLES, so the bin is found on
+    the integer k, which makes the edges exact.
+    """
+    k = round(p * BAYES_SAMPLES)
+    return min(bisect.bisect_right(_EDGES_K, k) - 1, len(_EDGES_K) - 2)
+
+
+def bin_label(i: int) -> str:
+    return f"{CALIBRATION_EDGES[i]:.2f}–{CALIBRATION_EDGES[i + 1]:.2f}"
+
+
+def observed_se(b: dict[str, Any]) -> float | None:
+    """The Monte Carlo SE of a bin's observed win rate; None for an empty bin."""
+    return mc_se(b["wins"] / b["runs"], b["runs"]) if b["runs"] else None
+
+
+# The bin rule of each judging reliability claim: the bin sum the observed win rate is
+# compared with, the floor under 3 SE, and how a miss reads. "model_check" is the rule posted
+# on #395 and decides a revenue row's status. "corrected" is the same rule against the
+# baseline corrected after the first run, which the page reports beside it.
+BIN_RULES = {
+    "calibration": ("reported_sum", 0.0, "more than 3 SE from the mean reported"),
+    "model_check": (
+        "posted_baseline_sum",
+        MODEL_ERROR_FLOOR,
+        f"more than max(3 SE, {MODEL_ERROR_FLOOR}) from the mean posted baseline",
+    ),
+    "corrected": (
+        "baseline_sum",
+        MODEL_ERROR_FLOOR,
+        f"more than max(3 SE, {MODEL_ERROR_FLOOR}) from the mean corrected baseline",
+    ),
+}
+
+
+def bin_verdict(b: dict[str, Any], claim: str = "calibration") -> str:
+    """'not judged' below MIN_JUDGED_RUNS runs, else whether the observed win rate is within
+    max(3 Monte Carlo SEs, the claim's floor) of the bin's mean target m (the reported
+    probability, or the baseline), with the SE taken at m."""
+    if b["runs"] < MIN_JUDGED_RUNS:
+        return "not judged"
+    key, floor, _ = BIN_RULES[claim]
+    m = b[key] / b["runs"]
+    gap = abs(b["wins"] / b["runs"] - m)
+    return "within" if gap <= max(3 * mc_se(m, b["runs"]), floor) else "outside"
+
+
+# The Claim cell of each reliability row, by its claim. Only claims in BIN_RULES judge bins.
+RELIABILITY_CLAIM_TEXT = {
+    "calibration": "observed within 3 SE of the mean reported in every judged bin",
+    "model_check": (
+        f"observed within max(3 SE, {MODEL_ERROR_FLOOR}) of the mean posted baseline in every "
+        "judged bin"
+    ),
+    "none": "none (illustration)",
+}
+
+
+def bin_verdicts(row: Row, bins: list[dict[str, Any]]) -> list[str]:
+    """Each bin's verdict under the row's claim; a row with no claim judges no bin."""
+    if row.claim not in BIN_RULES:
+        return ["not judged"] * len(bins)
+    return [bin_verdict(b, row.claim) for b in bins]
+
+
+def calibration_misses(bins: list[dict[str, Any]], claim: str = "calibration") -> list[str]:
+    return [
+        f"bin {bin_label(i)} observed win rate {BIN_RULES[claim][2]}"
+        for i, b in enumerate(bins)
+        if bin_verdict(b, claim) == "outside"
+    ]
+
+
+def claim_misses(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     """The claimed bounds this row misses; empty when it meets them or claims nothing."""
+    if row.claim == "none":
+        return []
     counts = rows[row.id]
+    if row.claim in BIN_RULES:
+        return calibration_misses(counts["3"]["bins"], row.claim)
     misses = []
     if row.claim == "non_inferiority":
         at_margin = counts["2"]
@@ -525,7 +827,7 @@ def _cell(count: int, runs: int) -> str:
     return f"{count:,} ({100 * p:.1f}% ± {100 * mc_se(p, runs):.1f})"
 
 
-def _status_text(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> str:
+def _status_text(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> str:
     if row.claim == "none":
         return "reported only"
     if claim_misses(row, rows):
@@ -533,7 +835,7 @@ def _status_text(row: Row, rows: dict[str, dict[str, dict[str, int]]]) -> str:
     return "inflated, as expected" if row.claim == "misuse" else "meets claim"
 
 
-def _table(table: int, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+def _table(table: int, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     lines = [
         "| Scenario | Method | Runs per set | False positives (null set) "
         "| Absolute coverage (effect set) | Relative coverage (effect set) | No finite bound "
@@ -564,7 +866,7 @@ def _table(table: int, rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
     return lines
 
 
-def _non_inferiority_table(rows: dict[str, dict[str, dict[str, int]]]) -> list[str]:
+def _non_inferiority_table(rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     lines = [
         "| Scenario | Method | Runs per set | Non-inferior at a true lift of -margin "
         "| Non-inferior at a true lift of 0 (power) | Status |",
@@ -584,10 +886,79 @@ def _non_inferiority_table(rows: dict[str, dict[str, dict[str, int]]]) -> list[s
     return lines
 
 
+def _reliability_table(rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
+    lines = [
+        "| Scenario | Method | Runs | Claim | Status |",
+        "|---|---|---:|---|---|",
+    ]
+    for row in (r for r in ROWS if r.table == 4):
+        cells = [
+            f"`{row.scenario}`",
+            row.label,
+            f"{rows[row.id]['3']['runs']:,}",
+            RELIABILITY_CLAIM_TEXT[row.claim],
+            _status_text(row, rows),
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
+def _bin_table(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
+    has_baseline = row.lift_sd is not None
+    lines = [
+        f"`{row.scenario}`, {row.label}:",
+        "",
+        "| Reported probability | Runs | Mean reported "
+        + ("| Baseline (posted) | Baseline (corrected) " if has_baseline else "")
+        + "| Observed win rate | Bin |",
+        "|---|---:|---:|" + ("---:|---:|" if has_baseline else "") + "---:|---|",
+    ]
+    bins = rows[row.id]["3"]["bins"]
+    for i, (b, verdict) in enumerate(zip(bins, bin_verdicts(row, bins), strict=True)):
+        se = observed_se(b)
+        means = ["reported_sum"]
+        if has_baseline:
+            means += ["posted_baseline_sum", "baseline_sum"]
+        if se is None:
+            cells = ["none"] * (len(means) + 1)
+        else:
+            cells = [f"{b[key] / b['runs']:.3f}" for key in means]
+            cells.append(f"{b['wins'] / b['runs']:.3f} ± {se:.3f}")
+        lines.append("| " + " | ".join([bin_label(i), f"{b['runs']:,}", *cells, verdict]) + " |")
+    return lines
+
+
+def _revenue_result(rows: dict[str, dict[str, dict[str, Any]]], claim: str) -> str:
+    """How each revenue row fares under one baseline's rule, as a clause."""
+    parts = []
+    for row in (r for r in ROWS if r.claim == "model_check"):
+        bins = rows[row.id]["3"]["bins"]
+        judged = sum(bin_verdict(b, claim) != "not judged" for b in bins)
+        misses = len(calibration_misses(bins, claim))
+        name = f"the {row.lift_sd:.0%} row"
+        parts.append(
+            f"{name} misses in {misses} of {judged} judged bins"
+            if misses
+            else f"{name} is within in all {judged} judged bins"
+        )
+    return " and ".join(parts)
+
+
 def render(data: dict[str, Any]) -> str:
     rows = data["rows"]
     rt = data["runtime"]
     approximate = [(r.id, claim_misses(r, rows)) for r in ROWS if claim_misses(r, rows)]
+    matched = rows["calibration/conv-5/matched-prior"]["3"]["bins"]
+    matched_verdicts = [bin_verdict(b) for b in matched]
+    matched_judged = sum(v != "not judged" for v in matched_verdicts)
+    matched_within = matched_verdicts.count("within")
+    top = rows["calibration/revenue-heavy/lift-sd-5"]["3"]["bins"][CALIBRATION_EDGES.index(0.95)]
+    top_reported, top_observed = top["reported_sum"] / top["runs"], top["wins"] / top["runs"]
+    wide_gap = max(
+        abs(b["wins"] - b["baseline_sum"]) / b["runs"]
+        for b in rows["calibration/revenue-heavy/lift-sd-25"]["3"]["bins"]
+        if b["runs"] >= MIN_JUDGED_RUNS
+    )
     scenario_lines = [f"- `{s.id}`: {s.description}" for s in SCENARIOS.values()]
     lines = [
         "# Validation",
@@ -677,6 +1048,109 @@ def render(data: dict[str, Any]) -> str:
         "",
         *_non_inferiority_table(rows),
         "",
+        "## Reliability of the probability of beating control",
+        "",
+        "A Bayesian analysis reports `probability_beats_control`, and `--recommend` ships when "
+        "it reaches `bayes_prob_beats_control` (`--prob-threshold`, 0.95 by default). The "
+        "simulations in this section show how far to trust that number:",
+        "",
+        "- **The Beta-Binomial code is correct, prior included.** With a prior that matches how "
+        "the true rates vary, the observed win rate matches the reported probability in "
+        f"{matched_within} of {matched_judged} judged bins. A gap on your data comes from the "
+        "prior or the model, not from the computation.",
+        "- **With the default prior and small lifts, a reported probability is overconfident.** "
+        f"On realistic revenue lifts, a reported {top_reported:.2f} truly wins about "
+        f"{top_observed:.0%} of the time. The default prior is flat, so it does not pull a noisy "
+        "estimate toward zero. Use an informative prior (`--prior-beta`, `--prior-nig`) or a "
+        "stricter `bayes_prob_beats_control`.",
+        "- **On skewed revenue, treat the probability as approximate.** Both revenue rows miss "
+        "their rule. Even against the corrected baseline, the observed win rate is up to "
+        f"{wide_gap:.2f} off in the 25% row, and part of that gap comes from how this "
+        "simulation applies the lift. Do not read a probability a few points past the "
+        "threshold as a clear win.",
+        "",
+        "A reliable probability means what it says. Of the runs reported at about 0.9, about "
+        "90% should have a treatment that truly beats control.",
+        "",
+        "Each run draws its own true parameters, simulates both arms, and is analysed once with "
+        f"`--method bayesian` and `samples={BAYES_SAMPLES}`. Each row runs 20,000 experiments. "
+        "The runs are grouped into 14 bins of reported probability: 0.1 wide from 0.1 to 0.9, "
+        "with each end split at the decision threshold, so 0.90–0.95, 0.95–0.99 and 0.99–1.00 "
+        "at the top and 0.00–0.01, 0.01–0.05 and 0.05–0.10 at the bottom. Each bin is "
+        "half-open, `[low, high)`, and 1.0 is in the top bin. Each bin shows its runs, the "
+        "mean reported probability, and the observed win rate with one Monte Carlo SE.",
+        "",
+        f"- **`conv-5`, matched prior Beta({CONV_TRUTH[0]:.0f}, {CONV_TRUTH[1]:.0f}):** both "
+        f"arms' true conversion rates are drawn from Beta({CONV_TRUTH[0]:.0f}, "
+        f"{CONV_TRUTH[1]:.0f}), whose mean is 5%, with 10,000 visitors per arm. The treatment "
+        "truly wins when its true rate is above control's. The analysis passes the same prior "
+        "through `priors.beta`, so the reported probability is the exact posterior probability "
+        "up to the posterior draws, and the row is calibrated by construction. It checks the "
+        "Beta-Binomial implementation, prior included, under a matched prior. It says nothing "
+        "about how the default prior behaves on realistic effects.",
+        "- **`conv-5`, default prior Beta(1, 1):** the same 20,000 experiments, with the same "
+        "posterior seeds, analysed with no prior given. It is an illustration with no pass "
+        "claim, so its bins are not judged. It shows that the flat prior's overconfidence hits "
+        "conversion metrics too, not only revenue. The flat prior applies no shrinkage. Here "
+        "the true differences average about 1.6 standard errors, and the matched prior pulls "
+        "each estimate about 29% toward zero, so a flat-prior probability still overstates the "
+        "chance that the treatment truly wins. The gap grows as true lifts shrink compared "
+        "with the noise. The runs that cross 0.95 are partly the lucky ones, which is the "
+        "[winner's curse](agents.md#agent-playbook).",
+        "- **`revenue-heavy`, lifts ~ N(0, 5%):** each run draws a true relative lift `r` "
+        "from N(0, 0.05²) and multiplies every treatment revenue value by `1 + r`, with 5,000 "
+        "visitors per arm. The treatment truly wins when `r` is above 0. The analysis uses the "
+        "default reference prior. Lifts of a few percent are realistic, and the relative SE "
+        "here is about 19%, so the true lift is small compared with the noise.",
+        "- **`revenue-heavy`, lifts ~ N(0, 25%):** the same draws with wider lifts, so "
+        "the top and bottom bins fill up. Each run draws a standard normal `u` and sets "
+        "`r = τu`, so both revenue rows see the same control data and the same `u`, scaled to "
+        "their τ.",
+        "",
+        "Each revenue bin also shows two **baselines**, the mean probability that a correctly "
+        "specified model would report. That model has a Normal likelihood for the run's "
+        "relative estimate and the true lift distribution N(0, τ²) as its prior, so it reports "
+        "`Φ(z · τ / sqrt(τ² + σ²))`. The two baselines differ in `z` and `σ`, and both come from "
+        "the arms' sums, not from the reported probability, which can be exactly 0 or 1.",
+        "",
+        "- **Posted baseline:** the baseline in the rules posted before any run. It takes the "
+        "relative estimate `rel = mean_t / mean_c - 1`, its delta-method SE "
+        "`σ = (1 + rel) · sqrt(s_t² / (n_t · mean_t²) + s_c² / (n_c · mean_c²))`, and "
+        "`z = rel / σ`. A row's status and each bin's verdict use this baseline.",
+        "- **Corrected baseline:** changed after the first run, because the posted baseline is "
+        "wrong even on exactly Normal arms ([details](#appendix-changes-after-the-first-run)). "
+        "It takes `z = (mean_t - mean_c) / se` with `se = sqrt(s_t² / n_t + s_c² / n_c)`, and "
+        "`σ = se / μ_c`, with `μ_c` the true control mean. It is exact on Normal arms whose SD "
+        "does not change with the lift.",
+        "",
+        "The gap between the mean reported probability and the corrected baseline is the cost "
+        "of the flat prior. The gap between the corrected baseline and the observed win rate is "
+        "model error that ablift and the baseline share, because both read the same `z`. It has "
+        "two sources. Skewed, zero-inflated revenue is one, because a large buyer raises both "
+        "an arm's mean and its SE. This design is the other. Multiplying the treatment by "
+        "`1 + r` also scales its SD, and the baseline does not model that. At τ = 5% the SD "
+        "moves by about 5%, so the second source is small. At τ = 25% it is large, so that "
+        "row's gap does not measure the revenue model alone, and an additive-lift row is "
+        "tracked in [issue #434](https://github.com/ablift/ablift/issues/434).",
+        "",
+        "The rules were posted on [issue #395]"
+        "(https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. "
+        f"Only bins with at least {MIN_JUDGED_RUNS} runs are judged. For the matched-prior "
+        "row, the observed win rate in each judged bin must be within three Monte Carlo SEs of "
+        "the bin's mean reported probability `m`, with the SE taken at `m`: "
+        "`sqrt(m(1 - m) / runs)`. Across 14 bins, a correct implementation misses about 5% of "
+        "the time. For both revenue rows, the observed win rate in each judged bin must be "
+        f"within `max(3 SE, {MODEL_ERROR_FLOOR})` of the bin's mean posted baseline `b`, with "
+        f"the SE taken at `b`. The {MODEL_ERROR_FLOOR} floor is the smallest model error worth "
+        "acting on. At 0.95 it means 7% wrong calls instead of 5%, which is 40% more. No row "
+        "is judged on the gap between the reported probability and the observed win rate. A "
+        "row that misses its rule in any bin is marked **approximate**.",
+        "",
+        *_reliability_table(rows),
+        "",
+        f"Against the corrected baseline, {_revenue_result(rows, 'corrected')}.",
+        "",
+        *(line for r in ROWS if r.table == 4 for line in [*_bin_table(r, rows), ""]),
         "## What each method claims",
         "",
         "A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, "
@@ -724,6 +1198,24 @@ def render(data: dict[str, Any]) -> str:
             "",
         ]
     lines += [
+        "## Appendix: changes after the first run",
+        "",
+        "**The revenue baseline's `σ`.** The rules defined `σ` as the delta-method SE of "
+        "`rel = mean_t / mean_c - 1`, with `z = rel / σ`. That baseline is wrong even on "
+        "exactly Normal arms. The noise in `mean_c` moves both `rel` and its SE, so the SE "
+        "grows with the estimate. On exactly Normal arms, the posted baseline is about 0.15 off "
+        "the true posterior in the end bins. The corrected baseline divides the difference in "
+        "means by the true control mean, so its `σ` does not move with the estimate. The page "
+        "reports the corrected baseline beside the posted one, but a rule changed after seeing "
+        "the data does not decide a row's status. Against the posted baseline, "
+        f"{_revenue_result(rows, 'model_check')}. Against the corrected baseline, "
+        f"{_revenue_result(rows, 'corrected')}.",
+        "",
+        "**The matched-prior row's false-alarm rate.** The rules said that across 14 bins a "
+        "correct implementation misses about 4% of the time. Simulation puts it at about 5%. "
+        "The two end bins hold only a few expected wins each, so their tails trip more often "
+        "than a normal approximation says.",
+        "",
         "## Regenerate",
         "",
         "<!-- docs-test: skip -->",
@@ -734,8 +1226,9 @@ def render(data: dict[str, Any]) -> str:
         f"The last run took {rt['wall_seconds']} seconds of wall time and {rt['cpu_seconds']} "
         f"CPU-seconds with `--jobs {rt['jobs']}` on a {rt['cpus']}-core machine. The simulated "
         "experiments use `numpy.random.default_rng([BASE, crc32(scenario), part])` with "
-        f"`BASE = {data['base_seed']}` and part 0 for the null set, 1 for the effect set and 2 "
-        "for the margin set, so every method sees the same data and adding a row changes no other row. Each Bayesian "
+        f"`BASE = {data['base_seed']}` and part 0 for the null set, 1 for the effect set, 2 "
+        "for the margin set and 3 for the calibration set, so every method sees the same data "
+        "and adding a row changes no other row. Each Bayesian "
         "run's `random_seed` comes from "
         '`SeedSequence([BASE, crc32("posterior/" + scenario), part, run])`. The counts below '
         "feed the tables and the tests.",
