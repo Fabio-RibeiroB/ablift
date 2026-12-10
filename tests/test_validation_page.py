@@ -35,6 +35,7 @@ MATCHED = "calibration/conv-5/matched-prior"
 DEFAULT_PRIOR = "calibration/conv-5/default-prior"
 REVENUE_5 = "calibration/revenue-heavy/lift-sd-5"
 REVENUE_25 = "calibration/revenue-heavy/lift-sd-25"
+ADDITIVE_25 = "calibration/revenue-heavy/additive-lift-sd-25"
 
 
 def _se(p: float, runs: int) -> float:
@@ -64,11 +65,14 @@ def test_page_rows_follow_the_scenario_list_in_order() -> None:
         (DEFAULT_PRIOR, "conv-5", "bayesian", None, None, "none"),
         (REVENUE_5, "revenue-heavy", "bayesian", None, 0.05, "model_check"),
         (REVENUE_25, "revenue-heavy", "bayesian", None, 0.25, "model_check"),
+        (ADDITIVE_25, "revenue-heavy", "bayesian", None, 0.25, "corrected"),
     ]
+    assert [r.id for r in page.ROWS if r.additive_lift] == [ADDITIVE_25]
     assert page.ROWS_BY_ID[MATCHED].label == "bayesian, matched prior Beta(200, 3800)"
     assert page.ROWS_BY_ID[DEFAULT_PRIOR].label == "bayesian, default prior Beta(1, 1)"
-    assert page.ROWS_BY_ID[REVENUE_5].label == "bayesian, lifts ~ N(0, 5%)"
-    assert page.ROWS_BY_ID[REVENUE_25].label == "bayesian, lifts ~ N(0, 25%)"
+    assert page.ROWS_BY_ID[REVENUE_5].label == "bayesian, multiplicative lifts ~ N(0, 5%)"
+    assert page.ROWS_BY_ID[REVENUE_25].label == "bayesian, multiplicative lifts ~ N(0, 25%)"
+    assert page.ROWS_BY_ID[ADDITIVE_25].label == "bayesian, additive lifts ~ N(0, 25%)"
     table_rows = re.findall(r"^\| `([\w-]+)` \| ([^|]+) \|", TEXT, re.M)
     assert table_rows == [(r.scenario, r.label) for r in page.ROWS]
     assert sorted(COUNTS) == sorted(r.id for r in page.ROWS)
@@ -470,12 +474,33 @@ def test_revenue_lifts_have_sd_tau_and_both_rows_share_u() -> None:
         assert arms_low[0] == arms_wide[0]
 
 
-def test_a_revenue_treatment_truly_wins_exactly_when_r_is_positive() -> None:
-    row = page.ROWS_BY_ID[REVENUE_25]
+@pytest.mark.parametrize("row_id", [REVENUE_25, ADDITIVE_25])
+def test_a_revenue_treatment_truly_wins_exactly_when_r_is_positive(row_id: str) -> None:
+    row = page.ROWS_BY_ID[row_id]
     lifts = [r for r, _ in page.revenue_experiments(row, 3, 200)]
-    counts = page.simulate(REVENUE_25, 3, runs=200)
+    counts = page.simulate(row_id, 3, runs=200)
     assert 0 < sum(r > 0 for r in lifts) < 200
     assert sum(b["wins"] for b in counts["bins"]) == sum(r > 0 for r in lifts)
+
+
+def test_the_additive_row_shifts_the_25_percent_rows_treatment_without_scaling_its_sd() -> None:
+    """Same r, control and untreated treatment draws as the multiplicative 25% row, so the
+    two rows are a paired comparison. Multiplying by 1 + r scales the treatment's mean and SD;
+    adding mu_c * r moves its mean by the same expected amount and leaves its SD."""
+    mu_c = page.SCENARIOS["revenue-heavy"].control_mean
+    n = page.SCENARIOS["revenue-heavy"].n_treatment
+    additive = page.revenue_experiments(page.ROWS_BY_ID[ADDITIVE_25], 3, 50)
+    multiplicative = page.revenue_experiments(page.ROWS_BY_ID[REVENUE_25], 3, 50)
+    for (r_add, (c_add, t_add)), (r_mul, (c_mul, t_mul)) in zip(
+        additive, multiplicative, strict=True
+    ):
+        assert r_add == r_mul
+        assert c_add == c_mul
+        (m_add, v_add), (m_mul, v_mul) = page._mean_and_var(t_add), page._mean_and_var(t_mul)
+        untreated_mean, untreated_var = m_mul / (1 + r_mul), v_mul / (1 + r_mul) ** 2
+        assert m_add == pytest.approx(untreated_mean + mu_c * r_add, rel=1e-9, abs=1e-9)
+        assert v_add == pytest.approx(untreated_var, rel=1e-6)
+        assert t_add["visitors"] == n
 
 
 def _rbin(
@@ -547,10 +572,12 @@ def test_the_status_uses_the_posted_baseline_and_the_corrected_line_its_own() ->
     assert page._status_text(page.ROWS_BY_ID[REVENUE_5], rows) == "**approximate**"
     assert page._status_text(page.ROWS_BY_ID[REVENUE_25], rows) == "meets claim"
     assert page._revenue_result(rows, "corrected") == (
-        "the 5% row is within in all 14 judged bins and the 25% row misses in 2 of 14 judged bins"
+        "the multiplicative 5% row is within in all 14 judged bins and the multiplicative 25% "
+        "row misses in 2 of 14 judged bins"
     )
     assert page._revenue_result(rows, "model_check") == (
-        "the 5% row misses in 1 of 14 judged bins and the 25% row is within in all 14 judged bins"
+        "the multiplicative 5% row misses in 1 of 14 judged bins and the multiplicative 25% "
+        "row is within in all 14 judged bins"
     )
 
 
@@ -562,9 +589,30 @@ def test_the_page_scores_the_revenue_rows_on_the_posted_baseline() -> None:
         assert len(page.claim_misses(page.ROWS_BY_ID[row_id], COUNTS)) == posted
         assert len(page.calibration_misses(bins, "corrected")) == corrected
     assert (
-        "Against the corrected baseline, the 5% row is within in all 14 judged bins and the "
-        "25% row misses in 5 of 14 judged bins." in TEXT
+        "Against the corrected baseline, the multiplicative 5% row is within in all 14 judged "
+        "bins and the multiplicative 25% row misses in 5 of 14 judged bins." in TEXT
     )
+
+
+def test_the_additive_row_is_scored_on_the_corrected_baseline() -> None:
+    # Far from the posted baseline in every bin and on the corrected one: meets its claim.
+    row = page.ROWS_BY_ID[ADDITIVE_25]
+    good = _rbin(1_000, 0.3, 0.6, mean_corrected=0.6)
+    rows = {ADDITIVE_25: {"3": {"runs": 14_000, "bins": [good] * 14}}}
+    assert page.claim_misses(row, rows) == []
+    assert page._status_text(row, rows) == "meets claim"
+    bins = [good] * 13 + [_rbin(1_000, 0.6, 0.6, mean_corrected=0.3)]
+    (miss,) = page.claim_misses(row, {ADDITIVE_25: {"3": {"runs": 14_000, "bins": bins}}})
+    assert "0.99–1.00" in miss and "corrected baseline" in miss
+    assert page.bin_verdicts(row, bins) == ["within"] * 13 + ["outside"]
+
+
+def test_the_page_reports_the_additive_row_against_its_posted_rule() -> None:
+    # Pre-registered on #434; measured on this page's run: 0 misses in 14 judged bins.
+    bins = COUNTS[ADDITIVE_25]["3"]["bins"]
+    assert [page.bin_verdict(b, "corrected") for b in bins] == ["within"] * 14
+    assert page._status_text(page.ROWS_BY_ID[ADDITIVE_25], COUNTS) == "meets claim"
+    assert "the revenue row meets its rule in every judged bin" in TEXT
 
 
 def test_realistic_revenue_baseline_near_the_exact_normal_expectation() -> None:
