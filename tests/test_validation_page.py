@@ -411,9 +411,11 @@ def test_relative_z_and_se_comes_from_the_difference_and_the_true_control_mean()
 
 
 def test_the_baseline_is_the_true_posterior_on_normal_arms() -> None:
-    """With exactly Normal arm means, the baseline is P(r > 0 | data), so in every bin of it
-    the true win rate matches its mean within Monte Carlo error. This is the case the baseline
-    claims to be exact in; a relative SE that moves with the control's noise fails it."""
+    """With exactly Normal arm means and an SD that does not change with the lift, the
+    baseline is P(r > 0 | data), so in every bin of it the true win rate matches its mean
+    within Monte Carlo error. This is the only case the baseline claims to be exact in. A
+    relative SE that moves with the control's noise fails it. So does scaling the treatment's
+    SD by 1 + r, as the revenue rows do, which the page says."""
     rng = np.random.default_rng(7)
     n, mu, sd, runs = 5_000, 6.0, 60.0, 100_000
     for tau in (0.05, 0.25):

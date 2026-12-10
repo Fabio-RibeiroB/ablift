@@ -1036,13 +1036,15 @@ def render(data: dict[str, Any]) -> str:
         "`Φ(z · τ / sqrt(τ² + σ²))`. Here `z = (mean_t - mean_c) / se` with "
         "`se = sqrt(s_t² / n_t + s_c² / n_c)`, and `σ = se / μ_c` is the SE of the relative "
         "estimate, with `μ_c` the true control mean. Both come from the arms' sums, not from the "
-        "reported probability, which can be exactly 0 or 1. The true control mean keeps the "
-        "likelihood exact. The delta-method SE of `mean_t / mean_c - 1` moves with the noise in "
-        "`mean_c`, and on exactly Normal arms it puts the baseline about 0.15 off the true "
-        "posterior in the end bins. The gap between the mean reported "
+        "reported probability, which can be exactly 0 or 1. The baseline is exact on Normal "
+        "arms whose SD does not change with the lift. The gap between the mean reported "
         "probability and the baseline is the cost of the flat prior. The gap between the "
-        "baseline and the observed win rate is the cost of the model, the "
-        "Normal-Inverse-Gamma approximation to skewed, zero-inflated revenue.",
+        "baseline and the observed win rate is model error that ablift and the baseline share, "
+        "because both read the same `z`. It has two sources. Skewed, zero-inflated revenue is "
+        "one: a large buyer raises both an arm's mean and its SE. This design is the other: "
+        "multiplying the treatment by `1 + r` also scales its SD, and the baseline does not "
+        "model that. At τ = 5% the SD moves by about 5%, so the second source is small. At "
+        "τ = 25% it is large, so that row's gap does not measure the revenue model alone.",
         "",
         "The rules were posted on [issue #395]"
         "(https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. "
@@ -1058,6 +1060,13 @@ def render(data: dict[str, Any]) -> str:
         "acting on. At 0.95 it means 7% wrong calls instead of 5%, which is 40% more. No row "
         "is judged on the gap between the reported probability and the observed win rate. A "
         "row that misses its rule in any bin is marked **approximate**.",
+        "",
+        "One definition changed after the first run. The rules defined `σ` as the run's "
+        "relative SE, the delta-method SE of `mean_t / mean_c - 1`. That baseline is wrong even "
+        "on exactly Normal arms, because its SE grows with the estimate, and it puts the "
+        "baseline about 0.15 off the true posterior in the end bins. Scored with it, the 5% row "
+        "misses its rule in 6 of 14 bins and the 25% row in 11. The tables use the baseline "
+        "above. The rule itself is unchanged.",
         "",
         *_reliability_table(rows),
         "",
