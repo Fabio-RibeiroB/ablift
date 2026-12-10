@@ -18,7 +18,7 @@ from .models import (
     VariantInput,
 )
 from .parsing import _RATIO_FIELDS
-from .stats import ratio_mean_and_var, validate_ratio_aggregates
+from .stats import ratio_arm_mean_and_var, ratio_centred_sums
 
 _EPS = sys.float_info.epsilon
 
@@ -34,11 +34,7 @@ def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
 
 def _ratio_mean_and_var(variant: VariantInput) -> tuple[float, float]:
     """Ratio estimate and its Delta-method variance; the fields are validated beforehand."""
-    return ratio_mean_and_var(
-        variant.visitors,
-        *(float(getattr(variant, f)) for f in _RATIO_FIELDS),
-        label=f"Variant {variant.name!r}",
-    )
+    return ratio_arm_mean_and_var(variant, label=f"Variant {variant.name!r}")
 
 
 # Slack on top of the n-ulp summation bound when deciding whether an arm's mean is 0 up to
@@ -113,7 +109,7 @@ def _ratio_components(control: VariantInput, treatment: VariantInput) -> RatioCo
     for v in (control, treatment):
         n = v.visitors
         sums = [float(getattr(v, f)) for f in _RATIO_FIELDS]
-        s_yy, s_xx, _ = validate_ratio_aggregates(n, *sums, label=f"Variant {v.name!r}")
+        s_yy, s_xx, _ = ratio_centred_sums(v, label=f"Variant {v.name!r}")
         # (mean, variance of the mean) for the numerator, then the denominator.
         arms.append(((sums[0] / n, s_yy / (n - 1) / n), (sums[2] / n, s_xx / (n - 1) / n)))
     (c_num, c_den), (t_num, t_den) = arms

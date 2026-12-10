@@ -94,7 +94,7 @@ def _centred_sums(
 ) -> _CentredSums:
     """Centred sums of squares and cross products, checked for consistency up to rounding.
 
-    Summed one value at a time in any order (a SQL ``SUM``, ``connectors._sequential_sum``), a
+    Summed one value at a time in any order (a SQL ``SUM``, ``numpy.sum``), a
     sum of ``n`` values is off by at most about ``n / 2`` ulps of the sum of their magnitudes
     (Higham, *Accuracy and Stability of Numerical Algorithms*, 4.2), and pairwise summation does
     better. Through ``sum_sq - sum ** 2 / n`` that is under ``1.5 * n`` ulps of the raw sum of
@@ -229,17 +229,50 @@ def ratio_mean_and_var(
         num_den_sum,
         label=label,
     )
+    return _ratio_delta(n, num_sum, den_sum, s_yy, s_xx, s_xy)
+
+
+def _ratio_delta(
+    n: int, num_sum: float, den_sum: float, s_yy: float, s_xx: float, s_xy: float
+) -> tuple[float, float]:
+    """Ratio ``num_sum / den_sum`` and its Delta-method variance from centred sums."""
     ratio = num_sum / den_sum
     dof = n - 1
     var_y = s_yy / dof
     var_x = s_xx / dof
     cov_xy = s_xy / dof
-
     # Divide by n * x_bar^2 = den_sum^2 / n one factor at a time: x_bar^2 underflows to 0 for
     # tiny denominators, while den_sum is validated positive.
     spread = var_y - 2.0 * ratio * cov_xy + (ratio * ratio) * var_x
     delta_var = spread / den_sum * n / den_sum
     return float(ratio), float(max(delta_var, 0.0))
+
+
+def _ratio_sums(v: VariantInput) -> tuple[float, float, float, float, float]:
+    """A ratio arm's five raw sums, which validation has already checked."""
+    return (
+        float(v.numerator_sum or 0.0),
+        float(v.numerator_sum_squares or 0.0),
+        float(v.denominator_sum or 0.0),
+        float(v.denominator_sum_squares or 0.0),
+        float(v.numerator_denominator_sum or 0.0),
+    )
+
+
+def ratio_centred_sums(v: VariantInput, *, label: str) -> tuple[float, float, float]:
+    """A ratio arm's centred ``(s_yy, s_xx, s_xy)``: exact from raw rows when they were centred.
+
+    The raw sums still pass :func:`validate_ratio_aggregates`, so a row-level arm gets the same
+    checks as an aggregated one.
+    """
+    centred = validate_ratio_aggregates(v.visitors, *_ratio_sums(v), label=label)
+    return centred if v.ratio_centred_sums is None else v.ratio_centred_sums
+
+
+def ratio_arm_mean_and_var(v: VariantInput, *, label: str) -> tuple[float, float]:
+    """A ratio arm's estimate and Delta-method variance, exact from raw rows when centred."""
+    num_sum, _, den_sum, _, _ = _ratio_sums(v)
+    return _ratio_delta(v.visitors, num_sum, den_sum, *ratio_centred_sums(v, label=label))
 
 
 def normal_sf(z: float) -> float:
@@ -828,6 +861,71 @@ def check_arpu_precision(control: VariantInput, treatment: VariantInput, label: 
     )
 
 
+def _hidden_ratio_variance(v: VariantInput) -> float:
+    """Delta-method variance a ratio arm's raw sums may hide or add through float64 rounding.
+
+    Each centred sum ``sum_sq - sum**2 / n`` is uncertain by the rounding of the raw sums it
+    cancels: about ``sqrt(n)`` ulps for ``n`` values added one at a time (a SQL ``SUM``), the
+    spread of ``n`` independent roundings. The worst case of :func:`_centred_sums`, ``2n`` ulps,
+    would reject exact sums over a billion users. Digits dropped on export are not covered. A
+    centred sum counts only when that uncertainty exceeds
+    ``_HIDDEN_SE_FRACTION`` of the sum itself (of ``sqrt(s_yy * s_xx)`` for the cross product):
+    the cancellation of a large offset. Well-resolved sums whose Delta-method spread cancels
+    (a numerator proportional to the denominator) carry real zero variance and add nothing.
+    Zero for row-level arms, whose sums were centred exactly.
+    """
+    n = v.visitors
+    if v.ratio_centred_sums is not None or n <= 1:
+        return 0.0
+    num_sum, num_sq, den_sum, den_sq, _ = _ratio_sums(v)
+    s_yy, s_xx, _ = ratio_centred_sums(v, label=f"Variant {v.name!r}")
+    ulps = (math.sqrt(n) + _CONSISTENCY_ULPS) * _EPS
+    err_y = ulps * max(abs(num_sq), num_sum * (num_sum / n))
+    err_x = ulps * max(abs(den_sq), den_sum * (den_sum / n))
+    err_xy = math.sqrt(err_y) * math.sqrt(err_x)
+    ratio = abs(num_sum / den_sum)
+
+    def unresolved(err: float, centred: float) -> float:
+        return err if err > _HIDDEN_SE_FRACTION * centred else 0.0
+
+    spread = (
+        unresolved(err_y, s_yy)
+        + 2.0 * ratio * unresolved(err_xy, math.sqrt(s_yy) * math.sqrt(s_xx))
+        + ratio * ratio * unresolved(err_x, s_xx)
+    )
+    return spread / (n - 1) / den_sum * n / den_sum
+
+
+def check_ratio_precision(control: VariantInput, treatment: VariantInput, label: str) -> None:
+    """Reject ratio sums whose centred variance is lost to float64 cancellation (issue #402).
+
+    Numerators and denominators far from zero with a small spread (``1e9 + {0, 1}``) leave
+    centred sums far below the rounding error of the raw sums of squares and cross products.
+    Read from those sums, the Delta-method variance came out zero (p = 0 with a zero-width
+    interval) or many times too large. As in :func:`check_arpu_precision`, reject when the
+    variance rounding may hide or add would move the standard error by more than
+    ``_HIDDEN_SE_FRACTION`` of the larger of that standard error and the difference.
+    """
+    hidden = _hidden_ratio_variance(control) + _hidden_ratio_variance(treatment)
+    if hidden == 0.0:
+        return
+    c_ratio, c_var = ratio_arm_mean_and_var(control, label=f"Variant {control.name!r}")
+    t_ratio, t_var = ratio_arm_mean_and_var(treatment, label=f"Variant {treatment.name!r}")
+    se = math.sqrt(c_var + t_var)
+    se_increase = hidden / (math.sqrt(c_var + t_var + hidden) + se)
+    if se_increase <= _HIDDEN_SE_FRACTION * max(se, abs(t_ratio - c_ratio)):
+        return
+    raise ValueError(
+        f"{label}ratio sums cannot resolve the variance of {control.name} vs "
+        f"{treatment.name}: the numerator and denominator vary too little beside their size "
+        f"(control numerator mean about {float(control.numerator_sum or 0.0) / control.visitors:.6g}"
+        f", denominator mean about {float(control.denominator_sum or 0.0) / control.visitors:.6g}"
+        "), so float64 rounding of numerator_sum_squares, denominator_sum_squares and "
+        "numerator_denominator_sum hides it. Pass row-level data (one row per unit with its "
+        "numerator and denominator), which ablift centres exactly."
+    )
+
+
 def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
     """Scale-relative rounding bound on ``mean2 - mean1`` for two arms of sizes ``n1``, ``n2``."""
     return (n1 + n2 + _CONSISTENCY_ULPS) * _EPS * max(abs(mean1), abs(mean2))
@@ -1104,6 +1202,13 @@ def row_centred_ss(values: np.ndarray) -> float:
     """Centred sum of squares of raw values, exact on a large constant offset (0 if constant)."""
     _, residuals = _centre_values(values)
     return float(residuals @ residuals)
+
+
+def row_ratio_centred_sums(num: np.ndarray, den: np.ndarray) -> tuple[float, float, float]:
+    """Centred ``(s_yy, s_xx, s_xy)`` of raw numerators and denominators, exact on an offset."""
+    _, yc = _centre_values(num)
+    _, xc = _centre_values(den)
+    return float(yc @ yc), float(xc @ xc), float(yc @ xc)
 
 
 def _centre_rows(
