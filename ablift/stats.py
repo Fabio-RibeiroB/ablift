@@ -1488,8 +1488,12 @@ def _adjust_univariate(
 
 def chi2_survival(x: float, df: int) -> float:
     """Exact upper-tail probability of a chi-square distribution with integer ``df``."""
+    if math.isnan(x):
+        return math.nan
     if x <= 0:
         return 1.0
+    if math.isinf(x):
+        return 0.0
     half = x / 2.0
     if df % 2 == 0:
         terms = (i * math.log(half) - math.lgamma(i + 1) for i in range(df // 2))
@@ -1586,15 +1590,32 @@ def _betainc(x: float, a: float, b: float) -> float:
     return min(max(1.0 - bt * _betacf(1.0 - x, b, a) / b, 0.0), 1.0)
 
 
-def f_survival(f_stat: float, df1: float, df2: float) -> float:
-    """Exact upper-tail probability ``P(F_{df1, df2} >= f_stat)`` via regularized incomplete beta."""
+# Above this many denominator degrees of freedom x = df2 / (df2 + z) rounds towards 1 and the
+# incomplete beta degrades (wrong in the first digit by df2 = 1e15). Measured against mpmath for
+# df1 <= 30, the shifted chi-square limit is accurate to 3e-8 from here and to 1e-13 from
+# df2 = 1e10; its error grows with df1.
+_F_LARGE_DF2 = 4e6
+
+
+def f_survival(f_stat: float, df1: int, df2: float) -> float:
+    """Upper-tail probability ``P(F_{df1, df2} >= f_stat)``.
+
+    Measured against mpmath for ``df1 <= 30``: relative error below 1e-7 when the probability is
+    under 0.99, and absolute error below 1e-5 closer to 1.
+    """
     if f_stat <= 0.0:
         return 1.0
-    if df1 <= 0.0 or df2 <= 0.0:
+    if df1 <= 0 or df2 <= 0.0:
         return 0.0
     z = df1 * f_stat
     if math.isinf(z):
         return 0.0
+    if df2 >= _F_LARGE_DF2:
+        # I_x(a, b) -> Q(b, (a + (b - 1) / 2) * -log x) as a grows, with a = df2 / 2,
+        # b = df1 / 2 and -log x = log1p(z / df2), the leading term of DiDonato & Morris
+        # (1992) BGRAT; Q(df1 / 2, w) = chi2_survival(2 w, df1).
+        shift = df2 + 0.5 * df1 - 1.0
+        return chi2_survival(shift * math.log1p(z / df2), df1)
     x = df2 / (df2 + z)
     return float(_betainc(x, 0.5 * df2, 0.5 * df1))
 
