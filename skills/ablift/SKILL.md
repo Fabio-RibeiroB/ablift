@@ -20,7 +20,7 @@ Verify randomization health before trusting any lift estimate.
 
 ### 2. Choose the statistical method
 
-Always pass `--method`. If the look cadence is unknown, ask the user; when unsure, use `sequential`, which stays valid at any look cadence. Match `--method` to the look cadence and decision frame:
+Always pass `--method`. If the look cadence is unknown, ask the user. When unsure, use `sequential`, which stays valid at any look cadence. Match `--method` to the look cadence and decision frame:
 
 - `sequential` (mSPRT, always-valid): use for interim looks, daily monitoring, and any running experiment re-checked on cumulative data.
 - `fixed` (z / Welch t / Fisher exact): use strictly for a single pre-committed final read after the planned sample size or runtime completes.
