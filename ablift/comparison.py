@@ -23,6 +23,15 @@ from .stats import ratio_mean_and_var, validate_ratio_aggregates
 _EPS = sys.float_info.epsilon
 
 
+def _mean_rounding_error(n1: int, mean1: float, n2: int, mean2: float) -> float:
+    """Bound on the rounding error of ``mean2 - mean1`` when each mean is ``sum / n``.
+
+    Two arms where every user spent the same amount can have means a few ulps apart
+    (999 x 0.70 vs 1000 x 0.70); a difference this small is not a real difference.
+    """
+    return (n1 + n2) * _EPS * max(abs(mean1), abs(mean2))
+
+
 def _ratio_mean_and_var(variant: VariantInput) -> tuple[float, float]:
     """Ratio estimate and its Delta-method variance; the fields are validated beforehand."""
     return ratio_mean_and_var(

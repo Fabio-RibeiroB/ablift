@@ -416,3 +416,71 @@ def test_each_resample_analysis_draws_with_its_own_seed(tmp_path, monkeypatch):
     assert len(first) == 101 and len(set(first[1:])) == 100
     assert seeds("--samples", "1000", "--random-seed", "11") == first
     assert seeds("--samples", "1000", "--random-seed", "12")[1:] != first[1:]
+
+
+_TIE = 0.1  # 10 x 0.1 and 7 x 0.1 have means that differ by float rounding only
+
+
+def _tied_rows(sizes: dict[str, int], extra=lambda i: [], value: float = _TIE) -> list[str]:
+    return [
+        ",".join([arm, repr(value), *map(str, extra(i))])
+        for arm, n in sizes.items()
+        for i in range(n)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "sizes", "extra", "args"),
+    [
+        ("variant,arpu", {"control": 10, "treatment": 7}, lambda i: [], []),
+        ("variant,arpu", {"control": 10, "b": 7, "c": 13}, lambda i: [], []),
+        (
+            "variant,arpu,pre",
+            {"control": 10, "treatment": 7},
+            lambda i: [i * 0.37 % 1],
+            ["--covariate-column", "pre"],
+        ),
+        (
+            "variant,num,den",
+            {"control": 10, "treatment": 7},
+            lambda i: [3],
+            ["--columns", "variant=variant,numerator=num,denominator=den"],
+        ),
+    ],
+    ids=["two-arm", "multi-arm", "cuped", "ratio"],
+)
+def test_bayesian_rounding_tie_passes_aa_and_resampling(tmp_path, header, sizes, extra, args):
+    """Constant arms whose means differ by float rounding only are an exact tie (#399).
+
+    The tie snapping set the interval to [0, 0], but the lift kept the rounding residue, so
+    every resample read as P(beats control) = 0 and was flagged.
+    """
+    # Ratio rows of (0.3, 3): a constant ratio of 0.1 with zero Delta-method variance.
+    value = 0.3 if "num" in header else _TIE
+    path = _write_rows(tmp_path / "tie.csv", header, _tied_rows(sizes, extra, value))
+    split = ",".join(map(str, sizes.values()))
+    data = _run(
+        [path, "--method", "bayesian", "--expected-split", split, *args]
+        + ["--aa", "--aa-resamples", "100", "--samples", "1000", "--random-seed", "42"]
+    )
+    for comp in data["comparisons"]:
+        assert comp["absolute_lift"] == 0.0 and comp["relative_lift"] == 0.0
+        assert comp["ci_low"] <= 0.0 <= comp["ci_high"]
+    assert data["aa_check"]["passed"] is True
+    assert data["aa_check"]["resampling"]["passed"] is True
+    assert data["aa_check"]["resampling"]["flagged_resamples"] == 0
+
+
+def test_bayesian_rounding_tie_per_stratum_has_zero_lift(tmp_path):
+    rows = _tied_rows({"control": 20, "treatment": 14}, lambda i: ["eu" if i % 2 else "us"])
+    path = _write_rows(tmp_path / "tie.csv", "variant,arpu,region", rows)
+    data = _run(
+        [path, "--method", "bayesian", "--stratum-column", "region", "--aa"]
+        + ["--samples", "1000", "--random-seed", "42"]
+    )
+    strata = data["stratified"]["strata"]
+    assert len(strata) == 2
+    for stratum in strata:
+        [comp] = stratum["comparisons"]
+        assert (comp["absolute_lift"], comp["ci_low"], comp["ci_high"]) == (0.0, 0.0, 0.0)
+    assert data["aa_check"]["passed"] is True
