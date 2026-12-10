@@ -158,16 +158,19 @@ SCENARIOS: dict[str, Scenario] = {
 @dataclass(frozen=True)
 class Row:
     id: str
-    table: int  # 1: one planned look; 2: 20 equal looks; 3: non-inferiority at one look
+    # 1: one planned look; 2: 20 equal looks; 3: non-inferiority at one look; 4: reliability
+    table: int
     scenario: str
     method: str  # fixed, sequential, bayesian, group-sequential
     runs: int
     # 0: null set (false positives, or non-inferiority power), 1: effect set (coverage),
-    # 2: margin set (non-inferiority passes at a true lift of -margin)
+    # 2: margin set (non-inferiority passes at a true lift of -margin),
+    # 3: calibration set (true parameters drawn per run)
     parts: tuple[int, ...]
-    claim: str  # "calibrated", "misuse", "non_inferiority" or "none"
+    claim: str  # "calibrated", "misuse", "non_inferiority", "calibration" or "none"
     label: str
     margin: float | None = None  # relative non-inferiority margin, table 3 only
+    prior: tuple[float, float] | None = None  # Beta(alpha, beta) analysis prior, table 4 only
 
 
 ONE_LOOK_METHODS = ("fixed", "sequential", "bayesian")
@@ -226,6 +229,19 @@ def _rows() -> list[Row]:
                 margin,
             )
         )
+    rows.append(
+        Row(
+            "calibration/conv-5/matched-prior",
+            4,
+            "conv-5",
+            "bayesian",
+            20_000,
+            (3,),
+            "calibration",
+            f"bayesian, matched prior Beta({CONV_TRUTH[0]:.0f}, {CONV_TRUTH[1]:.0f})",
+            prior=CONV_TRUTH,
+        )
+    )
     return rows
 
 
@@ -371,6 +387,45 @@ def _non_inferiority_counts(row: Row, part: int, runs: int) -> dict[str, int]:
     return counts
 
 
+def _calibration_counts(row: Row, part: int, runs: int) -> dict[str, Any]:
+    """Each run's reported ``probability_beats_control``, binned, with whether it truly won.
+
+    Each run draws both arms' true rates from CONV_TRUTH, then their conversions. The draws do
+    not depend on the row's prior, so every row of the scenario sees the same experiments.
+    ``reported_sum`` is the sum of k / BAYES_SAMPLES, exact at 5 decimals.
+    """
+    sc = SCENARIOS[row.scenario]
+    rng = np.random.default_rng(seed_sequence(row.scenario, part))
+    reported_k = [0] * (len(CALIBRATION_EDGES) - 1)
+    bins = [{"runs": 0, "wins": 0} for _ in reported_k]
+    for run in range(runs):
+        control, treatment = draw_conv_truth(rng)
+        conversions = rng.binomial([sc.n_control, sc.n_treatment], [control, treatment])
+        arms = [
+            {"name": name, "visitors": n, "conversions": int(x)}
+            for name, n, x in zip(
+                ("control", "B"), (sc.n_control, sc.n_treatment), conversions, strict=True
+            )
+        ]
+        payload = _payload(sc, row.method, arms, posterior_seed(row.scenario, part, run), None)
+        if row.prior is not None:
+            alpha, beta = row.prior
+            payload["priors"] = {"beta": {"alpha_prior": alpha, "beta_prior": beta}}
+        (comp,) = analyze(parse_payload(payload)).comparisons
+        assert comp.probability_beats_control is not None
+        i = calibration_bin(comp.probability_beats_control)
+        bins[i]["runs"] += 1
+        bins[i]["wins"] += truly_wins(control, treatment)
+        reported_k[i] += round(comp.probability_beats_control * BAYES_SAMPLES)
+    return {
+        "runs": runs,
+        "bins": [
+            b | {"reported_sum": round(k / BAYES_SAMPLES, 5)}
+            for b, k in zip(bins, reported_k, strict=True)
+        ],
+    }
+
+
 def _excludes(ci: tuple[float | None, float | None], truth: float) -> bool:
     """Whether the interval excludes the truth. A ``null`` bound excludes nothing on its side."""
     low, high = ci
@@ -380,7 +435,7 @@ def _excludes(ci: tuple[float | None, float | None], truth: float) -> bool:
 # --- One (row, part) ------------------------------------------------------------------------
 
 
-def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
+def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, Any]:
     """Run one (row, part) and return its counts.
 
     Part 0 counts runs with a false positive at any look. Part 1 counts, for the absolute and
@@ -392,6 +447,8 @@ def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
     row = ROWS_BY_ID[row_id]
     if row.table == 3:
         return _non_inferiority_counts(row, part, row.runs if runs is None else runs)
+    if row.table == 4:
+        return _calibration_counts(row, part, row.runs if runs is None else runs)
     sc = SCENARIOS[row.scenario]
     rng = np.random.default_rng(seed_sequence(row.scenario, part))
     lift = LIFT if part == 1 else 1.0
@@ -408,7 +465,7 @@ def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
     # ablift reports no relative interval for group-sequential, so there is none to check.
     kinds = ("abs",) if row.method == "group-sequential" else ("abs", "rel")
     runs = row.runs if runs is None else runs
-    counts = {"runs": runs}
+    counts: dict[str, Any] = {"runs": runs}
     if part == 0:
         counts["false_positives"] = 0
     else:
@@ -446,7 +503,7 @@ def simulate(row_id: str, part: int, runs: int | None = None) -> dict[str, int]:
     return counts
 
 
-def _timed(task: tuple[str, int]) -> tuple[str, int, dict[str, int], float]:
+def _timed(task: tuple[str, int]) -> tuple[str, int, dict[str, Any], float]:
     start = time.process_time()
     counts = simulate(*task)
     return task[0], task[1], counts, time.process_time() - start
@@ -454,6 +511,10 @@ def _timed(task: tuple[str, int]) -> tuple[str, int, dict[str, int], float]:
 
 def _cost(task: tuple[str, int]) -> float:
     row = ROWS_BY_ID[task[0]]
+    if row.table == 4:
+        # One Bayesian call per run on drawn counts: measured at about the cost of a one-look
+        # Bayesian run (0.62 ms against 0.66 ms, and 0.23 ms for fixed).
+        return row.runs * 4.0
     per_call = 4.0 if row.method == "bayesian" else 1.0
     return row.runs * (LOOKS if row.table == 2 else 1) * per_call
 
@@ -645,6 +706,42 @@ def _non_inferiority_table(rows: dict[str, dict[str, dict[str, Any]]]) -> list[s
     return lines
 
 
+def _reliability_table(rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
+    lines = [
+        "| Scenario | Method | Runs | Claim | Status |",
+        "|---|---|---:|---|---|",
+    ]
+    for row in (r for r in ROWS if r.table == 4):
+        cells = [
+            f"`{row.scenario}`",
+            row.label,
+            f"{rows[row.id]['3']['runs']:,}",
+            "observed within 3 SE of the mean reported in every judged bin",
+            _status_text(row, rows),
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
+def _bin_table(row: Row, rows: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
+    lines = [
+        f"`{row.scenario}`, {row.label}:",
+        "",
+        "| Reported probability | Runs | Mean reported | Observed win rate | Bin |",
+        "|---|---:|---:|---:|---|",
+    ]
+    for i, b in enumerate(rows[row.id]["3"]["bins"]):
+        se = observed_se(b)
+        if se is None:
+            mean = observed = "none"
+        else:
+            mean = f"{b['reported_sum'] / b['runs']:.3f}"
+            observed = f"{b['wins'] / b['runs']:.3f} ± {se:.3f}"
+        cells = [bin_label(i), f"{b['runs']:,}", mean, observed, bin_verdict(b)]
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
 def render(data: dict[str, Any]) -> str:
     rows = data["rows"]
     rt = data["runtime"]
@@ -770,6 +867,9 @@ def render(data: dict[str, Any]) -> str:
         "it in any bin is marked **approximate**. Across 14 bins, a correct implementation "
         "misses about 4% of the time.",
         "",
+        *_reliability_table(rows),
+        "",
+        *(line for r in ROWS if r.table == 4 for line in [*_bin_table(r, rows), ""]),
         "## What each method claims",
         "",
         "A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, "

@@ -25,12 +25,13 @@ import make_validation_page as page  # noqa: E402
 
 TEXT = page.PAGE.read_text(encoding="utf-8")
 DATA: dict[str, Any] = page.load(TEXT)
-COUNTS: dict[str, dict[str, dict[str, int]]] = DATA["rows"]
+COUNTS: dict[str, dict[str, dict[str, Any]]] = DATA["rows"]
 
 CALIBRATED = [r for r in page.ROWS if r.method in {"fixed", "sequential", "group-sequential"}]
 CALIBRATED = [r for r in CALIBRATED if r.table == 1 or (r.table == 2 and r.method != "fixed")]
 NON_INFERIORITY = [r for r in page.ROWS if r.table == 3]
 MISUSE = [r for r in page.ROWS if r.table == 2 and r.method in {"fixed", "bayesian"}]
+MATCHED = "calibration/conv-5/matched-prior"
 
 
 def _se(p: float, runs: int) -> float:
@@ -52,6 +53,9 @@ def test_page_rows_follow_the_scenario_list_in_order() -> None:
     assert many == [(s, m) for s in ("conv-5", "revenue-heavy") for m in methods]
     non_inferiority = [(r.scenario, r.method, r.margin) for r in NON_INFERIORITY]
     assert non_inferiority == [(s, "fixed", m) for s, m in page.NON_INFERIORITY_MARGINS.items()]
+    reliability = [(r.id, r.scenario, r.method, r.prior) for r in page.ROWS if r.table == 4]
+    assert reliability == [(MATCHED, "conv-5", "bayesian", page.CONV_TRUTH)]
+    assert page.ROWS_BY_ID[MATCHED].label == "bayesian, matched prior Beta(200, 3800)"
     table_rows = re.findall(r"^\| `([\w-]+)` \| ([^|]+) \|", TEXT, re.M)
     assert table_rows == [(r.scenario, r.label) for r in page.ROWS]
     assert sorted(COUNTS) == sorted(r.id for r in page.ROWS)
@@ -62,18 +66,19 @@ def test_page_rows_follow_the_scenario_list_in_order() -> None:
 
 def test_seeds_depend_only_on_the_scenario_and_part() -> None:
     for scenario in page.SCENARIOS:
-        for part in (0, 1):
+        for part in (0, 1, 2, 3):
             assert page.seed_sequence(scenario, part) == [
                 page.BASE,
                 zlib.crc32(scenario.encode()),
                 part,
             ]
-    seeds = {tuple(page.seed_sequence(s, p)) for s in page.SCENARIOS for p in (0, 1)}
-    assert len(seeds) == 2 * len(page.SCENARIOS)
+    parts = (0, 1, 2, 3)
+    seeds = {tuple(page.seed_sequence(s, p)) for s in page.SCENARIOS for p in parts}
+    assert len(seeds) == len(parts) * len(page.SCENARIOS)
     posterior = {
-        page.posterior_seed(s, p, run) for s in page.SCENARIOS for p in (0, 1) for run in range(10)
+        page.posterior_seed(s, p, run) for s in page.SCENARIOS for p in parts for run in range(10)
     }
-    assert len(posterior) == 2 * len(page.SCENARIOS) * 10
+    assert len(posterior) == len(parts) * len(page.SCENARIOS) * 10
 
 
 def test_every_method_sees_the_same_experiments() -> None:
@@ -88,7 +93,10 @@ def test_every_method_sees_the_same_experiments() -> None:
 
 def test_run_counts_match_the_spec() -> None:
     for row in page.ROWS:
-        expected = 1_000 if row.method == "bayesian" or row.table == 2 else 2_000
+        if row.table == 4:
+            expected = 20_000
+        else:
+            expected = 1_000 if row.method == "bayesian" or row.table == 2 else 2_000
         assert row.runs == expected
         assert all(c["runs"] == expected for c in COUNTS[row.id].values())
 
@@ -270,6 +278,30 @@ def test_the_treatment_truly_wins_only_when_its_rate_is_above_control() -> None:
     assert page.truly_wins(0.05, 0.051)
     assert not page.truly_wins(0.051, 0.05)
     assert not page.truly_wins(0.05, 0.05)
+
+
+@pytest.mark.parametrize("row_id", [r.id for r in page.ROWS if r.table == 4])
+def test_reliability_rows_have_14_bins_that_add_up(row_id: str) -> None:
+    counts = COUNTS[row_id]["3"]
+    bins = counts["bins"]
+    assert len(bins) == 14
+    assert sum(b["runs"] for b in bins) == counts["runs"]
+    for i, b in enumerate(bins):
+        assert 0 <= b["wins"] <= b["runs"]
+        low, high = BIN_BOUNDS[i]
+        if b["runs"]:
+            mean = b["reported_sum"] / b["runs"]
+            assert low <= mean <= high
+
+
+def test_a_small_calibration_run_bins_every_run() -> None:
+    counts = page.simulate(MATCHED, 3, runs=300)
+    bins = counts["bins"]
+    assert counts["runs"] == 300
+    assert len(bins) == 14
+    assert sum(b["runs"] for b in bins) == 300
+    assert all(0 <= b["wins"] <= b["runs"] for b in bins)
+    assert page.simulate(MATCHED, 3, runs=300) == counts
 
 
 # --- Slow: the counts still reproduce ----------------------------------------------------------

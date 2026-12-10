@@ -87,6 +87,29 @@ Each run draws its own true parameters, simulates both arms, and is analysed onc
 
 The rule was posted on [issue #395](https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. Only bins with at least 100 runs are judged. In each judged bin, the observed win rate must be within three Monte Carlo SEs of the bin's mean reported probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. A row that misses it in any bin is marked **approximate**. Across 14 bins, a correct implementation misses about 4% of the time.
 
+| Scenario | Method | Runs | Claim | Status |
+|---|---|---:|---|---|
+| `conv-5` | bayesian, matched prior Beta(200, 3800) | 20,000 | observed within 3 SE of the mean reported in every judged bin | meets claim |
+
+`conv-5`, bayesian, matched prior Beta(200, 3800):
+
+| Reported probability | Runs | Mean reported | Observed win rate | Bin |
+|---|---:|---:|---:|---|
+| 0.00–0.01 | 1,413 | 0.003 | 0.004 ± 0.002 | within |
+| 0.01–0.05 | 1,515 | 0.027 | 0.030 ± 0.004 | within |
+| 0.05–0.10 | 1,219 | 0.074 | 0.074 ± 0.007 | within |
+| 0.10–0.20 | 1,813 | 0.148 | 0.159 ± 0.009 | within |
+| 0.20–0.30 | 1,465 | 0.249 | 0.235 ± 0.011 | within |
+| 0.30–0.40 | 1,309 | 0.350 | 0.358 ± 0.013 | within |
+| 0.40–0.50 | 1,284 | 0.451 | 0.458 ± 0.014 | within |
+| 0.50–0.60 | 1,209 | 0.550 | 0.529 ± 0.014 | within |
+| 0.60–0.70 | 1,310 | 0.650 | 0.629 ± 0.013 | within |
+| 0.70–0.80 | 1,432 | 0.752 | 0.759 ± 0.011 | within |
+| 0.80–0.90 | 1,824 | 0.851 | 0.849 ± 0.008 | within |
+| 0.90–0.95 | 1,216 | 0.927 | 0.920 ± 0.008 | within |
+| 0.95–0.99 | 1,562 | 0.973 | 0.970 ± 0.004 | within |
+| 0.99–1.00 | 1,429 | 0.997 | 0.996 ± 0.002 | within |
+
 ## What each method claims
 
 A row's status checks a claimed bound at three Monte Carlo SEs of the nominal rate, `sqrt(0.05 * 0.95 / runs)`, or `sqrt(0.025 * 0.975 / runs)` for non-inferiority. A row that misses one is kept as it is and marked **approximate**, never reseeded or tuned. A misuse row is marked "inflated, as expected" when its false-positive rate is at least 10%.
@@ -184,6 +207,83 @@ The last run took 145 seconds of wall time and 284 CPU-seconds with `--jobs 2` o
    "0": {
     "false_positives": 0,
     "runs": 1000
+   }
+  },
+  "calibration/conv-5/matched-prior": {
+   "3": {
+    "bins": [
+     {
+      "reported_sum": 4.358,
+      "runs": 1413,
+      "wins": 5
+     },
+     {
+      "reported_sum": 41.2305,
+      "runs": 1515,
+      "wins": 46
+     },
+     {
+      "reported_sum": 89.7195,
+      "runs": 1219,
+      "wins": 90
+     },
+     {
+      "reported_sum": 268.4135,
+      "runs": 1813,
+      "wins": 289
+     },
+     {
+      "reported_sum": 364.947,
+      "runs": 1465,
+      "wins": 345
+     },
+     {
+      "reported_sum": 457.819,
+      "runs": 1309,
+      "wins": 469
+     },
+     {
+      "reported_sum": 578.98375,
+      "runs": 1284,
+      "wins": 588
+     },
+     {
+      "reported_sum": 665.061,
+      "runs": 1209,
+      "wins": 640
+     },
+     {
+      "reported_sum": 851.77875,
+      "runs": 1310,
+      "wins": 824
+     },
+     {
+      "reported_sum": 1076.89,
+      "runs": 1432,
+      "wins": 1087
+     },
+     {
+      "reported_sum": 1552.257,
+      "runs": 1824,
+      "wins": 1548
+     },
+     {
+      "reported_sum": 1126.7225,
+      "runs": 1216,
+      "wins": 1119
+     },
+     {
+      "reported_sum": 1519.11025,
+      "runs": 1562,
+      "wins": 1515
+     },
+     {
+      "reported_sum": 1424.6745,
+      "runs": 1429,
+      "wins": 1423
+     }
+    ],
+    "runs": 20000
    }
   },
   "non-inferiority/conv-5/fixed": {
