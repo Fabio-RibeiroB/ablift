@@ -788,7 +788,10 @@ def _validate(data: Any, path: str) -> None:
             f"look ({', '.join(sorted(compared))}), not {', '.join(sorted(taus)) or 'none'}."
         )
     # A pinned tau came from a look that ran with it, and every unforced look after that one
-    # reused it: only a forced look may change tau.
+    # reused it: only a forced look may change tau. Which look pinned it is not recorded, and
+    # an earlier look that did not pin may share its value: a default too sparse to pin, or one
+    # an explicit --sequential-tau later repeats (#401). So the pin is placed at the latest look
+    # that ran with it, and only an unforced look with another tau after that one is wrong.
     for name, pinned in taus.items():
         if pinned is None:
             continue
@@ -800,26 +803,13 @@ def _validate(data: Any, path: str) -> None:
         matching = [i for i, tau, _ in ran if tau == pinned]
         if not matching:
             raise fail(f"sequential_tau {pinned!r} for {name} is not the tau of any look.")
-        # The default follows the rates alone, so a look too sparse to pin it can share the
-        # value a later look pinned. Only an explicit tau pins at a sparse look.
-        first = next((i for i in matching if not _is_sparse(data["looks"][i], name)), matching[0])
         for i, tau, forced in ran:
-            if i > first and not forced and tau != pinned:
+            if i > matching[-1] and not forced and tau != pinned:
                 raise fail(
                     f"looks[{i}].comparisons.{name}.sequential_tau is {tau!r}, but the look is "
-                    f"not forced and {name}'s tau was pinned at {pinned!r} by looks[{first}]."
+                    f"not forced and {name}'s tau is pinned at {pinned!r}, which "
+                    f"looks[{matching[-1]}] last ran with."
                 )
-
-
-def _is_sparse(look: dict[str, Any], treatment: str) -> bool:
-    """``frequentist._is_sparse_table`` on a recorded look's counts (kept light)."""
-    [control] = set(look["arms"]) - set(look["comparisons"])
-    c, t = look["arms"][control], look["arms"][treatment]
-    if "conversions" not in c or "conversions" not in t:
-        return False
-    n1, n2 = c["visitors"], t["visitors"]
-    pooled = (c["conversions"] + t["conversions"]) / max(n1 + n2, 1)
-    return min(n1, n2) * min(pooled, 1.0 - pooled) < 5.0
 
 
 def _look_problem(look: Any, number: int) -> str | None:
