@@ -865,7 +865,9 @@ def render(data: dict[str, Any]) -> str:
         "observed win rate must be within three Monte Carlo SEs of the bin's mean reported "
         "probability `m`, with the SE taken at `m`: `sqrt(m(1 - m) / runs)`. A row that misses "
         "it in any bin is marked **approximate**. Across 14 bins, a correct implementation "
-        "misses about 4% of the time.",
+        "misses about 5% of the time. The rule was posted as about 4%, but the two end bins "
+        "hold only a few expected wins each, so their tails trip more often than a normal "
+        "approximation says.",
         "",
         *_reliability_table(rows),
         "",
