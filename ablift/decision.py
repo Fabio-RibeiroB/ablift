@@ -1207,7 +1207,7 @@ def _recommend(
         return Recommendation(
             action="do_not_ship",
             rationale="One or more guardrails failed. Keep test running or roll back.",
-            # Legacy threshold guardrails are deterministic rules, not statistical tests.
+            # Threshold guardrails are deterministic rules, not statistical tests.
             evidence=DecisionEvidence("rule", None),
             next_best_action="Fix guardrail regressions or reduce impact before re-testing.",
             risk_flags=["guardrail_failure"],

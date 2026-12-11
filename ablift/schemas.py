@@ -967,8 +967,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
             "ThresholdGuardrailInput": {
                 "type": "object",
                 "description": (
-                    "Backwards-compatible deterministic threshold guardrail comparing two point "
-                    "floats (control vs treatment)."
+                    "Threshold guardrail: a deterministic check comparing two point values "
+                    "(control vs treatment) with no uncertainty."
                 ),
                 "properties": {
                     "name": {"type": "string", "minLength": 1},
@@ -1308,7 +1308,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                         {"$ref": "#/$defs/ThresholdGuardrailInput"},
                     ]
                 },
-                "description": "Guardrail checks (per-variant statistical or legacy threshold).",
+                "description": "Guardrail checks (per-variant statistical or threshold).",
             },
             "secondary_metrics": {
                 "type": ["array", "null"],
