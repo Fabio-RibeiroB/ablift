@@ -3140,7 +3140,9 @@ def build_srm_input_schema() -> dict[str, Any]:
                 ],
                 "description": (
                     "Visitors per arm: counts in assignment order, or an object mapping arm "
-                    "names to counts. At least one count must be above 0."
+                    "names to counts. At least one count must be above 0. Arm names are "
+                    "stripped of surrounding whitespace; blank names, names containing control "
+                    "characters, and names differing only by case or Unicode form are rejected."
                 ),
             },
             "expected_split": {
