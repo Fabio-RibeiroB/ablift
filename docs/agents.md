@@ -183,7 +183,7 @@ By default each secondary metric is corrected only across its own treatments, so
 - `action` (`ship_<variant>`, `continue_collecting_data`, `do_not_ship`, `stop_and_rollback`, `investigate_data_quality`)
 - `rationale`
 - `evidence`: the statistic the recommendation was decided on, as `{"kind": ..., "value": ...}`. `kind` names what `value` is, so you never need `method` to read it:
-  - `probability_beats_control`: a Bayesian posterior probability (0 to 1) that the treatment beats control. This is the only kind you may read as "chance the treatment is better".
+  - `probability_beats_control`: a Bayesian posterior probability (0 to 1) that the treatment beats control. This is the only kind you may read as "chance the treatment is better". Under the default flat prior it overstates how often such a treatment truly wins when true lifts are small compared with the noise: with a standard error twice the typical lift, a reported 0.95 wins about 77% of the time. See [How often a reported probability wins](methods.md#how-often-a-reported-probability-wins).
   - `p_value`: the adjusted fixed-horizon p-value from `comparisons`.
   - `always_valid_p_value`: the adjusted always-valid (mSPRT) p-value from `comparisons`; it follows the running max e-value under `--state`.
   - `repeated_p_value`: the adjusted repeated p-value from the group-sequential alpha-spending boundary, valid at the planned looks but not always valid. Reserved for now: `--method group-sequential` does not support `--recommend` yet.
