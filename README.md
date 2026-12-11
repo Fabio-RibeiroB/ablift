@@ -1,13 +1,18 @@
-<img src="https://raw.githubusercontent.com/ablift/ablift/main/docs/banner.svg" alt="ablift: A/B test statistics in one CLI, built for agents and pipelines. Relative lift vs control with 97.5% anytime-valid intervals from the sequential checkout example: new_checkout +17.5% (+3.6% to +33.5%); express_pay +4.2% (-8.6% to +18.8%)" width="600">
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ablift/ablift/main/docs/banner-dark.svg">
+    <img src="https://raw.githubusercontent.com/ablift/ablift/main/docs/banner-light.svg" alt="ablift: A/B test statistics in one CLI, built for agents and pipelines. Install with uv tool install ablift" width="440">
+  </picture>
+</p>
 
-# ablift
-
-[![PyPI](https://img.shields.io/pypi/v/ablift?label=PyPI)](https://pypi.org/project/ablift/)
-[![CI](https://github.com/ablift/ablift/actions/workflows/ci.yml/badge.svg)](https://github.com/ablift/ablift/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/pypi/pyversions/ablift)](https://pypi.org/project/ablift/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ablift/ablift/blob/main/LICENSE)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
-[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+<p align="center">
+  <a href="https://pypi.org/project/ablift/"><img src="https://img.shields.io/pypi/v/ablift?label=PyPI" alt="PyPI"></a>
+  <a href="https://github.com/ablift/ablift/actions/workflows/ci.yml"><img src="https://github.com/ablift/ablift/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/ablift/"><img src="https://img.shields.io/pypi/pyversions/ablift" alt="Python"></a>
+  <a href="https://github.com/ablift/ablift/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="Ruff"></a>
+  <a href="https://github.com/astral-sh/uv"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json" alt="uv"></a>
+</p>
 
 **Rigorous A/B test statistics in one CLI, built for agents and pipelines. JSON in, JSON out.**
 
