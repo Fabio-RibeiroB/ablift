@@ -291,7 +291,7 @@ def test_a_relative_margin_counts_the_controls_noise(method: str) -> None:
         method, (4100, 200_000), (8000, 200_000), max_relative_change=1.0, test="non_inferiority"
     )
     payload["variants"][1]["conversions"] = 300
-    payload["decision_policy"] = {"enabled": True, "bayes_prob_beats_control": 0.95}
+    payload["decision_policy"] = {"enabled": True}
     result = run(payload)
     (g,) = result.guardrails
     assert g.outcome == "inconclusive", g.reason

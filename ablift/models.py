@@ -75,6 +75,14 @@ DEFAULT_MAX_EXPECTED_LOSS = 0.001
 DEFAULT_MAX_RELATIVE_EXPECTED_LOSS = 0.01
 
 
+# The decision_policy fields only Bayesian recommendations read.
+BAYESIAN_POLICY_KEYS = (
+    "bayes_prob_beats_control",
+    "max_expected_loss",
+    "max_relative_expected_loss",
+)
+
+
 @dataclass
 class DecisionThresholds:
     """Bayesian ship thresholds.

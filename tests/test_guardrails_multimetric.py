@@ -33,7 +33,10 @@ def _abn_bounce_guardrail_v2_regressed(max_relative_change: float = 0.03):
     }
 
 
-def _policy():
+def _policy(method):
+    # The thresholds only apply under bayesian; other methods reject them (#438).
+    if method != "bayesian":
+        return {"enabled": True}
     return {
         "enabled": True,
         "bayes_prob_beats_control": 0.95,
@@ -50,7 +53,7 @@ class StatisticalGuardrailTests(unittest.TestCase):
                 **bayes_only(method, samples=4000, random_seed=11),
                 "variants": _abn_primary_variants(),
                 "guardrails": [_abn_bounce_guardrail_v2_regressed()],
-                "decision_policy": _policy(),
+                "decision_policy": _policy(method),
             }
             result = analyze(parse_payload(payload))
             self.assertEqual(len(result.guardrails), 2, method)
@@ -110,7 +113,7 @@ class StatisticalGuardrailTests(unittest.TestCase):
                 **bayes_only(method, samples=4000, random_seed=7),
                 "variants": _abn_primary_variants(),
                 "guardrails": [arpu_guardrail],
-                "decision_policy": _policy(),
+                "decision_policy": _policy(method),
             }
             result = analyze(parse_payload(payload))
             by_var = {g.variant: g for g in result.guardrails}
@@ -142,7 +145,7 @@ class StatisticalGuardrailTests(unittest.TestCase):
                         ],
                     }
                 ],
-                "decision_policy": _policy(),
+                "decision_policy": _policy(method),
             }
             result = analyze(parse_payload(payload))
             self.assertTrue(result.guardrails[0].passed, method)
@@ -168,7 +171,7 @@ class StatisticalGuardrailTests(unittest.TestCase):
                 **bayes_only(method, samples=4000, random_seed=7),
                 "variants": _abn_primary_variants(),
                 "guardrails": [both_fail],
-                "decision_policy": _policy(),
+                "decision_policy": _policy(method),
             }
             result = analyze(parse_payload(payload))
             self.assertFalse(result.guardrails_passed, method)
@@ -196,7 +199,7 @@ class StatisticalGuardrailTests(unittest.TestCase):
                 **bayes_only(method, samples=4000, random_seed=7),
                 "variants": variants,
                 "guardrails": [_abn_bounce_guardrail_v2_regressed()],
-                "decision_policy": _policy(),
+                "decision_policy": _policy(method),
             }
             result = analyze(parse_payload(payload))
             assert result.recommendation is not None
@@ -221,7 +224,7 @@ class StatisticalGuardrailTests(unittest.TestCase):
                 **bayes_only(method, samples=4000, random_seed=7),
                 "variants": variants,
                 "guardrails": [_abn_bounce_guardrail_v2_regressed()],
-                "decision_policy": _policy(),
+                "decision_policy": _policy(method),
             }
             result = analyze(parse_payload(payload))
             assert result.recommendation is not None
@@ -295,7 +298,7 @@ class SecondaryMetricsTests(unittest.TestCase):
                 **bayes_only(method, samples=4000, random_seed=7),
                 "variants": _abn_primary_variants(),
                 "secondary_metrics": secondary,
-                "decision_policy": _policy(),
+                "decision_policy": _policy(method),
             }
             result = analyze(parse_payload(payload))
             self.assertEqual(len(result.secondary_metrics), 2, method)
