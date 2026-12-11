@@ -340,7 +340,9 @@ class TestValidateOnlyMode:
             ),
             encoding="utf-8",
         )
-        bad_res = runner.invoke(cli, ["analyze", str(bad), "--validate-only"])
+        bad_res = runner.invoke(
+            cli, ["analyze", "--method", "bayesian", str(bad), "--validate-only"]
+        )
         assert bad_res.exit_code == 1
         assert "Error" in bad_res.output
 

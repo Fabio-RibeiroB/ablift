@@ -53,6 +53,8 @@ def test_cli_interval_follows_alpha_on_the_issue_example():
             cli,
             [
                 "analyze",
+                "--method",
+                "bayesian",
                 str(ROOT / "examples" / "checkout_test.csv"),
                 "--no-config",
                 "--alpha",

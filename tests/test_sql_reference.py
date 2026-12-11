@@ -158,7 +158,17 @@ def test_reference_sql_aggregates_match_hand_computed_values_and_pipe_into_cli()
     # Default ARPU analysis from the 5-column aggregated CSV over stdin:
     arpu_result = runner.invoke(
         cli,
-        ["analyze", "--input", "-", "--input-format", "csv", "--samples", "1000"],
+        [
+            "analyze",
+            "--method",
+            "bayesian",
+            "--input",
+            "-",
+            "--input-format",
+            "csv",
+            "--samples",
+            "1000",
+        ],
         input=csv_text,
     )
     assert arpu_result.exit_code == 0, arpu_result.output
@@ -174,6 +184,8 @@ def test_reference_sql_aggregates_match_hand_computed_values_and_pipe_into_cli()
         cli,
         [
             "analyze",
+            "--method",
+            "bayesian",
             "--input",
             "-",
             "--input-format",
@@ -280,7 +292,9 @@ def test_documented_is_control_column_is_accepted() -> None:
         "treatment,5,3,115.0,4625.0,0\n"
     )
     result = CliRunner().invoke(
-        cli, ["analyze", "--input", "-", "--input-format", "csv"], input=csv_text
+        cli,
+        ["analyze", "--method", "bayesian", "--input", "-", "--input-format", "csv"],
+        input=csv_text,
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["comparisons"][0]["control"] == "baseline"

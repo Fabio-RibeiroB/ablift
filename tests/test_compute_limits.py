@@ -20,7 +20,7 @@ def invoke(*args: str):
 
 def test_bayesian_samples_over_memory_budget_is_a_clean_error():
     too_many = MAX_POSTERIOR_DRAWS // 3 + 1
-    res = invoke("analyze", "--input", CHECKOUT, "--samples", str(too_many))
+    res = invoke("analyze", "--input", CHECKOUT, "--method", "bayesian", "--samples", str(too_many))
     assert res.exit_code == 1
     assert "posterior-draw memory limit" in res.output
     assert f"{MAX_POSTERIOR_DRAWS // 3:,}" in res.output
@@ -34,7 +34,9 @@ def test_bootstrap_over_budget_is_a_usage_error(tmp_path):
     ]
     path = tmp_path / "rows.csv"
     path.write_text("\n".join(rows) + "\n")
-    res = invoke("analyze", "--input", str(path), "--bootstrap-samples", "1000000")
+    res = invoke(
+        "analyze", "--input", str(path), "--method", "bayesian", "--bootstrap-samples", "1000000"
+    )
     assert res.exit_code == 2
     assert "use at most 100,000" in res.output
 
@@ -44,7 +46,7 @@ def test_out_of_memory_becomes_a_clean_error(monkeypatch):
         raise MemoryError
 
     monkeypatch.setattr(engine_module, "analyze", boom)
-    res = invoke("analyze", "--input", CHECKOUT)
+    res = invoke("analyze", "--input", CHECKOUT, "--method", "bayesian")
     assert res.exit_code == 1
     assert "Ran out of memory" in res.output
     assert "Traceback" not in res.output

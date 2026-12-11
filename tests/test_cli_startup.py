@@ -78,7 +78,9 @@ def test_did_runs_blas_on_one_thread_by_default():
 
 
 def test_other_commands_keep_the_default_blas_threads():
-    seen = _blas_threads_at_numpy_import("analyze", str(EXAMPLES / "latency_rows.csv"))
+    seen = _blas_threads_at_numpy_import(
+        "analyze", str(EXAMPLES / "latency_rows.csv"), "--method", "bayesian"
+    )
     assert seen == dict.fromkeys(THREAD_VARIABLES)
 
 

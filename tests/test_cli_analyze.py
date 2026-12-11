@@ -19,7 +19,9 @@ class AnalyzeCliTests(unittest.TestCase):
                 "variant_name,sessions,orders\ncontrol,1000,40\nv1,1000,45\n",
                 encoding="utf-8",
             )
-            result = runner.invoke(cli, ["analyze", "--input", str(input_path)])
+            result = runner.invoke(
+                cli, ["analyze", "--method", "bayesian", "--input", str(input_path)]
+            )
 
         self.assertEqual(result.exit_code, 0, result.output)
         payload = json.loads(result.stdout)
@@ -38,7 +40,9 @@ class AnalyzeCliTests(unittest.TestCase):
                 "group_name,sessions\ncontrol,1000\nv1,1000\n",
                 encoding="utf-8",
             )
-            result = runner.invoke(cli, ["analyze", "--input", str(input_path)])
+            result = runner.invoke(
+                cli, ["analyze", "--method", "bayesian", "--input", str(input_path)]
+            )
 
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn("at least 3 columns", result.output)
@@ -54,7 +58,10 @@ class AnalyzeCliTests(unittest.TestCase):
         ]
         for name, metric, extra in cases:
             sampling = [] if "sequential" in extra else ["--samples", "2000"]
-            result = runner.invoke(cli, ["analyze", "--input", str(root / name), *sampling, *extra])
+            result = runner.invoke(
+                cli,
+                ["analyze", "--method", "bayesian", "--input", str(root / name), *sampling, *extra],
+            )
             self.assertEqual(result.exit_code, 0, f"{name}: {result.output}")
             payload = json.loads(result.stdout)
             self.assertEqual(payload["analysis_settings"]["primary_metric"], metric, name)
@@ -131,6 +138,8 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
                 cli,
                 [
                     "analyze",
+                    "--method",
+                    "bayesian",
                     "--input",
                     str(input_path),
                     "--samples",
@@ -304,6 +313,8 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
                         cli,
                         [
                             "analyze",
+                            "--method",
+                            "bayesian",
                             "--input",
                             str(input_path),
                             "--expected-split",
@@ -339,7 +350,7 @@ class AnalyzeExpectedSplitCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "both.json"
             path.write_text(json.dumps(payload), encoding="utf-8")
-            result = runner.invoke(cli, ["analyze", "--input", str(path)])
+            result = runner.invoke(cli, ["analyze", "--method", "bayesian", "--input", str(path)])
         self.assertEqual(result.exit_code, 1, result.output)
         self.assertIn("Cannot specify both", result.output)
         self.assertNotIn("Traceback", result.output)

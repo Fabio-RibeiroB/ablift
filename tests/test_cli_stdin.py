@@ -204,7 +204,10 @@ class StdinCliTests(unittest.TestCase):
     def test_malformed_stdin_clean_errors(self):
         cases = [
             (["analyze", "--input", "-"], "{not valid json"),
-            (["analyze", "--input", "-", "--input-format", "csv"], "a,b,c\n"),
+            (
+                ["analyze", "--input", "-", "--input-format", "csv", "--method", "bayesian"],
+                "a,b,c\n",
+            ),
             (["duration", "--input", "-"], "{not valid json"),
             (["duration", "--input", "-", "--input-format", "json"], "[1, 2]"),
             (["duration", "--input", "-"], '{"baseline_rate": 0.04, "bogus": 1}'),

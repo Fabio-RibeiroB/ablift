@@ -19,7 +19,7 @@ from ablift.cli import cli
 CHECKOUT = str(Path(__file__).resolve().parents[1] / "examples" / "checkout_test.csv")
 POWER = ["power", "--method", "fixed", "--baseline-rate", "0.04", "--n-per-variant", "20000"]
 POWER += ["--relative-mde", "0.05"]
-ANALYZE = ["analyze", "--input", CHECKOUT, "--samples", "2000"]
+ANALYZE = ["analyze", "--input", CHECKOUT, "--method", "bayesian", "--samples", "2000"]
 GEO = str(Path(CHECKOUT).with_name("geo_panel.csv"))
 OLD = b'{"old": "result"}\n'
 not_root = pytest.mark.skipif(

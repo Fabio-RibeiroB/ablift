@@ -83,11 +83,14 @@ class CliMethodScopedSettingsTests(unittest.TestCase):
 
     def test_repo_root_has_no_tool_ablift_config(self):
         # Running from the repo checkout must behave like a run anywhere else (#319).
-        res = self.invoke(["--input", "examples/checkout_test.csv", "--samples", "2000"], ROOT)
+        args = ["--input", "examples/checkout_test.csv", "--samples", "2000"]
+        res = self.invoke([*args, "--method", "bayesian"], ROOT)
         self.assertEqual(res.exit_code, 0, res.output)
         settings = json.loads(res.stdout)["analysis_settings"]
         self.assertIsNone(settings["config_source"])
-        self.assertIn("no method given", res.stderr)
+        unset = self.invoke(args, ROOT)  # the repo sets no method either
+        self.assertEqual(unset.exit_code, 2, unset.output)
+        self.assertIn("analyze needs a method", unset.stderr)
 
     def test_pyproject_method_scoped_defaults_never_trigger_rejection(self):
         (self.dir / "pyproject.toml").write_text(

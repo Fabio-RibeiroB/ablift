@@ -55,7 +55,7 @@ def split_resample_seed(
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
         raise ValueError(f"random_seed must be a non-negative integer, got {raw!r}.")
     interp = payload.get("input_interpretation") or {}
-    method = str(payload.get("method") or "bayesian")
+    method = str(payload["method"])
     if payload.get("random_seed") is None or _uses_random_seed(
         method, interp, cross_fit_cuped=interp.get("_cuped_cross_fit")
     ):

@@ -54,7 +54,10 @@ def test_repeated_and_cross_arm_units_are_counted_and_flagged():
 def test_unit_is_for_row_level_data_only():
     res = CliRunner().invoke(
         cli,
-        ["analyze", "-", "--no-config", "--columns", "variant=g,visitors=n,conversions=c,unit=id"],
+        [
+            *("analyze", "-", "--no-config", "--method", "bayesian"),
+            *("--columns", "variant=g,visitors=n,conversions=c,unit=id"),
+        ],
         input="id,g,n,c\n1,control,10,1\n2,b,10,2\n",
     )
     assert res.exit_code == 2
@@ -83,7 +86,10 @@ def _report(csv: str, tmp_path, *extra: str) -> tuple[dict, str]:
     report = tmp_path / "report.md"
     res = CliRunner().invoke(
         cli,
-        ["analyze", "-", "--no-config", "--columns", ISSUE_MAP, "--report", str(report), *extra],
+        [
+            *("analyze", "-", "--no-config", "--method", "bayesian", "--columns", ISSUE_MAP),
+            *("--report", str(report), *extra),
+        ],
         input=csv,
     )
     assert res.exit_code == 0, res.output
@@ -119,6 +125,8 @@ def test_blank_unit_ids_are_counted_and_flagged_without_gating(tmp_path):
             "analyze",
             "-",
             "--no-config",
+            "--method",
+            "bayesian",
             "--recommend",
             "--columns",
             "variant=arm,outcome=converted",

@@ -53,7 +53,7 @@ For sizing (`ablift duration --method <sequential|fixed|bayesian|group-sequentia
 
 ## Sharp edges
 
-- **Exit codes:** `1` is a value, data or state error; `2` is a command-line invocation error (flags, paths). A failed SRM or A/A check exits `0`.
+- **Exit codes:** `1` is a value, data or state error; `2` is a command-line invocation error (flags, paths, or `analyze` with no method). A failed SRM or A/A check exits `0`.
 - **Method-scoped flags exit 2 on mismatch:** a flag outside its method, or a combination ablift rejects, exits `2` with a message naming it. Read [`references/flag-combinations.md`](references/flag-combinations.md) instead of retrying variations.
 - **Thresholds, guardrails and sparse data:** before reporting a passed guardrail, a ROPE or expected-loss verdict, or an interval under `sparse_conversions`, read [`references/metrics-and-cuped.md`](references/metrics-and-cuped.md).
 - **Stdout report pairing:** `--report -` requires `--output FILE` (otherwise exit 2) so Markdown and JSON never collide on stdout; `--text` prints the report alone in place of the JSON.

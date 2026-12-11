@@ -161,14 +161,18 @@ class PrecedenceTests(TmpDirCase):
             "[tool.ablift]\nsamples = 2000\n\n[tool.ablift.decision_policy]\n"
             "enabled = true\nbayes_prob_beats_control = 0.8\nmax_expected_loss = 0.01\n"
         )
-        data = json.loads(self.run_in_dir(["analyze", "--input", src.name]).stdout)
+        data = json.loads(
+            self.run_in_dir(["analyze", "--method", "bayesian", "--input", src.name]).stdout
+        )
         self.assertIsNotNone(data["recommendation"])
         policy = data["analysis_settings"]["decision_policy"]
         self.assertEqual(policy["thresholds"]["bayes_prob_beats_control"], 0.8)
 
         # flag overrides a single threshold, the rest comes from pyproject
         data = json.loads(
-            self.run_in_dir(["analyze", "--input", src.name, "--prob-threshold", 0.7]).stdout
+            self.run_in_dir(
+                ["analyze", "--method", "bayesian", "--input", src.name, "--prob-threshold", 0.7]
+            ).stdout
         )
         policy = data["analysis_settings"]["decision_policy"]
         self.assertEqual(policy["thresholds"]["bayes_prob_beats_control"], 0.7)
@@ -180,7 +184,9 @@ class PrecedenceTests(TmpDirCase):
             "[tool.ablift]\nsamples = 2000\n\n[tool.ablift.decision_policy]\n"
             "enabled = true\nbayes_prob_beats_control = 0.8\nmax_expected_loss = 0.01\n"
         )
-        result = self.run_in_dir(["analyze", "--input", src.name, "--no-recommend"])
+        result = self.run_in_dir(
+            ["analyze", "--method", "bayesian", "--input", src.name, "--no-recommend"]
+        )
         self.assertEqual(result.exit_code, 0, result.output)
         data = json.loads(result.stdout)
         self.assertIsNone(data["recommendation"])
@@ -189,7 +195,17 @@ class PrecedenceTests(TmpDirCase):
     def test_prob_threshold_alone_enables_policy(self):
         src = self.write("in.csv", CSV_BASIC)
         result = self.run_cli(
-            ["analyze", "--input", src, "--prob-threshold", 0.9, "--samples", 2000]
+            [
+                "analyze",
+                "--method",
+                "bayesian",
+                "--input",
+                src,
+                "--prob-threshold",
+                0.9,
+                "--samples",
+                2000,
+            ]
         )
         self.assertEqual(result.exit_code, 0, result.output)
         data = json.loads(result.stdout)
@@ -270,7 +286,9 @@ class AnalyzeErrorTests(TmpDirCase):
     def test_json_conversions_exceed_visitors(self):
         payload = json.loads(json.dumps(BASE_PAYLOAD))
         payload["variants"][1]["conversions"] = 5000
-        result = self.analyze_error("over.json", json.dumps(payload))
+        result = self.analyze_error(
+            "over.json", json.dumps(payload), extra=("--method", "bayesian")
+        )
         self.assertIn("cannot exceed visitors", result.output)
 
     def test_json_array_instead_of_object(self):
