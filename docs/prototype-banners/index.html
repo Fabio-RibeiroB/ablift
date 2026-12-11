@@ -1,0 +1,139 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway, round 2. Question: what should the top of the ablift README look like?
+     Wordmark + headline + install variants on a mock of the GitHub README, switchable via ?variant= (B, 1-4), arrow keys,
+     T for light/dark, M for phone width. Open this file directly in a browser. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>README banner prototype</title>
+<style>
+  :root { --bg:#0d1117; --fg:#e6edf3; --muted:#8b949e; --border:#30363d; --code:#161b22; --link:#4493f8; }
+  [data-theme=light] { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --border:#d1d9e0; --code:#f6f8fa; --link:#0969da; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
+  .repo { max-width:1012px; margin:0 auto; padding:16px; }
+  .crumb { font-size:20px; margin:8px 0 16px; } .crumb a { color:var(--link); text-decoration:none; }
+  .readme { border:1px solid var(--border); border-radius:6px; }
+  .readme-head { padding:8px 16px; border-bottom:1px solid var(--border); font-size:14px; font-weight:600; }
+  .md { padding:32px; max-width:830px; }
+  [data-mobile] .repo { max-width:390px; } [data-mobile] .md { padding:16px; }
+  .md h1 { font-size:2em; border-bottom:1px solid var(--border); padding-bottom:.3em; margin:.67em 0 16px; }
+  .md h2 { font-size:1.5em; border-bottom:1px solid var(--border); padding-bottom:.3em; margin:24px 0 16px; }
+  .md p { margin:0 0 16px; } .md img { max-width:100%; }
+  .md a { color:var(--link); text-decoration:none; }
+  .badges img { height:20px; margin-right:2px; }
+  pre { background:var(--code); border-radius:6px; padding:16px; overflow:auto; font:13.6px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; margin:0 0 16px; }
+  .center { text-align:center; } .center .badges img { margin:0 1px; }
+  .caption { color:var(--muted); font-size:14px; }
+  .fold { border-top:2px dashed #d24f72; color:#d24f72; font-size:12px; margin:0 -32px; padding:2px 8px; }
+  .h1logo { height:1em; vertical-align:-0.1em; margin-right:8px; border-radius:6px; }
+  .bar { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); display:flex; gap:8px; align-items:center;
+         background:#fff; color:#000; border-radius:999px; padding:6px 10px; box-shadow:0 6px 24px rgba(0,0,0,.45);
+         font:600 14px system-ui,sans-serif; z-index:9; white-space:nowrap; }
+  .bar button { border:0; background:#eee; border-radius:999px; padding:6px 12px; font:inherit; cursor:pointer; }
+  .bar .label { min-width:260px; text-align:center; }
+  .note { max-width:830px; margin:12px auto 90px; padding:0 16px; color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<div class="repo">
+  <div class="crumb"><a href="#">ablift</a> / <a href="#"><b>ablift</b></a></div>
+  <div class="readme">
+    <div class="readme-head">README</div>
+    <div class="md" id="md"></div>
+  </div>
+</div>
+<div class="note" id="note"></div>
+<div class="bar">
+  <button id="prev" title="previous (←)">←</button>
+  <span class="label" id="label"></span>
+  <button id="next" title="next (→)">→</button>
+  <button id="theme" title="T">theme</button>
+  <button id="mobile" title="M">phone</button>
+</div>
+<script>
+const BADGES = `<p class="badges">
+  <img src="https://img.shields.io/pypi/v/ablift?label=PyPI" alt="PyPI">
+  <img src="https://github.com/ablift/ablift/actions/workflows/ci.yml/badge.svg" alt="CI">
+  <img src="https://img.shields.io/pypi/pyversions/ablift" alt="Python">
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="License">
+  <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="Ruff">
+  <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json" alt="uv"></p>`;
+const TAG = `<p><b>Rigorous A/B test statistics in one CLI, built for agents and pipelines. JSON in, JSON out.</b></p>`;
+const BLURB = `<p>Analyze A/B/n experiments (sequential mSPRT, group-sequential, fixed-horizon, Bayesian), catch broken randomization, apply CUPED/CUPAC, plan sample size and power, and run balanced-panel difference-in-differences from CSV, XLSX, JSON, or stdin with no notebook glue and no <code>scipy</code>/<code>statsmodels</code> at runtime.</p>`;
+const CODE = `<pre>ablift analyze examples/checkout_test.csv --method sequential</pre>
+<pre>{
+  "srm": {"passed": true},
+  "risk_flags": [],
+  "comparisons": [
+    {"treatment": "new_checkout", "relative_lift": 0.175,
+     "relative_ci_low": 0.036, "relative_ci_high": 0.335, "significant": true},
+    {"treatment": "express_pay", "relative_lift": 0.042,
+     "relative_ci_low": -0.086, "relative_ci_high": 0.188, "significant": false}
+  ]
+}</pre>`;
+const FOLD = `<div class="fold">≈ first screen ends here on a laptop</div>`;
+const H1 = `<h1>ablift</h1>`;
+
+const PROOF = `<h2>Validated</h2>
+  <p><img src="e-proof.svg" width="100%" alt="False positives when checking a no-effect test 20 times"><br>
+  <span class="caption">Check a fixed or Bayesian test every day and about 1 in 4 no-effect tests "wins". The sequential methods are built for repeated checks and stay near 5%. <a href="#">Full results</a>.</span></p>`;
+const REST = `${BLURB}${CODE}${PROOF}`;
+const V = {
+  B: { name: "Reference: profile banner",
+       why: "Round 1 favourite, kept for comparison. The new variants drop its chart.",
+       html: () => `<p><img src="b-profile.svg" width="100%" alt=""></p>${H1}${BADGES}${TAG}${REST}` },
+  1: { name: "Wide card",
+       why: "B minus the chart: logo and wordmark left, headline and install right. The banner replaces the h1, so the badges sit directly under it.",
+       html: () => `<p><img src="v1-wide.svg" width="100%" alt=""></p>${BADGES}${REST}` },
+  2: { name: "Centered stack, light/dark",
+       why: "FastAPI, Polars and Pydantic layout plus the install command. No card, so it blends into GitHub's light or dark theme (served with &lt;picture&gt;). Badges centered under it.",
+       html: (t) => `<div class="center"><p><img src="v2-stack-${t}.svg" width="440" alt=""></p>${BADGES}</div>${REST}` },
+  3: { name: "Slim strip",
+       why: "Shortest option: logo, wordmark, install, one row. The headline stays as real bold text underneath, where GitHub search and screen readers see it.",
+       html: () => `<p><img src="v3-strip.svg" width="100%" alt=""></p>${BADGES}${TAG}${REST}` },
+  4: { name: "Terminal card",
+       why: "The banner is a terminal session: install, the tool's splash, then the next command waiting at a blinking prompt.",
+       html: () => `<p><img src="v4-terminal.svg" width="100%" alt=""></p>${BADGES}${REST}` },
+};
+const KEYS = Object.keys(V);
+const params = new URLSearchParams(location.search);
+let cur = KEYS.includes(params.get("variant")) ? params.get("variant") : "1";
+let theme = params.get("theme") === "light" ? "light" : "dark";
+let mobile = params.has("mobile");
+
+function render() {
+  document.documentElement.dataset.theme = theme;
+  if (mobile) document.documentElement.dataset.mobile = ""; else delete document.documentElement.dataset.mobile;
+  const v = V[cur];
+  const md = document.getElementById("md");
+  md.innerHTML = v.html(theme);
+  // fold line at ~700px of README content on a laptop
+  if (!mobile) {
+    let y = 0;
+    for (const el of [...md.children]) { y += el.getBoundingClientRect().height; if (y > 560) { el.insertAdjacentHTML("beforebegin", FOLD); break; } }
+  }
+  document.getElementById("label").textContent = `${cur} (${v.name})`;
+  document.getElementById("note").innerHTML = `<b>${cur}: ${v.name}.</b> ${v.why}`;
+  const p = new URLSearchParams({ variant: cur });
+  if (theme === "light") p.set("theme", "light");
+  if (mobile) p.set("mobile", "");
+  history.replaceState(null, "", "?" + p);
+}
+const step = (d) => { cur = KEYS[(KEYS.indexOf(cur) + d + KEYS.length) % KEYS.length]; render(); };
+document.getElementById("prev").onclick = () => step(-1);
+document.getElementById("next").onclick = () => step(1);
+document.getElementById("theme").onclick = () => { theme = theme === "dark" ? "light" : "dark"; render(); };
+document.getElementById("mobile").onclick = () => { mobile = !mobile; render(); };
+addEventListener("keydown", (e) => {
+  if (e.target.closest("input,textarea,[contenteditable]")) return;
+  if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === "ArrowRight") step(1);
+  else if (e.key === "t") document.getElementById("theme").click();
+  else if (e.key === "m") document.getElementById("mobile").click();
+});
+addEventListener("load", render);
+render();
+</script>
+</body>
+</html>
