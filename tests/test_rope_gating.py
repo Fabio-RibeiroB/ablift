@@ -177,8 +177,8 @@ def test_relative_rope_with_strata_needs_bayesian() -> None:
         for v, c in (("control", 300), ("treatment", 330))
     )
     result = run(csv, "--method", "fixed", "--stratum-column", "stratum", "--relative-rope", "0.05")
-    assert result.exit_code == 1
-    assert "relative_rope" in result.output
+    assert result.exit_code == 2
+    assert "--relative-rope" in result.output
 
 
 def test_group_sequential_rejects_relative_rope_and_accepts_absolute_rope(tmp_path: Path) -> None:

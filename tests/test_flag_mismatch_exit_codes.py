@@ -107,6 +107,59 @@ def test_quantile_flag_runs_with_method_fixed() -> None:
     assert result.exit_code == 0, result.output
 
 
+def test_quantile_flag_conflict_wins_over_an_aggregated_table() -> None:
+    # The flag conflict is in the invocation, so it exits 2 whatever shape the input has.
+    result = analyze(
+        str(EXAMPLES / "checkout_test.csv"),
+        *("--method", "sequential", "--primary-metric", "quantile"),
+    )
+    fails(result, 2, "--primary-metric quantile", "--method fixed")
+
+
+def test_method_flag_conflicts_win_over_unreadable_input(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.csv"
+    broken.write_text("not,a\nvalid\n", encoding="utf-8")
+    result = analyze(str(broken), "--method", "fixed", "--sequential-tau", "0.5")
+    fails(result, 2, "--sequential-tau", "--method fixed")
+
+
+STRAT_CSV = "variant,plat,visitors,conversions\n" + "".join(
+    f"{v},{s},1000,{c}\n" for s in ("ios", "web") for v, c in (("control", 40), ("v1", 60))
+)
+STRATUM_FLAGS = {
+    "--stratum-column": ("--stratum-column", "plat"),
+    "--columns": (
+        "--columns",
+        "variant=variant,visitors=visitors,conversions=conversions,stratum=plat",
+    ),
+}
+
+
+@pytest.mark.parametrize("stratum_flag", sorted(STRATUM_FLAGS))
+@pytest.mark.parametrize("method", ["fixed", "sequential"])
+def test_relative_rope_flag_with_stratum_flag_needs_bayesian(
+    tmp_path: Path, method: str, stratum_flag: str
+) -> None:
+    (tmp_path / "strat.csv").write_text(STRAT_CSV, encoding="utf-8")
+    result = analyze(
+        str(tmp_path / "strat.csv"),
+        *("--method", method, "--relative-rope", "0.02", *STRATUM_FLAGS[stratum_flag]),
+    )
+    fails(result, 2, "--relative-rope", stratum_flag, "--method bayesian", "--rope")
+
+
+@pytest.mark.parametrize("stratum_flag", sorted(STRATUM_FLAGS))
+def test_relative_rope_flag_with_stratum_flag_runs_under_bayesian(
+    tmp_path: Path, stratum_flag: str
+) -> None:
+    (tmp_path / "strat.csv").write_text(STRAT_CSV, encoding="utf-8")
+    result = analyze(
+        str(tmp_path / "strat.csv"),
+        *("--method", "bayesian", "--relative-rope", "0.02", *STRATUM_FLAGS[stratum_flag]),
+    )
+    assert result.exit_code == 0, result.output
+
+
 # --- Input settings that do not apply to the method: exit 1 -----------------------------------
 
 
@@ -250,3 +303,23 @@ def test_json_recommendation_with_group_sequential_names_the_field(tmp_path: Pat
     fails(result, 1, "decision_policy.enabled", "group-sequential")
     assert "analyze them" not in result.stderr
     assert "pyproject.toml" not in result.stderr
+
+
+# --- relative_rope with strata from the input or [tool.ablift]: exit 1 --------------------------
+
+
+def test_json_strata_with_relative_rope_flag_stays_an_input_error() -> None:
+    arms = [dict(v) for v in VARIANTS]
+    strata = [{"name": s, "variants": arms} for s in ("ios", "web")]
+    payload = json.dumps({"experiment_name": "t", "method": "fixed", "strata": strata})
+    result = analyze("-", "--relative-rope", "0.02", stdin=payload)
+    fails(result, 1, "relative_rope", "stratified")
+
+
+def test_config_stratum_column_with_relative_rope_flag_stays_an_input_error(
+    tmp_path: Path,
+) -> None:
+    cwd = project(tmp_path, '[tool.ablift]\nstratum_column = "plat"\n')
+    (cwd / "in.csv").write_text(STRAT_CSV, encoding="utf-8")
+    result = analyze("in.csv", "--method", "fixed", "--relative-rope", "0.02", cwd=cwd)
+    fails(result, 1, "relative_rope", "stratified")

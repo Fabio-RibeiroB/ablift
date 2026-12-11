@@ -33,6 +33,7 @@ from .cli_config import (
     SEQ,
     VR,
     SectionedCommand,
+    _cli_stratum_flag,
     _load_analysis_payload,
     _load_project_config,
     _option,
@@ -963,6 +964,37 @@ def analyze(
         "non_inferiority_margin": non_inferiority_margin,
         "expected_split": parsed_expected_split,
     }
+
+    def check_method_flags(effective_method: str) -> None:
+        _validate_analyze_method_flags(
+            effective_method=effective_method,
+            sequential_tau=sequential_tau,
+            prob_threshold=prob_threshold,
+            max_expected_loss=max_expected_loss,
+            max_relative_expected_loss=max_relative_expected_loss,
+            samples=samples,
+            random_seed=random_seed,
+            bootstrap_samples=bootstrap_samples,
+            cuped_folds=cuped_folds,
+            correction=correction,
+            state_path=state_path,
+            prior_beta=prior_beta,
+            prior_nig=prior_nig,
+            aa_resamples=aa_resamples,
+            max_n_total=max_n_total,
+            spending=spending,
+            validate_only=validate_only,
+            force=force,
+            recommend=recommend,
+            relative_rope=relative_rope,
+            primary_metric=primary_metric,
+            stratum_flag=_cli_stratum_flag(stratum_column, columns),
+        )
+
+    if method is not None:
+        # --method wins over the input and [tool.ablift], so a flag conflict with it exits 2
+        # before reading the input could fail first.
+        check_method_flags(method)
     config_payload, config_source = _load_project_config(use_config=not no_config)
     try:
         input_payload, table_source = _load_analysis_payload(
@@ -990,29 +1022,7 @@ def analyze(
 
     # _load_analysis_payload exits 2 unless --method, the JSON or [tool.ablift] gave a method.
     effective_method = str(input_payload["method"])
-    _validate_analyze_method_flags(
-        effective_method=effective_method,
-        sequential_tau=sequential_tau,
-        prob_threshold=prob_threshold,
-        max_expected_loss=max_expected_loss,
-        max_relative_expected_loss=max_relative_expected_loss,
-        samples=samples,
-        random_seed=random_seed,
-        bootstrap_samples=bootstrap_samples,
-        cuped_folds=cuped_folds,
-        correction=correction,
-        state_path=state_path,
-        prior_beta=prior_beta,
-        prior_nig=prior_nig,
-        aa_resamples=aa_resamples,
-        max_n_total=max_n_total,
-        spending=spending,
-        validate_only=validate_only,
-        force=force,
-        recommend=recommend,
-        relative_rope=relative_rope,
-        primary_metric=primary_metric,
-    )
+    check_method_flags(effective_method)
     if input_payload.get("non_inferiority_margin") is not None:
         from .parsing import non_inferiority_conflict
 
