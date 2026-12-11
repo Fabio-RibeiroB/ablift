@@ -20,6 +20,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "srm-output",
     "did-output",
     "did-validate-output",
+    "doctor-output",
     "sequential-state",
     "group-sequential-state",
     "bayesian-state",
@@ -3180,6 +3181,52 @@ def build_srm_output_schema() -> dict[str, Any]:
     }
 
 
+def build_doctor_output_schema() -> dict[str, Any]:
+    """Return the JSON Schema for ``ablift doctor`` JSON output payloads."""
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/v{SCHEMA_VERSION}/doctor-output.json",
+        "title": "ablift doctor output",
+        "description": (
+            f"Output JSON contract for 'ablift doctor' (schema_version {SCHEMA_VERSION})."
+        ),
+        "type": "object",
+        "properties": {
+            "schema_version": {"type": "string", "const": SCHEMA_VERSION},
+            "ok": {"type": "boolean", "description": "True when every check passed."},
+            "checks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": (
+                                "'python_version', or 'dependency_<package>' for each "
+                                "runtime dependency."
+                            ),
+                        },
+                        "passed": {"type": "boolean"},
+                        "detail": {
+                            "type": "string",
+                            "description": "The installed version, or 'not installed'.",
+                        },
+                        "required": {
+                            "type": "string",
+                            "description": "The minimum version, such as '>=3.11'.",
+                        },
+                    },
+                    "required": ["name", "passed", "detail", "required"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["schema_version", "ok", "checks"],
+        "additionalProperties": False,
+    }
+
+
 def build_sequential_state_schema() -> dict[str, Any]:
     """Return the JSON Schema for the ``ablift analyze --state`` file."""
     return {
@@ -3445,6 +3492,7 @@ _SCHEMA_BUILDERS = {
     "srm-output": build_srm_output_schema,
     "did-output": build_did_output_schema,
     "did-validate-output": build_did_validate_output_schema,
+    "doctor-output": build_doctor_output_schema,
     "sequential-state": build_sequential_state_schema,
     "group-sequential-state": build_group_sequential_state_schema,
     "bayesian-state": build_bayesian_state_schema,

@@ -432,6 +432,24 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
                 res = self.runner.invoke(cli, ["srm", "-"], input=json.dumps(bad))
                 self.assertEqual(res.exit_code, 1, res.output)
 
+    def test_doctor_output_validates(self):
+        res = self.runner.invoke(cli, ["doctor"])
+        self.assertEqual(res.exit_code, 0, res.output)
+        out = json.loads(res.stdout)
+        self._assert_valid(out, "doctor-output")
+        failing = {**out, "ok": False}
+        failing["checks"] = [
+            *out["checks"],
+            {
+                "name": "dependency_openpyxl",
+                "passed": False,
+                "detail": "not installed",
+                "required": ">=3.1.0",
+            },
+        ]
+        self._assert_valid(failing, "doctor-output")
+        self.assertTrue(validate_json_schema({**out, "extra": 1}, self.schemas["doctor-output"]))
+
     def test_schemas_reject_invalid_payloads(self):
         self.assertTrue(
             validate_json_schema(
