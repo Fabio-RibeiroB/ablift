@@ -105,7 +105,7 @@ class ProjectConfigTests(unittest.TestCase):
         self.assertIsNone(settings["config_source"])
 
 
-class DecisionThresholdLayerTests(unittest.TestCase):
+class DecisionPolicyLayerTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -115,34 +115,37 @@ class DecisionThresholdLayerTests(unittest.TestCase):
         payload = {**JSON_BASIC, "method": "bayesian", **extra}
         (self.dir / "in.json").write_text(json.dumps(payload), encoding="utf-8")
 
-    def policy(self, *args):
+    def invoke(self, *args):
         with chdir(self.dir):
-            result = CliRunner().invoke(cli, ["analyze", *args])
+            return CliRunner().invoke(cli, ["analyze", *args])
+
+    def policy(self, *args):
+        result = self.invoke(*args)
         self.assertEqual(result.exit_code, 0, result.output)
         return json.loads(result.stdout)["analysis_settings"]["decision_policy"]
 
     def test_cli_flag_keeps_the_input_files_other_thresholds(self):
         self.write_json(
-            decision_thresholds={"bayes_prob_beats_control": 0.99, "max_expected_loss": 1e-5}
+            decision_policy={"bayes_prob_beats_control": 0.99, "max_expected_loss": 1e-5}
         )
         thresholds = self.policy("in.json", "--prob-threshold", "0.9")["thresholds"]
         self.assertEqual(thresholds["bayes_prob_beats_control"], 0.9)
         self.assertEqual(thresholds["max_expected_loss"], 1e-5)
 
-    def test_input_files_thresholds_override_config_policy(self):
+    def test_input_files_policy_overrides_config_policy_field_by_field(self):
         (self.dir / "pyproject.toml").write_text(
             "[tool.ablift.decision_policy]\nbayes_prob_beats_control = 0.5\n"
             "max_expected_loss = 0.01\n",
             encoding="utf-8",
         )
-        self.write_json(decision_thresholds={"bayes_prob_beats_control": 0.99})
+        self.write_json(decision_policy={"bayes_prob_beats_control": 0.99})
         thresholds = self.policy("in.json")["thresholds"]
         self.assertEqual(thresholds["bayes_prob_beats_control"], 0.99)
         self.assertEqual(thresholds["max_expected_loss"], 0.01)
 
     def test_cli_flag_keeps_config_thresholds_for_tables(self):
         (self.dir / "pyproject.toml").write_text(
-            "[tool.ablift.decision_thresholds]\nmax_expected_loss = 1e-5\n", encoding="utf-8"
+            "[tool.ablift.decision_policy]\nmax_expected_loss = 1e-5\n", encoding="utf-8"
         )
         (self.dir / "in.csv").write_text(CSV_BASIC, encoding="utf-8")
         thresholds = self.policy("in.csv", "--method", "bayesian", "--prob-threshold", "0.9")[
@@ -151,26 +154,29 @@ class DecisionThresholdLayerTests(unittest.TestCase):
         self.assertEqual(thresholds["bayes_prob_beats_control"], 0.9)
         self.assertEqual(thresholds["max_expected_loss"], 1e-5)
 
-    def test_thresholds_alone_keep_their_source(self):
-        self.write_json(decision_thresholds={"max_expected_loss": 1e-5})
-        self.assertEqual(self.policy("in.json")["source"], "decision_thresholds")
-
-    def test_thresholds_do_not_enable_recommendations_for_other_methods(self):
-        (self.dir / "pyproject.toml").write_text(
-            "[tool.ablift.decision_policy]\nenabled = false\n", encoding="utf-8"
-        )
-        self.write_json(decision_thresholds={"max_expected_loss": 1e-5})
-        self.assertFalse(self.policy("in.json", "--method", "fixed")["enabled"])
-
-    def test_unknown_threshold_field_is_an_error_when_a_policy_is_set(self):
-        (self.dir / "pyproject.toml").write_text(
-            "[tool.ablift.decision_policy]\nbayes_prob_beats_control = 0.9\n", encoding="utf-8"
-        )
-        self.write_json(decision_thresholds={"enabled": False, "max_expected_loss": 1e-5})
-        with chdir(self.dir):
-            result = CliRunner().invoke(cli, ["analyze", "in.json"])
+    def assert_points_to_decision_policy(self, result):
+        # Exit 1: a setting that parses but is invalid (docs/agents.md, Exit codes).
         self.assertEqual(result.exit_code, 1, result.output)
-        self.assertIn("Unknown decision_thresholds field(s): enabled", result.output)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("decision_thresholds", result.stderr)
+        self.assertIn("decision_policy", result.stderr)
+        self.assertNotIn("Traceback", result.output)
+
+    def test_decision_thresholds_in_json_input_is_rejected(self):
+        for method in ("bayesian", "sequential", "fixed"):
+            with self.subTest(method=method):
+                self.write_json(method=method, decision_thresholds={"max_expected_loss": 1e-5})
+                self.assert_points_to_decision_policy(self.invoke("in.json"))
+
+    def test_decision_thresholds_in_config_is_rejected(self):
+        (self.dir / "pyproject.toml").write_text(
+            "[tool.ablift.decision_thresholds]\nmax_expected_loss = 1e-5\n", encoding="utf-8"
+        )
+        (self.dir / "in.csv").write_text(CSV_BASIC, encoding="utf-8")
+        self.write_json()
+        for args in (("in.csv", "--method", "bayesian"), ("in.json",)):
+            with self.subTest(args=args):
+                self.assert_points_to_decision_policy(self.invoke(*args))
 
 
 if __name__ == "__main__":

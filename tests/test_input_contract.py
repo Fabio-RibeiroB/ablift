@@ -172,14 +172,14 @@ def _cuped_multi() -> dict[str, Any]:
     }
 
 
-def _bayesian_priors_thresholds() -> dict[str, Any]:
+def _bayesian_priors_policy() -> dict[str, Any]:
     return {
         "method": "bayesian",
         "samples": 2000,
         "random_seed": 1,
         "look_id": "look-1",
         "priors": {"beta": {"alpha_prior": 2.0, "beta_prior": 40.0}},
-        "decision_thresholds": {"bayes_prob_beats_control": 0.9, "max_expected_loss": 0.002},
+        "decision_policy": {"bayes_prob_beats_control": 0.9, "max_expected_loss": 0.002},
         "rope": [-0.002, 0.002],
         "expected_split": [0.5, 0.5],
         "variants": [_conv_arm("control", 200, True), _conv_arm("t", 240)],
@@ -260,7 +260,7 @@ SEEDS = {
     "strata-arpu-bayesian": _strata_arpu_bayesian,
     "cuped-single": _cuped_single,
     "cuped-multi": _cuped_multi,
-    "bayesian-priors-thresholds": _bayesian_priors_thresholds,
+    "bayesian-priors-policy": _bayesian_priors_policy,
     "arpu-nig-prior": _arpu_nig_prior,
     "sequential-guardrails": _sequential_guardrails,
 }
@@ -365,7 +365,7 @@ MUTATED_SEEDS = (
     "strata-arpu-bayesian",
     "cuped-single",
     "cuped-multi",
-    "bayesian-priors-thresholds",
+    "bayesian-priors-policy",
     "arpu-nig-prior",
     "sequential-guardrails",
 )
@@ -409,8 +409,8 @@ _NULLABLE_PATHS: tuple[tuple[str, tuple[Any, ...]], ...] = (
     ("bayesian", ("samples",)),
     ("bayesian", ("random_seed",)),
     ("bayesian", ("decision_policy", "max_relative_expected_loss")),
-    ("bayesian-priors-thresholds", ("decision_thresholds", "max_expected_loss")),
-    ("bayesian-priors-thresholds", ("decision_thresholds", "bayes_prob_beats_control")),
+    ("bayesian-priors-policy", ("decision_policy", "max_expected_loss")),
+    ("bayesian-priors-policy", ("decision_policy", "bayes_prob_beats_control")),
     ("sequential-guardrails", ("guardrails",)),
     ("sequential-guardrails", ("secondary_metrics",)),
     ("sequential-guardrails", ("guardrails", 0, "variants", 1, "visitors")),

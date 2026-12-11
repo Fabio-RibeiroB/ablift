@@ -47,7 +47,7 @@ For `primary_metric: "ratio"`, provide either:
 
 The input contract is strict about semantics, not source column names.
 
-For JSON input, `ablift schema analyze-input` is the contract: anything it rejects, `analyze` rejects with exit `1` or `2`, and no input produces a traceback (checked by `tests/test_input_contract.py`). For an optional field, `null` means the same as leaving the field out, so defaults, CLI flags and (for the settings it accepts) `[tool.ablift]` config still apply: this covers the top-level settings (`experiment_name`, `method`, `primary_metric`, `alpha`, `samples`, `random_seed`, `guardrails`, `secondary_metrics`, `strata`, `input_interpretation`, and `variants` when `strata` is given), the `decision_policy` and legacy `decision_thresholds` thresholds, and a guardrail's or secondary metric's per-variant `visitors` and `is_control` (inherited from the primary arm). Any other value must match the schema: `method: ""` or `method: 0` is an error, not the default, and `is_control` must be a JSON boolean everywhere.
+For JSON input, `ablift schema analyze-input` is the contract: anything it rejects, `analyze` rejects with exit `1` or `2`, and no input produces a traceback (checked by `tests/test_input_contract.py`). For an optional field, `null` means the same as leaving the field out, so defaults, CLI flags and (for the settings it accepts) `[tool.ablift]` config still apply: this covers the top-level settings (`experiment_name`, `method`, `primary_metric`, `alpha`, `samples`, `random_seed`, `guardrails`, `secondary_metrics`, `strata`, `input_interpretation`, and `variants` when `strata` is given), the `decision_policy` thresholds, and a guardrail's or secondary metric's per-variant `visitors` and `is_control` (inherited from the primary arm). Any other value must match the schema: `method: ""` or `method: 0` is an error, not the default, and `is_control` must be a JSON boolean everywhere.
 
 `ablift` separates:
 - inference settings: method, metric, priors, alpha, posterior sample count, random seed
@@ -137,8 +137,6 @@ Top-level fields:
 - `non_inferiority_margin` (optional number strictly between 0 and 1, `fixed` only; not with `strata`, `rope`, `relative_rope`, or `correction` `holm` or `bh`): a relative non-inferiority margin for the primary metric, as a fraction of the control (CLI `--non-inferiority-margin 0.02` for 2%). Adds `non_inferiority` to each comparison and, with the recommendation on, ships the non-inferior treatment with the largest relative lift (see [Non-inferiority margin](methods.md#non-inferiority-margin)).
 
 These method-scoped fields mirror the CLI, which rejects `--samples`, `--random-seed`, `--prior-beta`, `--prior-nig`, and `--sequential-tau` for methods that ignore them. When `--method` overrides the file's `method`, the file's settings for its own method are dropped instead of rejected.
-
-`decision_thresholds` is still accepted as a legacy alias for an enabled Bayesian `decision_policy`; use `decision_policy` in new inputs.
 
 Variant row:
 
@@ -460,7 +458,7 @@ Notes:
 
 Use `[tool.ablift]` in `pyproject.toml` (read from the current directory) when you want one decision policy and one set of inference settings reused across analyses in the project. `ablift analyze` reads all analysis defaults; `ablift duration` and `ablift power` read only the optional `cuped_r_squared` planning default (which `analyze` ignores). All three check the whole table the same way (the other commands do not read it): a file that does not parse, a `tool` or `tool.ablift` that is not a table, an unknown key (a typo such as `methd`), or a value of the wrong TOML type exits `1` with an error naming the file and the key. Pass `--no-config` (on `analyze`, `duration` and `power`) to run without the file.
 
-The keys and the value types they take are `experiment_name`, `method`, `primary_metric`, `correction`, `secondary_correction`, `cuped_missing`, `covariate_column` and `stratum_column` (strings); `alpha`, `quantile`, `sequential_tau`, `winsorize` and `cuped_r_squared` (numbers); `samples`, `random_seed`, `cuped_folds` and `bootstrap_samples` (integers); `winsorize_covariates` (boolean); `guardrails` and `secondary_metrics` (arrays); `priors`, `decision_policy` and `decision_thresholds` (tables); `rope` and `expected_split` (array or table); `relative_rope` (array); `non_inferiority_margin` (number); and `columns` (string or table). Each value is then checked the way the same field in a JSON input or CLI flag is.
+The keys and the value types they take are `experiment_name`, `method`, `primary_metric`, `correction`, `secondary_correction`, `cuped_missing`, `covariate_column` and `stratum_column` (strings); `alpha`, `quantile`, `sequential_tau`, `winsorize` and `cuped_r_squared` (numbers); `samples`, `random_seed`, `cuped_folds` and `bootstrap_samples` (integers); `winsorize_covariates` (boolean); `guardrails` and `secondary_metrics` (arrays); `priors` and `decision_policy` (tables); `rope` and `expected_split` (array or table); `relative_rope` (array); `non_inferiority_margin` (number); and `columns` (string or table). Each value is then checked the way the same field in a JSON input or CLI flag is.
 
 ```toml
 [tool.ablift]

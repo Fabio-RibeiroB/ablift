@@ -148,18 +148,8 @@ def _is_count(value: object) -> bool:
     )
 
 
-def check_threshold_fields(thresholds: dict[str, Any]) -> None:
-    """Reject fields the legacy ``decision_thresholds`` block does not take, ``enabled`` included."""
-    unknown = sorted(set(thresholds) - (_DECISION_POLICY_KEYS - {"enabled"}))
-    if unknown:
-        raise ValueError(
-            f"Unknown decision_thresholds field(s): {', '.join(map(str, unknown))}. "
-            f"Expected any of: {', '.join(sorted(_DECISION_POLICY_KEYS - {'enabled'}))}."
-        )
-
-
 def _parse_thresholds(raw: dict[str, Any]) -> DecisionThresholds:
-    """Bayesian thresholds from ``decision_policy`` or its legacy alias; null means default."""
+    """Bayesian thresholds from ``decision_policy``; null means default."""
     prob_raw = raw.get("bayes_prob_beats_control")
     return DecisionThresholds(
         bayes_prob_beats_control=0.95 if prob_raw is None else prob_raw,
@@ -315,6 +305,11 @@ def _parse_submetric_variants(
     return parsed
 
 
+DECISION_THRESHOLDS_REMOVED = (
+    "'decision_thresholds' was removed: use 'decision_policy', which takes the same threshold "
+    "fields and turns recommendations on."
+)
+
 _DECISION_POLICY_KEYS = frozenset(
     {"enabled", "bayes_prob_beats_control", "max_expected_loss", "max_relative_expected_loss"}
 )
@@ -334,7 +329,6 @@ _ALLOWED_PAYLOAD_KEYS = frozenset(
         "secondary_metrics",
         "secondary_correction",
         "decision_policy",
-        "decision_thresholds",
         "samples",
         "random_seed",
         "priors",
@@ -736,6 +730,8 @@ def _parse_payload(payload: dict) -> AnalysisInput:
     for key in _INTERNAL_CARRIERS:
         if key in payload:
             raise _reserved_key_error(key)
+    if "decision_thresholds" in payload:
+        raise ValueError(DECISION_THRESHOLDS_REMOVED)
     unknown_top = sorted(set(payload) - _ALLOWED_PAYLOAD_KEYS)
     if unknown_top:
         raise ValueError(
@@ -756,10 +752,11 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             "'variants' is empty: omit it (or set it to null) to aggregate the arms from "
             "'strata', or list at least 2 arms."
         )
-    for key in ("input_interpretation", "decision_thresholds"):
-        # Checked even where the field would be ignored, so a malformed one is never silent.
-        if payload.get(key) is not None and not isinstance(payload[key], dict):
-            raise ValueError(f"'{key}' must be a JSON object or null.")
+    # Checked even where the field would be ignored, so a malformed one is never silent.
+    if payload.get("input_interpretation") is not None and not isinstance(
+        payload["input_interpretation"], dict
+    ):
+        raise ValueError("'input_interpretation' must be a JSON object or null.")
 
     if raw_variants is not None and raw_variants != []:
         if not isinstance(raw_variants, list):
@@ -840,7 +837,6 @@ def _parse_payload(payload: dict) -> AnalysisInput:
         expected_split = strip_name_keys(expected_split)
 
     decision_policy_payload = payload.get("decision_policy")
-    threshold_payload = payload.get("decision_thresholds")
     method = payload.get("method") or "bayesian"
     raw_interpretation = payload.get("input_interpretation") or {}
     carriers: dict[str, Any] = {}
@@ -904,13 +900,6 @@ def _parse_payload(payload: dict) -> AnalysisInput:
             enabled=enabled,
             thresholds=thresholds,
             source="decision_policy",
-        )
-    elif threshold_payload is not None and method == "bayesian":
-        check_threshold_fields(threshold_payload)
-        decision_policy = DecisionPolicy(
-            enabled=True,
-            thresholds=_parse_thresholds(threshold_payload),
-            source="decision_thresholds",
         )
     else:
         decision_policy = DecisionPolicy(enabled=False, thresholds=None, source="none")

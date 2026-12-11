@@ -1219,10 +1219,9 @@ def _decision_policy_line(policy: dict[str, Any]) -> str:
             if cutoff is None
             else f"{cutoff:.6g} ({share})"
         )
-    source = ", from `decision_thresholds`" if policy.get("source") == "decision_thresholds" else ""
     return (
         f"- Decision policy: ship when P(beats control) >= "
-        f"{thresholds['bayes_prob_beats_control']:.6g} and expected loss <= {loss}{source}"
+        f"{thresholds['bayes_prob_beats_control']:.6g} and expected loss <= {loss}"
     )
 
 

@@ -197,6 +197,14 @@ class SchemaCliTests(unittest.TestCase):
         res_bad = self.runner.invoke(cli, ["schema", "not-a-schema"])
         self.assertEqual(res_bad.exit_code, 2)
 
+    def test_removed_decision_thresholds_is_absent_from_analyze_schemas(self):
+        for name in ("analyze-input", "analyze-output"):
+            with self.subTest(schema=name):
+                self.assertNotIn("decision_thresholds", json.dumps(get_schema(name)))
+        settings = get_schema("analyze-output")["$defs"]["AnalysisSettings"]
+        policy = settings["properties"]["decision_policy"]
+        self.assertEqual(policy["properties"]["source"]["enum"], ["none", "decision_policy"])
+
 
 class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
     def setUp(self):

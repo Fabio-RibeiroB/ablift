@@ -65,7 +65,6 @@ DOCUMENTED_KEYS = {
     "guardrails": ("array",),
     "secondary_metrics": ("array",),
     "decision_policy": ("table",),
-    "decision_thresholds": ("table",),
     "columns": ("str", "table"),
     "cuped_r_squared": NUMBER,
     "cuped_folds": ("int",),

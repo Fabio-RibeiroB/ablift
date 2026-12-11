@@ -2067,7 +2067,6 @@ def _build_final_payload(
         "correction": defaults.get("correction"),
         "sequential_tau": defaults.get("sequential_tau"),
         "quantile": defaults.get("quantile"),
-        "decision_thresholds": defaults.get("decision_thresholds"),
         "decision_policy": defaults.get("decision_policy"),
         "guardrails": defaults.get("guardrails", []),
         "samples": defaults.get("samples"),
