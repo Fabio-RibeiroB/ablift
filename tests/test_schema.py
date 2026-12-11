@@ -666,7 +666,12 @@ class SchemaModelSyncTests(unittest.TestCase):
         self.assertEqual(set(in_schema["properties"]), set(_DURATION_FIELDS))
 
         out_schema = get_schema("duration-output")
-        expected_out = {"schema_version", *(f.name for f in dataclasses.fields(DurationPlan))}
+        # config_source is added by the CLI, which reads pyproject.toml; the plan does not.
+        expected_out = {
+            "schema_version",
+            "config_source",
+            *(f.name for f in dataclasses.fields(DurationPlan)),
+        }
         self.assertEqual(set(out_schema["properties"]), expected_out)
         self.assertEqual(set(out_schema["required"]), expected_out)
 

@@ -8,8 +8,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from click.testing import CliRunner
+from test_schema import validate_json_schema
 
 from ablift.cli import cli
+from ablift.schemas import get_schema
 
 CSV_BASIC = "variant,visitors,conversions\ncontrol,1000,40\nv1,1000,52\n"
 JSON_BASIC = {
@@ -177,6 +179,81 @@ class DecisionPolicyLayerTests(unittest.TestCase):
         for args in (("in.csv", "--method", "bayesian"), ("in.json",)):
             with self.subTest(args=args):
                 self.assert_points_to_decision_policy(self.invoke(*args))
+
+
+PLANNING_COMMANDS = {
+    "duration": [
+        "duration",
+        "--metric",
+        "conversion_rate",
+        "--method",
+        "fixed",
+        "--baseline-rate",
+        "0.05",
+        "--relative-mde",
+        "0.1",
+        "--daily-traffic",
+        "10000",
+    ],
+    "power": [
+        "power",
+        "--metric",
+        "conversion_rate",
+        "--method",
+        "fixed",
+        "--baseline-rate",
+        "0.05",
+        "--relative-mde",
+        "0.1",
+        "--n-per-variant",
+        "20000",
+    ],
+}
+
+
+class PlanningConfigSourceTests(unittest.TestCase):
+    """duration and power say which pyproject.toml shaped the plan, like analyze does."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name).resolve()
+
+    def plan(self, command, *extra):
+        with chdir(self.dir):
+            result = CliRunner().invoke(cli, [*PLANNING_COMMANDS[command], *extra])
+        self.assertEqual(result.exit_code, 0, result.output)
+        out = json.loads(result.stdout)
+        errors = validate_json_schema(out, get_schema(f"{command}-output"))
+        self.assertEqual(errors, [], f"{command}-output: {errors}")
+        return out
+
+    def test_config_source_names_the_pyproject_that_set_cuped_r_squared(self):
+        path = self.dir / "pyproject.toml"
+        path.write_text("[tool.ablift]\ncuped_r_squared = 0.3\n", encoding="utf-8")
+        for command in PLANNING_COMMANDS:
+            with self.subTest(command=command):
+                out = self.plan(command)
+                self.assertEqual(out["config_source"], str(path))
+                self.assertEqual(out["assumptions"]["cuped_r_squared"], 0.3)
+
+    def test_config_source_is_null_with_no_config(self):
+        (self.dir / "pyproject.toml").write_text(
+            "[tool.ablift]\ncuped_r_squared = 0.3\n", encoding="utf-8"
+        )
+        for command in PLANNING_COMMANDS:
+            with self.subTest(command=command):
+                out = self.plan(command, "--no-config")
+                self.assertIsNone(out["config_source"])
+                self.assertNotIn("cuped_r_squared", out["assumptions"])
+
+    def test_config_source_is_null_without_a_tool_ablift_table(self):
+        for body in (None, '[project]\nname = "x"\n'):
+            if body is not None:
+                (self.dir / "pyproject.toml").write_text(body, encoding="utf-8")
+            for command in PLANNING_COMMANDS:
+                with self.subTest(command=command, pyproject=body):
+                    self.assertIsNone(self.plan(command)["config_source"])
 
 
 if __name__ == "__main__":

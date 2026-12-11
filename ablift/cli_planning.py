@@ -435,7 +435,7 @@ def duration(
         [("INPUT", input_path), ("--output", output_path)], reads_config=not no_config
     )
     _validate_sheet_option(input_path, input_format, sheet)
-    config, _ = _load_project_config(use_config=not no_config)
+    config, config_source = _load_project_config(use_config=not no_config)
     parsed_expected_split = (
         _parse_positional_expected_split(expected_split) if expected_split is not None else None
     )
@@ -732,6 +732,7 @@ def duration(
             "assumptions": plan.assumptions,
             "diagnostics": plan.diagnostics,
             "clustering": plan.clustering,
+            "config_source": config_source,
         },
         indent=2,
     )
@@ -877,7 +878,7 @@ def power(
     from .planning import _resolve_split
     from .power import power_analysis
 
-    config, _ = _load_project_config(use_config=not no_config)
+    config, config_source = _load_project_config(use_config=not no_config)
 
     if method is None:
         raise _missing_method_error(("sequential", "fixed"))
@@ -958,7 +959,10 @@ def power(
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
 
-    rendered = json.dumps({"schema_version": SCHEMA_VERSION, **asdict(result)}, indent=2)
+    rendered = json.dumps(
+        {"schema_version": SCHEMA_VERSION, **asdict(result), "config_source": config_source},
+        indent=2,
+    )
     if output_path:
         _write_text(output_path, rendered + "\n")
     else:

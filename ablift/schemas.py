@@ -2879,6 +2879,15 @@ def build_duration_input_schema() -> dict[str, Any]:
     }
 
 
+_PLANNING_CONFIG_SOURCE = {
+    "type": ["string", "null"],
+    "description": (
+        "Absolute path of the pyproject.toml whose [tool.ablift] table was loaded (it can set "
+        "cuped_r_squared), or null when none was found or --no-config was given."
+    ),
+}
+
+
 def build_duration_output_schema() -> dict[str, Any]:
     """Return the JSON Schema for ``ablift duration`` JSON output payloads."""
     return {
@@ -2980,6 +2989,7 @@ def build_duration_output_schema() -> dict[str, Any]:
             },
             "diagnostics": {"type": "object"},
             "clustering": _clustering_output_schema(),
+            "config_source": _PLANNING_CONFIG_SOURCE,
         },
         "required": [
             "schema_version",
@@ -2993,6 +3003,7 @@ def build_duration_output_schema() -> dict[str, Any]:
             "assumptions",
             "diagnostics",
             "clustering",
+            "config_source",
         ],
         "additionalProperties": False,
     }
@@ -3075,6 +3086,7 @@ def build_power_output_schema() -> dict[str, Any]:
                 "required": ["metric", "n_per_variant", "n_total", "n_variants", "alpha"],
             },
             "clustering": _clustering_output_schema(),
+            "config_source": _PLANNING_CONFIG_SOURCE,
         },
         "required": [
             "schema_version",
@@ -3088,6 +3100,7 @@ def build_power_output_schema() -> dict[str, Any]:
             "n_total",
             "assumptions",
             "clustering",
+            "config_source",
         ],
         "additionalProperties": False,
     }
