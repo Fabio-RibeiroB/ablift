@@ -401,6 +401,30 @@ def test_every_risk_flag_is_documented_for_agents() -> None:
     assert not missing, f"docs/agents.md does not name these risk flags: {missing}"
 
 
+def _exit_codes_listed(path: Path) -> set[int]:
+    """The codes in the table under the page's "Exit codes" heading."""
+    text = path.read_text(encoding="utf-8")
+    section = re.split(r"^#+ Exit codes\n", text, maxsplit=1, flags=re.M)[1]
+    section = re.split(r"^#+ ", section, maxsplit=1, flags=re.M)[0]
+    return {int(code) for code in re.findall(r"^\| `(\d+)` \|", section, flags=re.M)}
+
+
+def test_stability_note_matches_the_code() -> None:
+    """docs/stability.md promises these exit codes and this schema_version for all of 1.x."""
+    from ablift.models import SCHEMA_VERSION
+
+    note = ROOT / "docs" / "stability.md"
+    promised = _exit_codes_listed(note)
+    assert promised == _exit_codes_listed(ROOT / "docs" / "agents.md")
+    # Click exits 1 on ClickException and 2 on UsageError; ablift's own exits are literals.
+    used = {0, click.ClickException.exit_code, click.UsageError.exit_code}
+    for path in (ROOT / "ablift").glob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        used |= {int(c) for c in re.findall(r"(?:[Ee]xit\(|exit_code\s*=\s*)(\d+)", source)}
+    assert used <= promised, f"exit codes missing from docs/stability.md: {sorted(used - promised)}"
+    assert f'"schema_version": "{SCHEMA_VERSION}"' in note.read_text(encoding="utf-8")
+
+
 def test_every_schema_name_is_listed_for_agents() -> None:
     from ablift.cli import SCHEMA_NAMES
 

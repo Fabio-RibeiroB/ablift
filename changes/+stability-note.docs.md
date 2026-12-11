@@ -1,0 +1,1 @@
+New `docs/stability.md` says what 1.x keeps stable: JSON fields, flags, exit codes and defaults change only in 2.0, and a fix that changes results ships in a patch release with a changelog entry saying what to rerun.

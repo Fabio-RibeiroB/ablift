@@ -140,6 +140,7 @@ Runtime stays lean (`click` + `numpy`), while CI cross-checks estimators against
 - [Statistical methods](https://github.com/ablift/ablift/blob/main/docs/methods.md): estimators, guardrails, CUPED, and DiD
 - [Duration and power](https://github.com/ablift/ablift/blob/main/docs/duration.md): sample size, schedules, power, MDE, and bounds
 - [Agents and automation](https://github.com/ablift/ablift/blob/main/docs/agents.md): schemas, playbook, exit codes, and output contract
+- [Stability](https://github.com/ablift/ablift/blob/main/docs/stability.md): what 1.x keeps stable and what waits for 2.0
 - [Agent skill (`SKILL.md`)](https://github.com/ablift/ablift/blob/main/skills/ablift/SKILL.md): operational guide for AI agents
 - [End-to-end pipeline example](https://github.com/ablift/ablift/blob/main/docs/pipeline-example.md): dbt, S3, LangGraph, and `--state`
 - [Changelog](https://github.com/ablift/ablift/blob/main/CHANGELOG.md)
