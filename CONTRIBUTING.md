@@ -33,7 +33,7 @@ make demo      # every bundled example, end to end
 - Keep pull requests small and focused, and rebase onto `main` before asking for review. `ablift/cli.py`, `ablift/engine.py` and `ablift/schemas.py` change often, so long-lived branches conflict quickly.
 - A change that adds, removes or renames an `analyze`, `duration` or `power` output field updates `ablift/schemas.py` and `docs/agents.md` in the same pull request.
 - Mark breaking changes (CLI flags, output fields, defaults) with a `!` in the title (`feat(cli)!: ...`) and a `changed` or `removed` changelog fragment.
-- CI runs Python 3.11 to 3.13. Avoid 3.12+-only APIs, and don't put test assertions exactly on a floating-point boundary, because results can differ slightly between versions.
+- CI runs Python 3.11 to 3.14. Avoid 3.12+-only APIs, and don't put test assertions exactly on a floating-point boundary, because results can differ slightly between versions.
 
 ## Releasing
 

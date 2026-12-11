@@ -47,7 +47,7 @@ ablift analyze examples/checkout_test.csv --method sequential
 
 *Output trimmed to key fields and rounded to 3 decimal places.*
 
-> **Alpha.** Statistics are verified against reference libraries and simulations; CLI flags and JSON fields may change before 1.0.
+> Statistics are verified against reference libraries and simulations. From 1.0, flags, JSON fields and exit codes change only in a major release; see [Stability](https://github.com/ablift/ablift/blob/main/docs/stability.md).
 
 ## Install
 
@@ -102,7 +102,7 @@ Pick by how you'll look at results: continuously, at a few planned points, once,
 
 - **Schemas:** `ablift schema --all` prints Draft 2020-12 JSON Schemas for all inputs, outputs, and state files.
 - **Dry runs & isolation:** `--validate-only` checks inputs and SRM without inference; `--no-config` ignores `[tool.ablift]`.
-- **Exit codes:** `0` valid run (check `srm.passed` and `risk_flags`), `1` data/state error, `2` CLI error ([details](https://github.com/ablift/ablift/blob/main/docs/agents.md#exit-codes)).
+- **Exit codes:** `0` valid run (check `srm.passed` and `risk_flags`), `1` invalid input, settings or state, or an output that cannot be written, `2` invalid invocation or conflicting flags ([details](https://github.com/ablift/ablift/blob/main/docs/agents.md#exit-codes)).
 - **Opt-in verdicts:** `recommendation` is `null` by default; pass `--recommend` for rule-based actions.
 
 ### Give it to your agent

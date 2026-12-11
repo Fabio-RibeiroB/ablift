@@ -1,6 +1,6 @@
 ---
 name: ablift
-description: Analyze A/B or A/B/n experiments and geo or switchback panels (difference-in-differences), check sample ratio mismatch (SRM), or plan test duration and power with the ablift CLI. Use when choosing a statistical method (sequential, fixed, Bayesian), running ablift on warehouse/CSV/JSON data, or turning ablift output into a ship/wait/rollback decision.
+description: Analyze A/B or A/B/n experiments and geo or switchback panels (difference-in-differences), check sample ratio mismatch (SRM), or plan test duration and power with the ablift CLI. Use when choosing a statistical method (sequential, group-sequential, fixed, Bayesian), running ablift on warehouse/CSV/JSON data, or turning ablift output into a ship/wait/rollback decision.
 ---
 
 `ablift` is an analysis and planning CLI (no traffic allocation or live control loops). Read live CLI flags from `ablift <command> --help` and exact Draft 2020-12 contracts from `ablift schema --all`, and a starter input from `ablift example-input [analyze|duration|srm|did]`; follow this workflow for statistical judgement and sharp edges.
@@ -11,7 +11,7 @@ description: Analyze A/B or A/B/n experiments and geo or switchback panels (diff
 
 Verify randomization health before trusting any lift estimate.
 
-- Visitor counts only: run `ablift srm --visitors 50000,48500` (pass `--expected-split 90,10` or `control=0.9,v1=0.1` for unequal allocations).
+- Visitor counts only: run `ablift srm --visitors 50000,48500` (pass `--expected-split 90,10` for unequal allocations, or name both: `--visitors control=50000,v1=48500 --expected-split control=0.9,v1=0.1`).
 - Pre-flight dry run: run `ablift analyze <file> --method <method> --validate-only` to validate inputs and surface SRM, CUPED, and ARPU tail diagnostics without running inference or mutating `--state` (matches `ablift schema validate-output`).
 - Pre-period A/A test: run `ablift analyze <pre-period file> --method <method> --aa` only on data from before the change launched (or a true A/A split), never on the experiment's results, where a real effect fails it, to verify SRM, CUPED covariate balance, and null preservation across arms (`aa_check.passed`; failures add `aa_validation_failed` to `risk_flags` and still exit `0`).
 - Full analysis: inspect `srm.passed` and top-level `risk_flags` in `ablift analyze` JSON first.
