@@ -632,6 +632,104 @@ def test_realistic_revenue_baseline_near_the_exact_normal_expectation() -> None:
     assert abs(b["baseline_sum"] / b["runs"] - expected) <= 0.03
 
 
+# --- Fast: docs/methods.md's win rate of a reported probability (issue #433) -------------------
+
+METHODS = (ROOT / "docs" / "methods.md").read_text(encoding="utf-8")
+WIN_RATE_SECTION = METHODS.split("## How often a reported probability wins", 1)[1].split("\n## ")[0]
+_N = NormalDist()
+
+
+def _win_rate(reported: float, sigma_over_tau: float) -> float:
+    return _N.cdf(_N.inv_cdf(reported) / math.sqrt(1.0 + sigma_over_tau**2))
+
+
+def test_the_win_rate_table_follows_its_formula() -> None:
+    lines = [line for line in WIN_RATE_SECTION.splitlines() if line.startswith("|")]
+    reported = [float(cell.split()[-1]) for cell in lines[0].strip("|").split("|")[1:]]
+    rows = {line.strip("|").split("|")[0].strip(): line for line in lines[2:]}
+    assert reported == [0.80, 0.90, 0.95, 0.97, 0.99]
+    assert list(rows) == ["1", "2", "4"]
+    for ratio, line in rows.items():
+        cells = [float(cell) for cell in line.strip("|").split("|")[1:]]
+        assert cells == [round(_win_rate(p, float(ratio)), 3) for p in reported], ratio
+
+
+def test_the_win_rate_matches_a_flat_prior_from_a_normal_prior_on_the_lift() -> None:
+    # Lift ~ N(0, tau^2), estimate ~ N(lift, sigma^2): the flat prior reports Phi(x / sigma),
+    # the true posterior is Phi(x tau / (sigma sqrt(tau^2 + sigma^2))).
+    for sigma, tau in ((0.5, 1.0), (1.0, 1.0), (2.0, 0.5), (0.194, 0.05)):
+        for x in (z * sigma for z in (-2.0, 0.3, 1.0, 3.0)):
+            reported = stats.norm.cdf(x / sigma)
+            posterior = stats.norm.cdf(x * tau / (sigma * math.sqrt(tau**2 + sigma**2)))
+            assert _win_rate(reported, sigma / tau) == pytest.approx(posterior, abs=1e-9)
+
+
+def _conv_5_sigma_over_tau() -> float:
+    # Both arms' rates ~ Beta(200, 3800), 10,000 visitors each, at the 5% mean.
+    a, b, n = 200, 3800, 10_000
+    tau = math.sqrt(2 * a * b / ((a + b) ** 2 * (a + b + 1)))
+    sigma = math.sqrt(2 * 0.05 * 0.95 / n)
+    return sigma / tau
+
+
+def _revenue_relative_se() -> float:
+    # 10% buyers spending exp(3 + 1.5 z): CV^2 = E[Y^2] / E[Y]^2 - 1 = exp(1.5^2) / 0.1 - 1,
+    # and the difference of two arms of 5,000 has relative SE sqrt(2 CV^2 / 5,000).
+    cv2 = math.exp(1.5**2) / 0.10 - 1
+    return math.sqrt(2 * cv2 / 5_000)
+
+
+REVENUE_5_SIGMA_OVER_TAU = _revenue_relative_se() / 0.05
+
+
+@pytest.mark.parametrize(
+    ("row_id", "sigma_over_tau"),
+    [(DEFAULT_PRIOR, _conv_5_sigma_over_tau()), (REVENUE_5, REVENUE_5_SIGMA_OVER_TAU)],
+)
+def test_the_win_rate_formula_predicts_the_flat_prior_rows(
+    row_id: str, sigma_over_tau: float
+) -> None:
+    bins = [b for b in COUNTS[row_id]["3"]["bins"] if b["runs"] >= 100]
+    assert len(bins) == 14
+    for b in bins:
+        expected = _win_rate(b["reported_sum"] / b["runs"], sigma_over_tau)
+        assert abs(b["wins"] / b["runs"] - expected) <= 3 * _se(expected, b["runs"]), b
+
+
+def _quoted(text: str) -> None:
+    assert text in WIN_RATE_SECTION, text
+
+
+def test_the_quoted_win_rates_follow_the_formula_and_the_counts() -> None:
+    conv = _conv_5_sigma_over_tau()
+    _quoted(f"σ/τ ≈ {conv:.2f}, so a reported 0.95 wins about {_win_rate(0.95, conv):.3f}")
+    _quoted(f"a relative SE of about {_revenue_relative_se():.1%}")
+    top = COUNTS[REVENUE_5]["3"]["bins"][page.CALIBRATION_EDGES.index(0.95)]
+    _quoted(
+        f"σ/τ near {REVENUE_5_SIGMA_OVER_TAU:.1f}, so a reported 0.97 wins about "
+        f"{_win_rate(0.97, REVENUE_5_SIGMA_OVER_TAU):.2f} (observed {top['wins'] / top['runs']:.2f})"
+    )
+    power_80 = _N.inv_cdf(0.975) + _N.inv_cdf(0.80)
+    _quoted(
+        f"σ ≈ τ / {power_80:.1f}, so a reported 0.95 wins about {_win_rate(0.95, 1 / power_80):.2f}"
+    )
+    larger = [_win_rate(0.95, k / power_80) for k in (2, 3)]
+    _quoted(
+        f"wins about {larger[0]:.2f} when the planned lift is 2τ and {larger[1]:.2f} when it is 3τ"
+    )
+    # The reported probability whose win rate is 0.95.
+    needed = [_N.cdf(_N.inv_cdf(0.95) * math.sqrt(1 + k**2)) for k in (1, 2)]
+    _quoted(f"needs a reported {needed[0]:.3f} at σ/τ = 1 and {needed[1]:.4f} at σ/τ = 2")
+    additive = [b for b in COUNTS[ADDITIVE_25]["3"]["bins"] if b["runs"] >= 100]
+    gap = max(abs(b["wins"] - b["baseline_sum"]) / b["runs"] for b in additive)
+    _quoted(f"was at most {gap:.3f} from a correctly specified model's")
+
+
+def test_agents_md_quotes_the_win_rate_at_sigma_twice_tau() -> None:
+    agents = (ROOT / "docs" / "agents.md").read_text(encoding="utf-8")
+    assert f"a reported 0.95 wins about {_win_rate(0.95, 2.0):.0%} of the time" in agents
+
+
 # --- Slow: the counts still reproduce ----------------------------------------------------------
 
 
