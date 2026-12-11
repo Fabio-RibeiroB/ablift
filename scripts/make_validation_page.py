@@ -172,12 +172,16 @@ class Row:
     # 2: margin set (non-inferiority passes at a true lift of -margin),
     # 3: calibration set (true parameters drawn per run)
     parts: tuple[int, ...]
-    # "calibrated", "misuse", "non_inferiority", "calibration", "model_check" or "none"
+    # "calibrated", "misuse", "non_inferiority", "calibration", "model_check", "corrected" or
+    # "none"
     claim: str
     label: str
     margin: float | None = None  # relative non-inferiority margin, table 3 only
     prior: tuple[float, float] | None = None  # Beta(alpha, beta) analysis prior, table 4 only
     lift_sd: float | None = None  # SD of the true relative lift, table 4 revenue rows only
+    # Revenue rows: add control_mean * r to every treatment value instead of multiplying by
+    # 1 + r, so the treatment's SD does not change with the lift.
+    additive_lift: bool = False
 
 
 ONE_LOOK_METHODS = ("fixed", "sequential", "bayesian")
@@ -271,10 +275,24 @@ def _rows() -> list[Row]:
                 20_000,
                 (3,),
                 "model_check",
-                f"bayesian, lifts ~ N(0, {lift_sd:.0%})",
+                f"bayesian, multiplicative lifts ~ N(0, {lift_sd:.0%})",
                 lift_sd=lift_sd,
             )
         )
+    rows.append(
+        Row(
+            "calibration/revenue-heavy/additive-lift-sd-25",
+            4,
+            "revenue-heavy",
+            "bayesian",
+            20_000,
+            (3,),
+            "corrected",
+            "bayesian, additive lifts ~ N(0, 25%)",
+            lift_sd=0.25,
+            additive_lift=True,
+        )
+    )
     return rows
 
 
@@ -439,19 +457,21 @@ def calibration_experiments(
 def revenue_experiments(row: Row, part: int, runs: int) -> list[tuple[float, list[dict[str, Any]]]]:
     """The revenue row's simulated experiments: per run, the true relative lift r and the
     (control, treatment) arm summaries. Each run draws a standard normal u and sets
-    r = lift_sd * u before drawing its data, so rows with different lift SDs see the same
-    control data and the same u."""
+    r = lift_sd * u before drawing its data, so every revenue row sees the same control data,
+    the same u and the same untreated treatment draws. The treatment is multiplied by 1 + r,
+    or with an additive lift has control_mean * r added."""
     sc = SCENARIOS[row.scenario]
     assert row.lift_sd is not None
     rng = np.random.default_rng(seed_sequence(row.scenario, part))
     experiments = []
     for _ in range(runs):
         r = row.lift_sd * float(rng.standard_normal())
+        control = _draw_heavy_revenue(rng, sc.n_control, 1.0)["y"]
+        treatment = _draw_heavy_revenue(rng, sc.n_treatment, 1.0)["y"]
+        treatment = treatment + sc.control_mean * r if row.additive_lift else treatment * (1.0 + r)
         arms = [
-            _arm(
-                name, _look_sums(_draw_heavy_revenue(rng, n, lift), [n], sc.metric), 0, n, sc.metric
-            )
-            for name, n, lift in (("control", sc.n_control, 1.0), ("B", sc.n_treatment, 1.0 + r))
+            _arm(name, _look_sums({"y": y}, [len(y)], sc.metric), 0, len(y), sc.metric)
+            for name, y in (("control", control), ("B", treatment))
         ]
         experiments.append((r, arms))
     return experiments
@@ -733,8 +753,9 @@ def observed_se(b: dict[str, Any]) -> float | None:
 
 # The bin rule of each judging reliability claim: the bin sum the observed win rate is
 # compared with, the floor under 3 SE, and how a miss reads. "model_check" is the rule posted
-# on #395 and decides a revenue row's status. "corrected" is the same rule against the
-# baseline corrected after the first run, which the page reports beside it.
+# on #395 and decides the multiplicative revenue rows' status. "corrected" is the same rule against the
+# baseline corrected after the first run, which the page reports beside the posted one. It
+# decides the additive-lift row's status, whose rule was posted on #434 before its run.
 BIN_RULES = {
     "calibration": ("reported_sum", 0.0, "more than 3 SE from the mean reported"),
     "model_check": (
@@ -768,6 +789,10 @@ RELIABILITY_CLAIM_TEXT = {
     "model_check": (
         f"observed within max(3 SE, {MODEL_ERROR_FLOOR}) of the mean posted baseline in every "
         "judged bin"
+    ),
+    "corrected": (
+        f"observed within max(3 SE, {MODEL_ERROR_FLOOR}) of the mean corrected baseline in "
+        "every judged bin"
     ),
     "none": "none (illustration)",
 }
@@ -935,7 +960,7 @@ def _revenue_result(rows: dict[str, dict[str, dict[str, Any]]], claim: str) -> s
         bins = rows[row.id]["3"]["bins"]
         judged = sum(bin_verdict(b, claim) != "not judged" for b in bins)
         misses = len(calibration_misses(bins, claim))
-        name = f"the {row.lift_sd:.0%} row"
+        name = f"the multiplicative {row.lift_sd:.0%} row"
         parts.append(
             f"{name} misses in {misses} of {judged} judged bins"
             if misses
@@ -954,10 +979,17 @@ def render(data: dict[str, Any]) -> str:
     matched_within = matched_verdicts.count("within")
     top = rows["calibration/revenue-heavy/lift-sd-5"]["3"]["bins"][CALIBRATION_EDGES.index(0.95)]
     top_reported, top_observed = top["reported_sum"] / top["runs"], top["wins"] / top["runs"]
-    wide_gap = max(
-        abs(b["wins"] - b["baseline_sum"]) / b["runs"]
-        for b in rows["calibration/revenue-heavy/lift-sd-25"]["3"]["bins"]
-        if b["runs"] >= MIN_JUDGED_RUNS
+    wide_gap, additive_gap = (
+        max(
+            abs(b["wins"] - b["baseline_sum"]) / b["runs"]
+            for b in rows[f"calibration/revenue-heavy/{name}"]["3"]["bins"]
+            if b["runs"] >= MIN_JUDGED_RUNS
+        )
+        for name in ("lift-sd-25", "additive-lift-sd-25")
+    )
+    additive = ROWS_BY_ID["calibration/revenue-heavy/additive-lift-sd-25"]
+    additive_verdict = (
+        "misses its rule" if claim_misses(additive, rows) else "meets its rule in every judged bin"
     )
     scenario_lines = [f"- `{s.id}`: {s.description}" for s in SCENARIOS.values()]
     lines = [
@@ -1063,11 +1095,17 @@ def render(data: dict[str, Any]) -> str:
         f"{top_observed:.0%} of the time. The default prior is flat, so it does not pull a noisy "
         "estimate toward zero. Use an informative prior (`--prior-beta`, `--prior-nig`) or a "
         "stricter `bayes_prob_beats_control`.",
-        "- **On skewed revenue, treat the probability as approximate.** Both revenue rows miss "
-        "their rule. Even against the corrected baseline, the observed win rate is up to "
-        f"{wide_gap:.2f} off in the 25% row, and part of that gap comes from how this "
-        "simulation applies the lift. Do not read a probability a few points past the "
-        "threshold as a clear win.",
+        "- **On skewed revenue at 5,000 per arm, the model's error is small but not ruled "
+        f"out.** With an additive lift, the revenue row {additive_verdict}, and the observed "
+        f"win rate is at most {additive_gap:.3f} from the corrected baseline. That is just "
+        f"above the {MODEL_ERROR_FLOOR} floor, and in the middle bins the rule allows 3 SE, "
+        f"more than {MODEL_ERROR_FLOOR}, so it cannot rule out a model error of about "
+        f"{MODEL_ERROR_FLOOR} there. On the same experiments with a multiplicative lift the "
+        f"gap reaches {wide_gap:.3f}, mostly because scaling the treatment also scales its "
+        "SD. Smaller arms were not checked, and there the model's "
+        "approximation on heavy-tailed revenue is expected to be weaker. The flat prior's overconfidence "
+        "remains, so do not read a probability a few points past the threshold as a clear "
+        "win.",
         "",
         "A reliable probability means what it says. Of the runs reported at about 0.9, about "
         "90% should have a treatment that truly beats control.",
@@ -1097,15 +1135,19 @@ def render(data: dict[str, Any]) -> str:
         "chance that the treatment truly wins. The gap grows as true lifts shrink compared "
         "with the noise. The runs that cross 0.95 are partly the lucky ones, which is the "
         "[winner's curse](agents.md#agent-playbook).",
-        "- **`revenue-heavy`, lifts ~ N(0, 5%):** each run draws a true relative lift `r` "
+        "- **`revenue-heavy`, multiplicative lifts ~ N(0, 5%):** each run draws a true relative lift `r` "
         "from N(0, 0.05²) and multiplies every treatment revenue value by `1 + r`, with 5,000 "
         "visitors per arm. The treatment truly wins when `r` is above 0. The analysis uses the "
         "default reference prior. Lifts of a few percent are realistic, and the relative SE "
         "here is about 19%, so the true lift is small compared with the noise.",
-        "- **`revenue-heavy`, lifts ~ N(0, 25%):** the same draws with wider lifts, so "
-        "the top and bottom bins fill up. Each run draws a standard normal `u` and sets "
-        "`r = τu`, so both revenue rows see the same control data and the same `u`, scaled to "
-        "their τ.",
+        "- **`revenue-heavy`, multiplicative lifts ~ N(0, 25%):** the same draws with wider "
+        "lifts, so the top and bottom bins fill up. Each run draws a standard normal `u` and "
+        "sets `r = τu`, so all three revenue rows see the same control data and the same `u`, "
+        "scaled to their τ.",
+        "- **`revenue-heavy`, additive lifts ~ N(0, 25%):** the 25% row's experiments, with the "
+        "same posterior seeds, but the lift is added instead of multiplied: every treatment "
+        "revenue value gets `μ_c · r` added, with `μ_c` the true control mean. The treatment's "
+        "mean moves by the same amount as in the 25% row, and its SD does not change.",
         "",
         "Each revenue bin also shows two **baselines**, the mean probability that a correctly "
         "specified model would report. That model has a Normal likelihood for the run's "
@@ -1116,22 +1158,24 @@ def render(data: dict[str, Any]) -> str:
         "- **Posted baseline:** the baseline in the rules posted before any run. It takes the "
         "relative estimate `rel = mean_t / mean_c - 1`, its delta-method SE "
         "`σ = (1 + rel) · sqrt(s_t² / (n_t · mean_t²) + s_c² / (n_c · mean_c²))`, and "
-        "`z = rel / σ`. A row's status and each bin's verdict use this baseline.",
+        "`z = rel / σ`. The multiplicative rows' status and bin verdicts use this baseline.",
         "- **Corrected baseline:** changed after the first run, because the posted baseline is "
         "wrong even on exactly Normal arms ([details](#appendix-changes-after-the-first-run)). "
         "It takes `z = (mean_t - mean_c) / se` with `se = sqrt(s_t² / n_t + s_c² / n_c)`, and "
         "`σ = se / μ_c`, with `μ_c` the true control mean. It is exact on Normal arms whose SD "
-        "does not change with the lift.",
+        "does not change with the lift. The additive row's status and bin verdicts use it, "
+        "because its rule named it before that row's run.",
         "",
         "The gap between the mean reported probability and the corrected baseline is the cost "
         "of the flat prior. The gap between the corrected baseline and the observed win rate is "
         "model error that ablift and the baseline share, because both read the same `z`. It has "
         "two sources. Skewed, zero-inflated revenue is one, because a large buyer raises both "
-        "an arm's mean and its SE. This design is the other. Multiplying the treatment by "
-        "`1 + r` also scales its SD, and the baseline does not model that. At τ = 5% the SD "
-        "moves by about 5%, so the second source is small. At τ = 25% it is large, so that "
-        "row's gap does not measure the revenue model alone, and an additive-lift row is "
-        "tracked in [issue #434](https://github.com/ablift/ablift/issues/434).",
+        "an arm's mean and its SE. The multiplicative design is the other. Multiplying the "
+        "treatment by `1 + r` also scales its SD, and the baseline does not model that. At "
+        "τ = 5% the SD moves by about 5%, so the second source is small. At τ = 25% it is "
+        "large, so that row's gap does not measure the revenue model alone. The additive row "
+        "removes the second source, so its gap is the cost of the Normal model on this revenue, "
+        "at 5,000 per arm.",
         "",
         "The rules were posted on [issue #395]"
         "(https://github.com/ablift/ablift/issues/395#issuecomment-7581001741) before any run. "
@@ -1139,9 +1183,12 @@ def render(data: dict[str, Any]) -> str:
         "row, the observed win rate in each judged bin must be within three Monte Carlo SEs of "
         "the bin's mean reported probability `m`, with the SE taken at `m`: "
         "`sqrt(m(1 - m) / runs)`. Across 14 bins, a correct implementation misses about 5% of "
-        "the time. For both revenue rows, the observed win rate in each judged bin must be "
-        f"within `max(3 SE, {MODEL_ERROR_FLOOR})` of the bin's mean posted baseline `b`, with "
-        f"the SE taken at `b`. The {MODEL_ERROR_FLOOR} floor is the smallest model error worth "
+        "the time. For both multiplicative rows, the observed win rate in each judged bin must "
+        f"be within `max(3 SE, {MODEL_ERROR_FLOOR})` of the bin's mean posted baseline `b`, "
+        "with the SE taken at `b`. The additive row's rule, [posted on issue #434]"
+        "(https://github.com/ablift/ablift/issues/434#issuecomment-7603109437) before its run, "
+        "is the same against the corrected baseline. The "
+        f"{MODEL_ERROR_FLOOR} floor is the smallest model error worth "
         "acting on. At 0.95 it means 7% wrong calls instead of 5%, which is 40% more. No row "
         "is judged on the gap between the reported probability and the observed win rate. A "
         "row that misses its rule in any bin is marked **approximate**.",
@@ -1207,7 +1254,9 @@ def render(data: dict[str, Any]) -> str:
         "the true posterior in the end bins. The corrected baseline divides the difference in "
         "means by the true control mean, so its `σ` does not move with the estimate. The page "
         "reports the corrected baseline beside the posted one, but a rule changed after seeing "
-        "the data does not decide a row's status. Against the posted baseline, "
+        "the data does not decide a row's status. The additive row's rule named the corrected "
+        "baseline before that row's run, so it decides that row's status. Against the posted "
+        "baseline, "
         f"{_revenue_result(rows, 'model_check')}. Against the corrected baseline, "
         f"{_revenue_result(rows, 'corrected')}.",
         "",
