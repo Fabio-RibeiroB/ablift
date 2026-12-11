@@ -226,7 +226,7 @@ Suppose true lifts vary between experiments as N(0, τ²), and the lift's standa
 
 $$\Phi\left(\frac{\Phi^{-1}(p)}{\sqrt{1 + \sigma^2 / \tau^2}}\right)$$
 
-The gap grows with σ/τ, the noise compared with the lifts you are testing for:
+The gap grows with σ/τ, the noise compared with the lifts you are testing for. Estimate τ as the spread of measured lifts across your past experiments, or roughly as the lift you expect, and read σ from this run's interval (its half-width over 1.96 at `alpha = 0.05`):
 
 | σ/τ | Reported 0.80 | Reported 0.90 | Reported 0.95 | Reported 0.97 | Reported 0.99 |
 |---:|---:|---:|---:|---:|---:|
@@ -234,18 +234,18 @@ The gap grows with σ/τ, the noise compared with the lifts you are testing for:
 | 2 | 0.647 | 0.717 | 0.769 | 0.800 | 0.851 |
 | 4 | 0.581 | 0.622 | 0.655 | 0.676 | 0.714 |
 
-The formula matches the simulations on the [validation page](validation.md#reliability-of-the-probability-of-beating-control), where all 14 bins of these two rows, each with at least 100 runs, are within 3 Monte Carlo SEs of it (`tests/test_validation_page.py`):
+The formula matches the simulations on the [validation page](validation.md#reliability-of-the-probability-of-beating-control), where all 14 bins of each row, each with at least 100 runs, are within 3 Monte Carlo SEs of it (`tests/test_validation_page.py`):
 
 - **`conv-5`, default prior:** σ/τ ≈ 0.63, so a reported 0.95 wins about 0.918.
-- **`revenue-heavy`, multiplicative lifts ~ N(0, 5%):** a relative SE of about 19.4% against lifts of a few percent puts σ/τ near 3.9, so a reported 0.97 wins about 0.68 (observed 0.71).
+- **`revenue-heavy`, multiplicative lifts ~ N(0, 5%):** a relative SE of about 19.4% against a lift SD of 5% puts σ/τ near 3.9, so a reported 0.97 wins about 0.68 (observed 0.71).
 
 On revenue, the Normal model behind the probability was checked on `arpu` at 5,000 per arm with an equal split and an additive lift: in every judged bin, the observed win rate was at most 0.024 from a correctly specified model's. Smaller or unequal arms, other tail shapes, `ratio` and Bayesian CUPED were not checked.
 
 To make a reported probability closer to its win rate:
 
-- **Plan for power.** More data shrinks σ. A fixed-horizon test sized with [`ablift duration`](duration.md) for 80% power at `alpha = 0.05` on a lift of τ has σ ≈ τ / 2.8, so a reported 0.95 wins about 0.94.
+- **Plan for power.** More data shrinks σ. A fixed-horizon test sized with [`ablift duration`](duration.md) for 80% power at `alpha = 0.05` on a lift equal to τ, the typical size of your true lifts, has σ ≈ τ / 2.8, so a reported 0.95 wins about 0.94. Powering for a larger, hoped-for lift leaves a bigger gap: a reported 0.95 wins about 0.91 when the planned lift is 2τ and 0.87 when it is 3τ.
 - **Set a ROPE.** With `--rope` or `--relative-rope`, `--recommend` ships only when the lift likely clears a minimum that matters, not just zero (see [Minimum meaningful lift](#minimum-meaningful-lift-rope-gating)).
-- **Use a stricter threshold.** Raise `bayes_prob_beats_control` (`--prob-threshold`). A 95% win rate needs a reported 0.990 at σ/τ = 1 and 0.9999 at σ/τ = 2, so a threshold helps only when σ/τ is small. Otherwise plan for power.
+- **Use a stricter threshold.** Raise `bayes_prob_beats_control` (`--prob-threshold`). A 95% win rate needs a reported 0.990 at σ/τ = 1 and 0.9999 at σ/τ = 2, so a threshold helps only when σ/τ is small. Otherwise plan for power. A threshold that high sits a few posterior draws from the line, so use more draws and fix `--random-seed` (see the note on thresholds at the [top of this page](#statistical-methods)).
 
 `--prior-beta` and `--prior-nig` set a prior on each arm, not on the lift. They shrink the lift only when they describe how much true arm values vary around a shared value, as the matched prior Beta(200, 3800) does on the validation page. ablift has no prior on the lift itself.
 

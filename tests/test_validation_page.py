@@ -713,6 +713,10 @@ def test_the_quoted_win_rates_follow_the_formula_and_the_counts() -> None:
     _quoted(
         f"σ ≈ τ / {power_80:.1f}, so a reported 0.95 wins about {_win_rate(0.95, 1 / power_80):.2f}"
     )
+    larger = [_win_rate(0.95, k / power_80) for k in (2, 3)]
+    _quoted(
+        f"wins about {larger[0]:.2f} when the planned lift is 2τ and {larger[1]:.2f} when it is 3τ"
+    )
     # The reported probability whose win rate is 0.95.
     needed = [_N.cdf(_N.inv_cdf(0.95) * math.sqrt(1 + k**2)) for k in (1, 2)]
     _quoted(f"needs a reported {needed[0]:.3f} at σ/τ = 1 and {needed[1]:.4f} at σ/τ = 2")
