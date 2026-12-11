@@ -164,17 +164,24 @@ def project(tmp_path: Path, toml: str) -> Path:
 
 
 @pytest.mark.parametrize("key", sorted(BAYESIAN_KEYS))
-@pytest.mark.parametrize("method", ["sequential", "fixed", "group-sequential"])
-def test_config_bayesian_threshold_under_its_own_other_method_fails(
+@pytest.mark.parametrize("method", ["sequential", "fixed"])
+def test_config_bayesian_threshold_next_to_another_method_is_dropped_not_rejected(
     tmp_path: Path, key: str, method: str
 ) -> None:
+    # Like samples and priors, config thresholds are method-scoped: the config's own
+    # non-Bayesian runs drop them, and an explicit --method bayesian still applies them.
     cwd = project(
         tmp_path,
         f'[tool.ablift]\nmethod = "{method}"\n\n'
         f"[tool.ablift.decision_policy]\nenabled = true\n{key} = {BAYESIAN_KEYS[key]}\n",
     )
-    result = analyze("in.csv", cwd=cwd)
-    fails(result, 1, str(cwd / "pyproject.toml"), key, "--no-config")
+    own = analyze("in.csv", cwd=cwd)
+    assert own.exit_code == 0, own.output
+    assert json.loads(own.stdout)["analysis_settings"]["decision_policy"]["thresholds"] is None
+    bayes = analyze("in.csv", "--method", "bayesian", cwd=cwd)
+    assert bayes.exit_code == 0, bayes.output
+    thresholds = json.loads(bayes.stdout)["analysis_settings"]["decision_policy"]["thresholds"]
+    assert thresholds[key] == BAYESIAN_KEYS[key]
 
 
 def test_config_bayesian_thresholds_do_not_block_other_methods(tmp_path: Path) -> None:

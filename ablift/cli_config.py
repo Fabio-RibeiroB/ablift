@@ -389,15 +389,6 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
             "[tool.ablift.decision_policy] sets both max_expected_loss and "
             "max_relative_expected_loss; specify one, not both"
         )
-    config_method = config.get("method")
-    if block is not None and config_method not in (None, "bayesian"):
-        # Runs of the config's own method would ignore them (other methods drop them).
-        unused = [k for k in BAYESIAN_POLICY_KEYS if block.get(k) is not None]
-        if unused:
-            raise fail(
-                f"[tool.ablift.decision_policy] sets {', '.join(unused)}, which only Bayesian "
-                f"recommendations read, but [tool.ablift] method is {config_method!r}"
-            )
     return config, str(pyproject_path.resolve())
 
 
