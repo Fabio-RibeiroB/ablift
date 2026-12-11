@@ -200,9 +200,9 @@ def test_group_sequential_rejects_relative_rope_and_accepts_absolute_rope(tmp_pa
         ],
         input=LARGE,
     )
-    assert res_rel.exit_code == 1
+    assert res_rel.exit_code == 2
     assert "group-sequential" in res_rel.output
-    assert "relative_rope" in res_rel.output
+    assert "--relative-rope" in res_rel.output
     assert not state_rel.exists()
 
     state_abs = tmp_path / "gs_abs.json"

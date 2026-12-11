@@ -17,6 +17,7 @@ from typing import Any
 import click
 
 from .jsonio import decode_utf8, loads_json
+from .models import BAYESIAN_POLICY_KEYS
 
 # A tabular input's rows, and how to build the analysis payload from them (or from the same
 # rows reassigned to arms, for --aa-resamples).
@@ -388,6 +389,15 @@ def _load_project_config(use_config: bool = True) -> tuple[dict[str, Any], str |
             "[tool.ablift.decision_policy] sets both max_expected_loss and "
             "max_relative_expected_loss; specify one, not both"
         )
+    config_method = config.get("method")
+    if block is not None and config_method not in (None, "bayesian"):
+        # Runs of the config's own method would ignore them (other methods drop them).
+        unused = [k for k in BAYESIAN_POLICY_KEYS if block.get(k) is not None]
+        if unused:
+            raise fail(
+                f"[tool.ablift.decision_policy] sets {', '.join(unused)}, which only Bayesian "
+                f"recommendations read, but [tool.ablift] method is {config_method!r}"
+            )
     return config, str(pyproject_path.resolve())
 
 
@@ -558,6 +568,10 @@ def _drop_unused_method_settings(
         if method == "group-sequential" and settings.get("correction") in {"holm", "bh"}:
             unused.add("correction")
     kept = {k: v for k, v in settings.items() if k not in unused}
+    policy = kept.get("decision_policy")
+    if method != "bayesian" and isinstance(policy, dict):
+        # The thresholds only Bayesian recommendations read; whether one is on stays.
+        kept["decision_policy"] = {k: v for k, v in policy.items() if k not in BAYESIAN_POLICY_KEYS}
     if method != "sequential":
         # Statistical guardrails and secondary metrics carry their own sequential_tau. A
         # threshold guardrail keeps it, so the engine still rejects it as malformed.
@@ -699,6 +713,7 @@ def _load_analysis_payload(
     sheet: str | None,
     defaults: dict[str, Any],
     config_payload: dict[str, Any],
+    config_source: str | None = None,
 ) -> tuple[dict[str, Any], TableSource | None]:
     """The analysis payload, and for CSV/XLSX/stdin tables the rows it was built from."""
     from .connectors import (
@@ -728,6 +743,22 @@ def _load_analysis_payload(
         else None
     )
 
+    def reject_config_recommendation(method: str, input_policy: Any = None) -> None:
+        """Name the config when only its decision_policy turns on what the method lacks."""
+        if (
+            method != "group-sequential"
+            or defaults.get("decision_policy") is not None
+            or input_policy is not None
+        ):
+            return
+        policy = config_payload.get("decision_policy")
+        if isinstance(policy, dict) and policy.get("enabled", True) is True:
+            raise click.ClickException(
+                f"{config_source or 'pyproject.toml'}: [tool.ablift.decision_policy] turns on "
+                "recommendations, which method 'group-sequential' does not support yet. Pass "
+                "--no-recommend to run without one, or --no-config to skip the project config."
+            )
+
     def load_json(raw: str) -> dict[str, Any]:
         _reject_row_only_options_for_json(_deep_merge(config_payload, defaults))
         input_payload = loads_json_input(raw)
@@ -735,6 +766,7 @@ def _load_analysis_payload(
             raise ValueError("Input must be a JSON object.")
         input_method = input_payload.get("method")
         method = _require_method(defaults.get("method"), input_method, config_method)
+        reject_config_recommendation(method, input_payload.get("decision_policy"))
         if defaults.get("method") is not None and input_method not in {None, method}:
             # Like `duration`: --method overrides the file's method, so the file's settings
             # scoped to its own method were written for a different run.
@@ -785,6 +817,7 @@ def _load_analysis_payload(
     # A table has no method field, so --method or [tool.ablift] must give one, checked before
     # the rows are read.
     method = _require_method(defaults.get("method"), config_method)
+    reject_config_recommendation(method)
     merged_defaults = _deep_merge(
         _drop_unused_method_settings(
             config_payload, method, bootstrap=bootstrap, cuped_cross_fit=cuped_cross_fit
@@ -1029,6 +1062,9 @@ def _validate_analyze_method_flags(
     spending: str | None = None,
     validate_only: bool = False,
     force: bool = False,
+    recommend: bool | None = None,
+    relative_rope: str | None = None,
+    primary_metric: str | None = None,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
@@ -1056,6 +1092,17 @@ def _validate_analyze_method_flags(
                 f"--correction {correction} does not apply to --method group-sequential, whose "
                 "boundaries take a per-comparison alpha; use bonferroni or none."
             )
+        if recommend:
+            raise click.UsageError(
+                "--recommend does not apply to --method group-sequential, which has no "
+                "recommendation yet; use --method sequential for one, whose always-valid tests "
+                "allow any number of looks."
+            )
+        if relative_rope is not None:
+            raise click.UsageError(
+                "--relative-rope does not apply to --method group-sequential, which computes no "
+                "relative confidence intervals yet; use --rope (absolute lift)."
+            )
     else:
         plan_flags = [
             flag
@@ -1067,6 +1114,11 @@ def _validate_analyze_method_flags(
                 f"{', '.join(plan_flags)} only apply to --method group-sequential, not --method "
                 f"{effective_method}."
             )
+    if primary_metric == "quantile" and effective_method != "fixed":
+        raise click.UsageError(
+            f"--primary-metric quantile only applies to --method fixed, not --method "
+            f"{effective_method}: analyze the data once, at the planned end."
+        )
     if correction not in (None, "none") and effective_method == "bayesian":
         raise click.UsageError(
             f"--correction {correction} only applies to --method sequential or fixed, not "

@@ -971,6 +971,7 @@ def analyze(
             sheet=sheet,
             defaults=defaults,
             config_payload=config_payload,
+            config_source=config_source,
         )
     except UsageOptionError as exc:
         raise click.UsageError(str(exc)) from exc
@@ -1008,6 +1009,9 @@ def analyze(
         spending=spending,
         validate_only=validate_only,
         force=force,
+        recommend=recommend,
+        relative_rope=relative_rope,
+        primary_metric=primary_metric,
     )
     if input_payload.get("non_inferiority_margin") is not None:
         from .parsing import non_inferiority_conflict

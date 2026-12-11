@@ -1090,7 +1090,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 "type": "object",
                 "description": (
                     "Opt-in recommendation policy. Set enabled=true for any method to emit a "
-                    "recommendation; threshold fields apply in Bayesian mode. Set at most one "
+                    "recommendation; threshold fields apply in Bayesian mode only, and other "
+                    "methods reject a non-null one. Set at most one "
                     "of max_expected_loss and max_relative_expected_loss; with neither, "
                     "conversion_rate defaults to max_expected_loss=0.001 while arpu and ratio "
                     "default to max_relative_expected_loss=0.01."

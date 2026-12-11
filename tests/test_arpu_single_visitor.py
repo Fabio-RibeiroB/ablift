@@ -41,7 +41,9 @@ def _payload(method: str, variants: list[dict], **extra: object) -> dict:
     }
 
 
-def _recommend(threshold: float = 0.95) -> dict:
+def _recommend(method: str, threshold: float = 0.95) -> dict:
+    if method != "bayesian":  # The thresholds only apply under bayesian (#438).
+        return {"decision_policy": {"enabled": True}}
     return {
         "decision_policy": {
             "enabled": True,
@@ -110,7 +112,7 @@ def test_bayesian_one_visitor_arm_does_not_block_do_not_ship() -> None:
         _arm("solo", 1, 50.0, 0.0),
         _arm("worse", 200, 8.0, 2.0),
     ]
-    res = analyze(parse_payload(_payload("bayesian", variants, **_recommend())))
+    res = analyze(parse_payload(_payload("bayesian", variants, **_recommend("bayesian"))))
 
     assert res.recommendation is not None
     assert res.recommendation.action == "do_not_ship"
@@ -125,7 +127,7 @@ def test_sequential_one_visitor_arm_does_not_block_stop_and_rollback() -> None:
         _arm("solo", 1, 50.0, 0.0),
         _arm("worse", 200, 8.0, 2.0),
     ]
-    res = analyze(parse_payload(_payload("sequential", variants, **_recommend())))
+    res = analyze(parse_payload(_payload("sequential", variants, **_recommend("sequential"))))
 
     assert res.recommendation is not None
     assert res.recommendation.action == "stop_and_rollback"
@@ -137,7 +139,7 @@ def test_bayesian_continue_evidence_ignores_a_one_visitor_arm() -> None:
         _arm("solo", 1, 50.0, 0.0),
         _arm("close", 200, 10.1, 2.0),
     ]
-    res = analyze(parse_payload(_payload("bayesian", variants, **_recommend())))
+    res = analyze(parse_payload(_payload("bayesian", variants, **_recommend("bayesian"))))
 
     assert res.recommendation is not None
     assert res.recommendation.action == "continue_collecting_data"
@@ -149,7 +151,7 @@ def test_bayesian_continue_evidence_ignores_a_one_visitor_arm() -> None:
 @pytest.mark.parametrize("method", METHODS)
 def test_recommendation_with_no_decidable_arm_continues_on_no_statistic(method: str) -> None:
     variants = [_arm("control", 1, 5.0, 0.0, control=True), _arm("treatment", 200, 50.0, 2.0)]
-    res = analyze(parse_payload(_payload(method, variants, **_recommend())))
+    res = analyze(parse_payload(_payload(method, variants, **_recommend(method))))
 
     assert res.recommendation is not None
     assert res.recommendation.action == "continue_collecting_data"

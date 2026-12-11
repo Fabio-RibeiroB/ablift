@@ -458,7 +458,7 @@ def test_cli_rejects_aggregated_table_and_other_methods() -> None:
         str(EXAMPLES / "latency_rows.csv"),
         *("--method", "bayesian", "--primary-metric", "quantile", "--quantile", "0.5"),
     )
-    assert code == 1 and "method 'fixed' only, got 'bayesian'" in out
+    assert code == 2 and "only applies to --method fixed, not --method bayesian" in out
 
 
 def test_cli_rejects_group_sequential(tmp_path: Path) -> None:
@@ -475,7 +475,7 @@ def test_cli_rejects_group_sequential(tmp_path: Path) -> None:
         "--quantile",
         "0.95",
     )
-    assert code == 1 and "method 'fixed' only, got 'group-sequential'" in out, out
+    assert code == 2 and "--method fixed, not --method group-sequential" in out, out
     assert not (tmp_path / "state.json").exists()
 
 

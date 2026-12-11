@@ -16,6 +16,7 @@ from typing import Any, TypeGuard, cast
 import numpy as np
 
 from .models import (
+    BAYESIAN_POLICY_KEYS,
     DEFAULT_MAX_EXPECTED_LOSS,
     DEFAULT_MAX_RELATIVE_EXPECTED_LOSS,
     GUARDRAIL_TESTS,
@@ -310,9 +311,7 @@ DECISION_THRESHOLDS_REMOVED = (
     "fields and turns recommendations on."
 )
 
-_DECISION_POLICY_KEYS = frozenset(
-    {"enabled", "bayes_prob_beats_control", "max_expected_loss", "max_relative_expected_loss"}
-)
+_DECISION_POLICY_KEYS = frozenset({"enabled", *BAYESIAN_POLICY_KEYS})
 
 _ALLOWED_PAYLOAD_KEYS = frozenset(
     {
@@ -888,6 +887,19 @@ def _parse_payload(payload: dict) -> AnalysisInput:
                 f"Unknown decision_policy field(s): {', '.join(map(str, unknown_policy))}. "
                 f"Expected any of: {', '.join(sorted(_DECISION_POLICY_KEYS))}.{hint}"
             )
+        if method != "bayesian":
+            # Only Bayesian recommendations read these: elsewhere they would do nothing.
+            unused = [
+                f"decision_policy.{k}"
+                for k in BAYESIAN_POLICY_KEYS
+                if decision_policy_payload.get(k) is not None
+            ]
+            if unused:
+                raise ValueError(
+                    f"{', '.join(unused)} only {'applies' if len(unused) == 1 else 'apply'} "
+                    f"when method is 'bayesian'; remove {'it' if len(unused) == 1 else 'them'} "
+                    f"for method '{method}'."
+                )
         enabled = decision_policy_payload.get("enabled", True)
         if not isinstance(enabled, bool):
             # bool("false") is True: a quoted flag used to switch recommendations on.
@@ -1711,8 +1723,8 @@ def _validate_group_sequential_scope(inp: AnalysisInput) -> None:
     ]
     if unsupported:
         raise ValueError(
-            f"method 'group-sequential' does not support {', '.join(unsupported)} yet; analyze "
-            "them with method 'sequential', whose always-valid tests allow any number of looks."
+            f"method 'group-sequential' does not support {', '.join(unsupported)} yet. Remove "
+            "them, or use method 'sequential', whose always-valid tests allow any number of looks."
         )
 
 
