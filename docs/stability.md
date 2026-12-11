@@ -21,7 +21,7 @@ Every command, flag, accepted value and `[tool.ablift]` key keeps working, with 
 |---|---|
 | `0` | Success, whatever the result: a failed SRM or A/A check, any `risk_flags` value and any `recommendation` still exit `0`. Read the JSON. |
 | `1` | Invalid input, settings or `--state` file, or an output that cannot be written. `doctor --strict` also exits `1` when a check fails. |
-| `2` | An invalid invocation, such as an unknown option, no method for `analyze`, or flags that conflict or do not apply. |
+| `2` | An invalid invocation, such as an unknown option, a missing input path, no method for `analyze`, or flags that conflict or do not apply. |
 
 These codes and their meanings hold through 1.x, and [Exit codes](agents.md#exit-codes) lists which error gets which code. An error that exits with the wrong code for these meanings is a bug, and its fix can ship in a patch release.
 

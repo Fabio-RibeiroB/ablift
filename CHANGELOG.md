@@ -6,6 +6,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 <!-- towncrier release notes start -->
 
+## [1.0.0] - 2026-12-11
+
+From this release, [`docs/stability.md`](docs/stability.md) says what 1.x keeps stable: JSON fields, flags, exit codes and defaults change only in a major release.
+
+Behaviour changes to act on when upgrading:
+
+- **Pass a method to `analyze`:** there is no Bayesian default any more. Without `--method`, the input JSON's `method` or `[tool.ablift] method`, `analyze` exits `2`. Add `--method bayesian` where you relied on the default.
+- **`fixed_horizon` is now `fixed`:** `duration` and `power` report `"method": "fixed"`. Update code that matches `"fixed_horizon"`.
+- **Removed options:** move `decision_thresholds` to `decision_policy` (it exits `1` now), and drop `doctor --json-output` (it exits `2`; `doctor` prints JSON by default).
+- **Exit codes:** these conflicts now exit `2` instead of `1`:
+  - `group-sequential` with `--recommend` or `--relative-rope`;
+  - `--primary-metric quantile` without `--method fixed`;
+  - `--relative-rope` with a stratum flag under `fixed` or `sequential`;
+  - with `--method` given, any flag that does not apply to that method, even when the input is also invalid.
+
+  A `decision_policy` Bayesian threshold under another method now exits `1` instead of being ignored.
+- **Rerun analyses at extreme inputs:** an overflowing SRM chi-square, very large mSPRT effects, fixed conversion tests near 100% and CUPED balance checks with millions of units gave wrong conclusions before.
+
+### Added
+
+- `duration` and `power` JSON output now include `config_source`, the `pyproject.toml` whose `[tool.ablift]` table was loaded (or `null`), so a `cuped_r_squared` set there is traceable. `ablift schema` adds `srm-input` and `doctor-output`. ([#439](https://github.com/ablift/ablift/issues/439))
+
+### Changed
+
+- Breaking: `duration --method fixed` and `power --method fixed` now report `"method": "fixed"` instead of `"fixed_horizon"`, matching `analyze` and the `--method` flag, and the `duration-output` and `power-output` schemas list `fixed`. Update any code that checks for `"fixed_horizon"`. ([#436](https://github.com/ablift/ablift/issues/436))
+- Breaking: `group-sequential` with `--recommend` or `--relative-rope`, and `--primary-metric quantile` without `--method fixed`, now exit 2 instead of 1. A `decision_policy` Bayesian threshold under another method now exits 1 instead of being ignored; remove it. A `[tool.ablift]` recommendation under `group-sequential` names the file: pass `--no-recommend` or `--no-config`. ([#438](https://github.com/ablift/ablift/issues/438))
+- `analyze` now exits `2` instead of `1` for `--relative-rope` with `--stratum-column` or `--columns stratum=...` under `--method fixed` or `sequential`, and for `--primary-metric quantile` under another method on aggregated input; with `--method` given, flags that do not apply to that method now exit `2` before the input is read. Scripts that matched exit `1` here should match `2`.
+
+### Fixed
+
+- Fixed numerical edge cases that gave wrong conclusions at extreme inputs: an overflowing SRM chi-square now fails the check, huge mSPRT effects reject, fixed conversion tests near 100% conversion no longer report false positives, and the CUPED covariate balance p-value stays accurate with millions of units. ([#407](https://github.com/ablift/ablift/issues/407))
+
+### Removed
+
+- Breaking: `ablift analyze` no longer falls back to `--method bayesian`. With no method from `--method`, the input JSON's `method` or `[tool.ablift] method`, it exits 2 before reading the data. Scripts that relied on the Bayesian default must pass `--method bayesian`. ([#397](https://github.com/ablift/ablift/issues/397))
+- Breaking: `decision_thresholds` is no longer accepted in JSON input or `[tool.ablift]`; `analyze` exits 1 and points to `decision_policy`, which takes the same fields and turns recommendations on. `ablift doctor --json-output` is removed and exits 2; drop the flag, as `doctor` prints JSON by default. ([#437](https://github.com/ablift/ablift/issues/437))
+
+### Documentation
+
+- The statistical methods page explains how often a Bayesian `probability_beats_control` truly wins under the default flat prior, with a table by noise-to-lift ratio and the fixes: power planning, a ROPE or a stricter `--prob-threshold`. The default priors do not change. ([#433](https://github.com/ablift/ablift/issues/433))
+- New `docs/stability.md` says what 1.x keeps stable: JSON fields, flags, exit codes and defaults change only in 2.0, and a fix that changes results ships in a patch release with a changelog entry saying what to rerun.
+
+
 ## [0.12.0] - 2026-12-10
 
 Behaviour changes to act on when upgrading:
