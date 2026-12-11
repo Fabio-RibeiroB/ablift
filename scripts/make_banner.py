@@ -1,29 +1,38 @@
-"""Draw docs/banner.svg, the README banner, from real ``ablift analyze`` output.
+"""Draw the README banner: the ablift logo, wordmark, headline and install command.
 
-The banner plots each treatment's relative lift and its interval from
-``ablift analyze examples/checkout_test.csv --method sequential``. Text is drawn as pixel
-squares because GitHub serves SVGs as images, without web fonts. ``tests/test_docs.py``
-redraws it from the current CLI output and fails when the checked-in file differs.
+Writes a dark and a light version, which the README serves with ``<picture>`` so the banner
+matches the reader's GitHub theme. Text is drawn as pixel squares because GitHub serves SVGs as
+images, without web fonts. ``tests/test_docs.py`` fails when a checked-in file differs from
+what this script draws.
 
-Usage: uv run python scripts/make_banner.py   (rewrites docs/banner.svg)
+Usage: uv run python scripts/make_banner.py   (rewrites docs/banner-dark.svg, docs/banner-light.svg)
 """
 
 from __future__ import annotations
 
-import json
-import subprocess
-import sys
 from collections.abc import Sequence
 from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BANNER = ROOT / "docs" / "banner.svg"
-COMMAND = ["analyze", "examples/checkout_test.csv", "--method", "sequential"]
-
-W = 640  # viewBox width: shown at ~400px on a phone, so 1 unit is ~0.6px there
-PAD = 32
-BG, INK, MUTED, ACCENT, AXIS, POINT = "#0b1020", "#e8e9ff", "#b9bbe0", "#fcae33", "#8e90ff", "#fff"
+BANNERS = {theme: ROOT / "docs" / f"banner-{theme}.svg" for theme in ("dark", "light")}
+ALT = (
+    "ablift: A/B test statistics in one CLI, built for agents and pipelines. "
+    "Install with uv tool install ablift"
+)
+HEADLINE = ("A/B test statistics in one CLI", "built for agents and pipelines")
+INSTALL = "$ uv tool install ablift"
+W, H = 560, 230
+# theme: (wordmark, headline, install box, install text)
+PALETTE = {
+    "dark": ("#e8e9ff", "#b9bbe0", "#161b2e", "#fcae33"),
+    "light": ("#1f2328", "#59636e", "#0b1020", "#fcae33"),
+}
+# A blinking cursor after the install command; still for readers who ask for reduced motion.
+STYLE = (
+    "<style>.cursor{animation:blink 1.1s steps(1) infinite}@keyframes blink{50%{opacity:0}}"
+    "@media (prefers-reduced-motion:reduce){.cursor{animation:none}}</style>"
+)
 
 _GLYPHS = """
 A 01110 10001 10001 11111 10001 10001 10001
@@ -69,6 +78,7 @@ Z 11111 00001 00010 00100 01000 10000 11111
 % 11001 11010 00010 00100 01000 01011 10011
 / 00001 00010 00010 00100 01000 01000 10000
 _ 00000 00000 00000 00000 00000 00000 11111
+$ 00100 01111 10100 01110 00101 11110 00100
 """
 FONT: dict[str, Sequence[str]] = {" ": ["00000"] * 7}
 for _line in _GLYPHS.strip().splitlines():
@@ -91,41 +101,12 @@ def width(s: str, px: float) -> float:
     return (len(s) * 6 - 1) * px
 
 
-def rect(x: float, y: float, w: float, h: float, fill: str) -> str:
-    return f'<rect x="{_n(x)}" y="{_n(y)}" width="{_n(w)}" height="{_n(h)}" fill="{fill}"/>'
+def rect(x: float, y: float, w: float, h: float, fill: str, extra: str = "") -> str:
+    return f'<rect x="{_n(x)}" y="{_n(y)}" width="{_n(w)}" height="{_n(h)}" fill="{fill}"{extra}/>'
 
 
 def _n(v: float) -> str:
     return f"{round(v, 2):g}"
-
-
-def pct(v: float) -> str:
-    return f"{v * 100:+.1f}%"
-
-
-def level(report: dict) -> str:
-    """Interval level: 1 - alpha_per_comparison, so Bonferroni-adjusted with several arms."""
-    alpha = report["analysis_settings"]["multiple_comparisons"]["alpha_per_comparison"]
-    return f"{(1 - alpha) * 100:.2f}".rstrip("0").rstrip(".") + "%"
-
-
-def rows(report: dict) -> list[tuple[str, float, float, float]]:
-    return [
-        (c["treatment"], c["relative_lift"], c["relative_ci_low"], c["relative_ci_high"])
-        for c in report["comparisons"]
-    ]
-
-
-def alt_text(report: dict) -> str:
-    """Alt text for the README image and the SVG's own label; tests check both."""
-    arms = "; ".join(
-        f"{name} {pct(lift)} ({pct(lo)} to {pct(hi)})" for name, lift, lo, hi in rows(report)
-    )
-    return (
-        "ablift: A/B test statistics in one CLI, built for agents and pipelines. "
-        f"Relative lift vs control with {level(report)} anytime-valid intervals "
-        f"from the sequential checkout example: {arms}"
-    )
 
 
 def logo(x: float, y: float, size: float) -> str:
@@ -134,64 +115,26 @@ def logo(x: float, y: float, size: float) -> str:
     return f'<g transform="translate({_n(x)} {_n(y)}) scale({_n(size / 64)})">{inner}</g>'
 
 
-def forest(report: dict, y: float) -> tuple[str, float]:
-    """Interval plot of every treatment; returns the drawing and the y below it."""
-    data = rows(report)
-    lo_all = min(0.0, *(lo for _, _, lo, _ in data))
-    hi_all = max(0.0, *(hi for _, _, _, hi in data))
-    span = hi_all - lo_all or 1.0
-    x0, x1 = PAD + 40, W - PAD - 40  # room for end labels centred on the whiskers
-
-    def at(v: float) -> float:
-        return x0 + (v - lo_all) / span * (x1 - x0)
-
-    out, row = "", 88
-    for i, (name, lift, lo, hi) in enumerate(data):
-        yy = y + i * row
-        out += text(name.replace("_", " "), PAD, yy, 3, INK)
-        out += text(pct(lift), W - PAD - width(pct(lift), 3.5), yy - 1, 3.5, ACCENT)
-        bar = yy + 40
-        out += rect(at(0) - 1, bar - 14, 2, 28, AXIS)
-        out += rect(at(lo), bar - 3, at(hi) - at(lo), 6, ACCENT)
-        out += rect(at(lo), bar - 10, 4, 20, ACCENT) + rect(at(hi) - 4, bar - 10, 4, 20, ACCENT)
-        out += rect(at(lift) - 7, bar - 7, 14, 14, POINT)
-        for v in (lo, hi):
-            out += text(pct(v), at(v) - width(pct(v), 2.5) / 2, bar + 18, 2.5, MUTED)
-    end = y + len(data) * row
-    out += text("0%", at(0) - width("0%", 2.5) / 2, end - 6, 2.5, AXIS)
-    return out, end + 20
-
-
-def render(report: dict) -> str:
-    """The banner SVG for one ``analyze`` JSON report."""
-    body = logo(PAD, PAD, 72) + text("ablift", PAD + 92, PAD + 15, 7, POINT)
-    body += text("A/B test statistics in one CLI", PAD, 124, 3, MUTED)
-    body += text("built for agents and pipelines", PAD, 150, 3, MUTED)
-    body += rect(PAD, 186, W - 2 * PAD, 2, "#232a4a")
-    body += text("Relative lift vs control", PAD, 206, 3, INK)
-    body += text(f"{level(report)} anytime-valid intervals", PAD, 232, 2.5, AXIS)
-    plot, h = forest(report, 270)
-    label = escape(alt_text(report), quote=True)
+def render(theme: str) -> str:
+    """The banner SVG for one GitHub theme, centred, on a transparent background."""
+    ink, muted, box, accent = PALETTE[theme]
+    left = (W - (84 + 22 + width("ablift", 9))) / 2
+    body = logo(left, 0, 84) + text("ablift", left + 106, 11, 9, ink)
+    for i, line in enumerate(HEADLINE):
+        body += text(line, (W - width(line, 3)) / 2, 112 + i * 28, 3, muted)
+    box_w = width(INSTALL + "  ", 3) + 52
+    box_x = (W - box_w) / 2
+    body += rect(box_x, 176, box_w, 50, box, ' rx="10"')
+    body += text(INSTALL, box_x + 26, 190, 3, accent)
+    body += rect(box_x + 26 + width(INSTALL + " ", 3) + 3, 190, 15, 21, accent, ' class="cursor"')
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {_n(h)}" '
-        f'role="img" aria-label="{label}" shape-rendering="crispEdges">'
-        f"<title>{escape(alt_text(report))}</title>"
-        f'<rect width="{W}" height="{_n(h)}" rx="16" fill="{BG}"/>{body}{plot}</svg>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
+        f'role="img" aria-label="{escape(ALT, quote=True)}" shape-rendering="crispEdges">'
+        f"{STYLE}<title>{escape(ALT)}</title>{body}</svg>\n"
     )
-
-
-def analyze() -> dict:
-    """Real CLI output, from the ``ablift`` installed next to this Python."""
-    run = subprocess.run(
-        [sys.executable, "-c", "from ablift.cli import cli; cli()", *COMMAND],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return json.loads(run.stdout)
 
 
 if __name__ == "__main__":
-    BANNER.write_text(render(analyze()), encoding="utf-8")
-    print(BANNER.relative_to(ROOT))
+    for theme, path in BANNERS.items():
+        path.write_text(render(theme), encoding="utf-8")
+        print(path.relative_to(ROOT))
