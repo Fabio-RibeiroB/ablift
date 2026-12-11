@@ -220,7 +220,7 @@ Bayesian analyses support custom conjugate priors and an optional Region of Prac
 
 ## How often a reported probability wins
 
-`probability_beats_control` is a posterior probability under the default prior, which is flat on the lift. It is not the share of runs reported at that probability whose treatment truly wins. The flat prior does not pull a noisy estimate toward zero, so the runs that cross a threshold are partly the lucky ones (the winner's curse).
+`probability_beats_control` is a posterior probability under the default prior, which is approximately flat on the lift. It is not the share of runs reported at that probability whose treatment truly wins. The flat prior does not pull a noisy estimate toward zero, so the runs that cross a threshold are partly the lucky ones (the winner's curse).
 
 Suppose true lifts vary between experiments as N(0, τ²), and the lift's standard error is σ, both on the same scale (absolute or relative). Then a run reported at `p` truly wins with probability
 
@@ -234,12 +234,12 @@ The gap grows with σ/τ, the noise compared with the lifts you are testing for:
 | 2 | 0.647 | 0.717 | 0.769 | 0.800 | 0.851 |
 | 4 | 0.581 | 0.622 | 0.655 | 0.676 | 0.714 |
 
-The formula matches the simulations on the [validation page](validation.md#reliability-of-the-probability-of-beating-control), where every judged bin of these two rows is within 3 Monte Carlo SEs of it (`tests/test_validation_page.py`):
+The formula matches the simulations on the [validation page](validation.md#reliability-of-the-probability-of-beating-control), where all 14 bins of these two rows, each with at least 100 runs, are within 3 Monte Carlo SEs of it (`tests/test_validation_page.py`):
 
 - **`conv-5`, default prior:** σ/τ ≈ 0.63, so a reported 0.95 wins about 0.918.
 - **`revenue-heavy`, multiplicative lifts ~ N(0, 5%):** a relative SE of about 19.4% against lifts of a few percent puts σ/τ near 3.9, so a reported 0.97 wins about 0.68 (observed 0.71).
 
-On revenue, the check covers `arpu` at 5,000 per arm with an equal split and an additive lift, where the observed win rate was at most 0.024 from a correctly specified model's in every bin. Smaller or unequal arms, other tail shapes, `ratio` and Bayesian CUPED were not checked.
+On revenue, the Normal model behind the probability was checked on `arpu` at 5,000 per arm with an equal split and an additive lift: in every judged bin, the observed win rate was at most 0.024 from a correctly specified model's. Smaller or unequal arms, other tail shapes, `ratio` and Bayesian CUPED were not checked.
 
 To make a reported probability closer to its win rate:
 

@@ -1093,8 +1093,9 @@ def render(data: dict[str, Any]) -> str:
         "- **With the default prior and small lifts, a reported probability is overconfident.** "
         f"On realistic revenue lifts, a reported {top_reported:.2f} truly wins about "
         f"{top_observed:.0%} of the time. The default prior is flat, so it does not pull a noisy "
-        "estimate toward zero. Use an informative prior (`--prior-beta`, `--prior-nig`) or a "
-        "stricter `bayes_prob_beats_control`.",
+        "estimate toward zero. Plan for power, set a ROPE or use a stricter "
+        "`bayes_prob_beats_control` (see [How often a reported probability wins]"
+        "(methods.md#how-often-a-reported-probability-wins)).",
         "- **On skewed revenue at 5,000 per arm, the model's error is small but not ruled "
         f"out.** With an additive lift, the revenue row {additive_verdict}, and the observed "
         f"win rate is at most {additive_gap:.3f} from the corrected baseline. That is just "
