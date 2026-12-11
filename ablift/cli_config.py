@@ -1033,6 +1033,17 @@ EXAMPLE_INPUTS: dict[str, str] = {
 }
 
 
+def _cli_stratum_flag(stratum_column: str | None, columns: str | None) -> str | None:
+    """The analyze flag that asked for a stratified analysis, or None."""
+    if stratum_column is not None:
+        return "--stratum-column"
+    for part in (columns or "").split(","):
+        role, _, header = part.partition("=")
+        if role.strip() == "stratum":
+            return f"--columns stratum={header.strip()}"
+    return None
+
+
 def _validate_analyze_method_flags(
     *,
     effective_method: str,
@@ -1056,6 +1067,7 @@ def _validate_analyze_method_flags(
     recommend: bool | None = None,
     relative_rope: str | None = None,
     primary_metric: str | None = None,
+    stratum_flag: str | None = None,
 ) -> None:
     if sequential_tau is not None and effective_method != "sequential":
         raise click.UsageError(
@@ -1105,6 +1117,16 @@ def _validate_analyze_method_flags(
                 f"{', '.join(plan_flags)} only apply to --method group-sequential, not --method "
                 f"{effective_method}."
             )
+    if (
+        relative_rope is not None
+        and stratum_flag is not None
+        and effective_method not in {"bayesian", "group-sequential"}
+    ):
+        raise click.UsageError(
+            f"--relative-rope with {stratum_flag} needs --method bayesian: stratified --method "
+            f"{effective_method} analysis computes no relative confidence intervals yet; use "
+            "--rope (absolute lift)."
+        )
     if primary_metric == "quantile" and effective_method != "fixed":
         raise click.UsageError(
             f"--primary-metric quantile only applies to --method fixed, not --method "
