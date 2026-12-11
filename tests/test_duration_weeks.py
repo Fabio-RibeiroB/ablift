@@ -52,7 +52,7 @@ def test_bayesian_reports_whole_weeks():
 
 @pytest.mark.parametrize(("days", "weeks"), [(6.99, 1), (7.0001, 2)])
 def test_whole_weeks_round_up(days: float, weeks: int):
-    plan = DurationPlan("fixed_horizon", days, 10, [10, 10], 20, {}, {})
+    plan = DurationPlan("fixed", days, 10, [10, 10], 20, {}, {})
     assert plan.recommended_weeks == weeks
     assert plan.recommended_days == 7 * weeks
     assert ("weekly_cycle_note" in plan.diagnostics) == (days < 7)

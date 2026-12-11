@@ -45,7 +45,7 @@ _ND = NormalDist()
 @dataclass
 class PowerResult:
     solved_for: str  # "power", "relative_mde", or "absolute_mde" (at a zero baseline)
-    method: str  # "fixed_horizon" or "sequential"
+    method: str  # "fixed" or "sequential"
     power: float
     relative_mde: float | None  # None when the baseline is 0
     absolute_mde: float
@@ -359,7 +359,7 @@ def power_analysis(
 
     return PowerResult(
         solved_for=solved_for,
-        method="fixed_horizon" if method == "fixed" else "sequential",
+        method=method,
         power=float(target),
         relative_mde=implied_relative_mde(mde, baseline) if absolute else float(mde),
         absolute_mde=float(delta),

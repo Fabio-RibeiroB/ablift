@@ -32,14 +32,14 @@ def test_duration_method_from_json_input_counts_as_explicit(tmp_path: Path):
     )
     result = CliRunner().invoke(cli, ["duration", "--input", str(path)])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["method"] == "fixed_horizon"
+    assert json.loads(result.stdout)["method"] == "fixed"
 
 
 def test_duration_method_from_stdin_csv_counts_as_explicit():
     csv = "method,baseline_rate,relative_mde,daily_traffic\nfixed,0.04,0.08,60000\n"
     result = CliRunner().invoke(cli, ["duration", "--input", "-"], input=csv)
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["method"] == "fixed_horizon"
+    assert json.loads(result.stdout)["method"] == "fixed"
 
 
 def test_duration_input_without_method_exits_1():
@@ -86,3 +86,33 @@ def test_power_help_points_bayesian_and_group_sequential_plans_at_duration():
     result = CliRunner().invoke(cli, ["power", "--help"])
     assert result.exit_code == 0
     assert "ablift duration" in " ".join(result.output.split())
+
+
+def test_power_fixed_reports_the_cli_method_name():
+    args = ["power", "--method", "fixed", "--baseline-rate", "0.04", "--relative-mde", "0.08"]
+    result = CliRunner().invoke(cli, [*args, "--n-per-variant", "20000"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["method"] == "fixed"
+
+
+@pytest.mark.parametrize("name", ["duration-output", "power-output"])
+def test_planning_output_schemas_name_the_fixed_method_as_the_cli_does(name: str):
+    result = CliRunner().invoke(cli, ["schema", name])
+    assert result.exit_code == 0, result.output
+    enum = json.loads(result.stdout)["properties"]["method"]["enum"]
+    assert "fixed" in enum
+    assert "fixed_horizon" not in enum
+
+
+def test_duration_output_method_is_accepted_back_as_duration_input():
+    planned = CliRunner().invoke(cli, ["duration", "--method", "fixed", *DURATION_ARGS])
+    assert planned.exit_code == 0, planned.output
+    payload = {
+        "method": json.loads(planned.stdout)["method"],
+        "baseline_rate": 0.04,
+        "relative_mde": 0.08,
+        "daily_traffic": 60000,
+    }
+    result = CliRunner().invoke(cli, ["duration", "-"], input=json.dumps(payload))
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["method"] == "fixed"

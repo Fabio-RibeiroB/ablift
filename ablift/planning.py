@@ -638,7 +638,7 @@ def fixed_horizon_duration_conversion(
         assumptions["cuped_r_squared"] = r2
 
     return DurationPlan(
-        method="fixed_horizon",
+        method="fixed",
         estimated_days=estimated_days,
         n_per_variant=n_per_variant,
         n_by_variant=n_by_variant,
@@ -1133,7 +1133,7 @@ def fixed_horizon_duration_arpu(
         assumptions["cuped_r_squared"] = r2
 
     return DurationPlan(
-        method="fixed_horizon",
+        method="fixed",
         estimated_days=estimated_days,
         n_per_variant=n_per_variant,
         n_by_variant=n_by_variant,
