@@ -967,8 +967,8 @@ def build_analyze_input_schema() -> dict[str, Any]:
             "ThresholdGuardrailInput": {
                 "type": "object",
                 "description": (
-                    "Backwards-compatible deterministic threshold guardrail comparing two point "
-                    "floats (control vs treatment)."
+                    "Threshold guardrail: a deterministic check comparing two point values "
+                    "(control vs treatment) with no uncertainty."
                 ),
                 "properties": {
                     "name": {"type": "string", "minLength": 1},
@@ -1308,7 +1308,7 @@ def build_analyze_input_schema() -> dict[str, Any]:
                         {"$ref": "#/$defs/ThresholdGuardrailInput"},
                     ]
                 },
-                "description": "Guardrail checks (per-variant statistical or legacy threshold).",
+                "description": "Guardrail checks (per-variant statistical or threshold).",
             },
             "secondary_metrics": {
                 "type": ["array", "null"],
@@ -1330,29 +1330,6 @@ def build_analyze_input_schema() -> dict[str, Any]:
                 ),
             },
             "decision_policy": _nullable({"$ref": "#/$defs/DecisionPolicyInput"}),
-            "decision_thresholds": {
-                "anyOf": [
-                    {
-                        "type": "object",
-                        "properties": {
-                            "bayes_prob_beats_control": {
-                                "type": ["number", "null"],
-                                "exclusiveMinimum": 0,
-                                "exclusiveMaximum": 1,
-                            },
-                            "max_expected_loss": {"type": ["number", "null"], "minimum": 0},
-                            "max_relative_expected_loss": {
-                                "type": ["number", "null"],
-                                "minimum": 0,
-                            },
-                        },
-                        "additionalProperties": False,
-                    },
-                    {"type": "null"},
-                ],
-                "deprecated": True,
-                "description": "Legacy alias for an enabled decision_policy.",
-            },
             "samples": {
                 "type": ["integer", "null"],
                 "minimum": 1000,
@@ -1669,7 +1646,7 @@ def build_analyze_output_schema() -> dict[str, Any]:
                         "type": "object",
                         "properties": {
                             "enabled": {"type": "boolean"},
-                            "source": {"type": "string"},
+                            "source": {"type": "string", "enum": ["none", "decision_policy"]},
                             "thresholds": {
                                 "anyOf": [
                                     {

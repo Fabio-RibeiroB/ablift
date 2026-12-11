@@ -78,9 +78,9 @@ _SECONDARY = [{"name": "rpv", "metric": "arpu", "variants": _arpu()}]
 
 CASES: dict[str, dict[str, Any]] = {
     "bayesian_recommend": {"variants": _CONV, "decision_policy": {"enabled": True}},
-    "bayesian_legacy_thresholds": {
+    "bayesian_thresholds": {
         "variants": _CONV3,
-        "decision_thresholds": {"bayes_prob_beats_control": 0.9, "max_expected_loss": 0.002},
+        "decision_policy": {"bayes_prob_beats_control": 0.9, "max_expected_loss": 0.002},
     },
     "bayesian_relative_loss": {
         "variants": _CONV,
@@ -165,9 +165,9 @@ def test_policy_relative_sentence() -> None:
     assert line.endswith("(5% of |control value|)")
 
 
-def test_legacy_thresholds_name_their_source() -> None:
-    report = _report(CASES["bayesian_legacy_thresholds"])
+def test_absolute_thresholds_sentence() -> None:
+    report = _report(CASES["bayesian_thresholds"])
     assert _line(report, "- Decision policy:") == (
         "- Decision policy: ship when P(beats control) >= 0.9 "
-        "and expected loss <= 0.002 (absolute, metric units), from `decision_thresholds`"
+        "and expected loss <= 0.002 (absolute, metric units)"
     )

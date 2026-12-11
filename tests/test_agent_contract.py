@@ -145,11 +145,11 @@ def test_failed_srm_check_still_exits_zero():
     assert payload["passed"] is False
 
 
-def test_diagnostics_go_to_stderr():
+def test_doctor_json_output_flag_is_removed():
     result = _run(["doctor", "--json-output"])
-    payload = _assert_contract(result)
-    assert isinstance(payload, dict)
-    assert "deprecated" in result.stderr
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    assert "No such option: --json-output" in result.stderr
 
 
 def test_schema_all():

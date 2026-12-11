@@ -237,14 +237,16 @@ def test_payload_rejects_both_thresholds():
         _run(RARE_SMALL, max_expected_loss=0.001, max_relative_expected_loss=0.01)
 
 
-def test_legacy_decision_thresholds_accepts_relative():
+def test_removed_decision_thresholds_points_to_decision_policy():
     payload = {
         "method": "bayesian",
         "variants": RARE_LARGE,
         "decision_thresholds": {"max_relative_expected_loss": 0.005},
     }
-    result = analyze(parse_payload(payload)).to_dict()
-    assert _thresholds(result)["expected_loss_threshold"] == "relative"
+    with pytest.raises(
+        ValueError, match="'decision_thresholds' was removed: use 'decision_policy'"
+    ):
+        parse_payload(payload)
 
 
 @pytest.mark.parametrize("bad", [-0.01, float("nan"), "0.01"])

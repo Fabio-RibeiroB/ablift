@@ -26,7 +26,7 @@ class EngineTests(unittest.TestCase):
                 {"name": "control", "visitors": 10000, "conversions": 500, "is_control": True},
                 {"name": "treatment", "visitors": 10000, "conversions": 650, "is_control": False},
             ],
-            "decision_thresholds": {
+            "decision_policy": {
                 "bayes_prob_beats_control": 0.9,
                 "max_expected_loss": 0.01,
             },
@@ -98,7 +98,7 @@ class EngineTests(unittest.TestCase):
             ],
             "samples": 15000,
             "random_seed": 9,
-            "decision_thresholds": {
+            "decision_policy": {
                 "bayes_prob_beats_control": 0.9,
                 "max_expected_loss": 0.01,
             },
