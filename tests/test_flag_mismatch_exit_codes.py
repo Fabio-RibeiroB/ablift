@@ -123,6 +123,24 @@ def test_method_flag_conflicts_win_over_unreadable_input(tmp_path: Path) -> None
     fails(result, 2, "--sequential-tau", "--method fixed")
 
 
+@pytest.mark.parametrize(
+    ("extra", "needle"),
+    [
+        (("--method", "sequential"), "--method sequential"),
+        (("--method", "fixed", "--stratum-column", "plat"), "--stratum-column"),
+        (("--method", "fixed", "--correction", "holm"), "--correction holm"),
+        (("--method", "fixed", "--rope", "0.01"), "--rope"),
+    ],
+)
+def test_non_inferiority_flag_conflicts_win_over_unreadable_input(
+    tmp_path: Path, extra: tuple[str, ...], needle: str
+) -> None:
+    broken = tmp_path / "broken.csv"
+    broken.write_text("not,a\nvalid\n", encoding="utf-8")
+    result = analyze(str(broken), *extra, "--non-inferiority-margin", "0.02")
+    fails(result, 2, "--non-inferiority-margin", needle)
+
+
 STRAT_CSV = "variant,plat,visitors,conversions\n" + "".join(
     f"{v},{s},1000,{c}\n" for s in ("ios", "web") for v, c in (("control", 40), ("v1", 60))
 )

@@ -995,6 +995,19 @@ def analyze(
         # --method wins over the input and [tool.ablift], so a flag conflict with it exits 2
         # before reading the input could fail first.
         check_method_flags(method)
+        if non_inferiority_margin is not None:
+            from .parsing import non_inferiority_conflict
+
+            # Only flag-given settings, so any conflict found here also holds after the merge.
+            conflict = non_inferiority_conflict(
+                method=method,
+                correction=correction or "bonferroni",
+                strata=_cli_stratum_flag(stratum_column, columns) is not None,
+                rope=rope is not None or relative_rope is not None,
+                cli=True,
+            )
+            if conflict is not None:
+                raise click.UsageError(conflict)
     config_payload, config_source = _load_project_config(use_config=not no_config)
     try:
         input_payload, table_source = _load_analysis_payload(
