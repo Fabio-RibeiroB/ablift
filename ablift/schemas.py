@@ -16,9 +16,11 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "duration-input",
     "duration-output",
     "power-output",
+    "srm-input",
     "srm-output",
     "did-output",
     "did-validate-output",
+    "doctor-output",
     "sequential-state",
     "group-sequential-state",
     "bayesian-state",
@@ -2879,6 +2881,15 @@ def build_duration_input_schema() -> dict[str, Any]:
     }
 
 
+_PLANNING_CONFIG_SOURCE = {
+    "type": ["string", "null"],
+    "description": (
+        "Absolute path of the pyproject.toml whose [tool.ablift] table was loaded (it can set "
+        "cuped_r_squared), or null when none was found or --no-config was given."
+    ),
+}
+
+
 def build_duration_output_schema() -> dict[str, Any]:
     """Return the JSON Schema for ``ablift duration`` JSON output payloads."""
     return {
@@ -2980,6 +2991,7 @@ def build_duration_output_schema() -> dict[str, Any]:
             },
             "diagnostics": {"type": "object"},
             "clustering": _clustering_output_schema(),
+            "config_source": _PLANNING_CONFIG_SOURCE,
         },
         "required": [
             "schema_version",
@@ -2993,6 +3005,7 @@ def build_duration_output_schema() -> dict[str, Any]:
             "assumptions",
             "diagnostics",
             "clustering",
+            "config_source",
         ],
         "additionalProperties": False,
     }
@@ -3075,6 +3088,7 @@ def build_power_output_schema() -> dict[str, Any]:
                 "required": ["metric", "n_per_variant", "n_total", "n_variants", "alpha"],
             },
             "clustering": _clustering_output_schema(),
+            "config_source": _PLANNING_CONFIG_SOURCE,
         },
         "required": [
             "schema_version",
@@ -3088,7 +3102,73 @@ def build_power_output_schema() -> dict[str, Any]:
             "n_total",
             "assumptions",
             "clustering",
+            "config_source",
         ],
+        "additionalProperties": False,
+    }
+
+
+def build_srm_input_schema() -> dict[str, Any]:
+    """Return the JSON Schema for ``ablift srm`` JSON input payloads."""
+    count = {"type": "integer", "minimum": 0}
+    weight = {"type": "number", "exclusiveMinimum": 0}
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/v{SCHEMA_VERSION}/srm-input.json",
+        "title": "ablift srm input",
+        "description": (
+            "Input JSON contract for 'ablift srm' (INPUT, --input or '-' for stdin). "
+            "--visitors and --expected-split on the command line take the same values."
+        ),
+        "type": "object",
+        "properties": {
+            "visitors": {
+                "anyOf": [
+                    {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": count,
+                        "contains": {"type": "integer", "minimum": 1},
+                    },
+                    {
+                        "type": "object",
+                        "minProperties": 2,
+                        "propertyNames": {"minLength": 1},
+                        "additionalProperties": count,
+                        "not": {"additionalProperties": {"const": 0}},
+                    },
+                ],
+                "description": (
+                    "Visitors per arm: counts in assignment order, or an object mapping arm "
+                    "names to counts. At least one count must be above 0. Arm names are "
+                    "stripped of surrounding whitespace; blank names, names containing control "
+                    "characters, and names differing only by case or Unicode form are rejected."
+                ),
+            },
+            "expected_split": {
+                "anyOf": [
+                    {"type": "array", "minItems": 2, "items": weight},
+                    {
+                        "type": "object",
+                        "minProperties": 2,
+                        "additionalProperties": weight,
+                    },
+                    {"type": "null"},
+                ],
+                "default": None,
+                "description": (
+                    "Expected traffic split weights, normalized to sum to 1: in arm order, or "
+                    "mapped by arm name (which needs named visitors). Null or omitted means an "
+                    "equal split; --expected-split overrides it."
+                ),
+            },
+        },
+        "required": ["visitors"],
+        "if": {
+            "properties": {"expected_split": {"type": "object"}},
+            "required": ["expected_split"],
+        },
+        "then": {"properties": {"visitors": {"type": "object"}}},
         "additionalProperties": False,
     }
 
@@ -3110,6 +3190,52 @@ def build_srm_output_schema() -> dict[str, Any]:
             **srm["properties"],
         },
         "required": ["schema_version", *srm["required"]],
+        "additionalProperties": False,
+    }
+
+
+def build_doctor_output_schema() -> dict[str, Any]:
+    """Return the JSON Schema for ``ablift doctor`` JSON output payloads."""
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/v{SCHEMA_VERSION}/doctor-output.json",
+        "title": "ablift doctor output",
+        "description": (
+            f"Output JSON contract for 'ablift doctor' (schema_version {SCHEMA_VERSION})."
+        ),
+        "type": "object",
+        "properties": {
+            "schema_version": {"type": "string", "const": SCHEMA_VERSION},
+            "ok": {"type": "boolean", "description": "True when every check passed."},
+            "checks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": (
+                                "'python_version', or 'dependency_<package>' for each "
+                                "runtime dependency."
+                            ),
+                        },
+                        "passed": {"type": "boolean"},
+                        "detail": {
+                            "type": "string",
+                            "description": "The installed version, or 'not installed'.",
+                        },
+                        "required": {
+                            "type": "string",
+                            "description": "The minimum version, such as '>=3.11'.",
+                        },
+                    },
+                    "required": ["name", "passed", "detail", "required"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["schema_version", "ok", "checks"],
         "additionalProperties": False,
     }
 
@@ -3375,9 +3501,11 @@ _SCHEMA_BUILDERS = {
     "duration-input": build_duration_input_schema,
     "duration-output": build_duration_output_schema,
     "power-output": build_power_output_schema,
+    "srm-input": build_srm_input_schema,
     "srm-output": build_srm_output_schema,
     "did-output": build_did_output_schema,
     "did-validate-output": build_did_validate_output_schema,
+    "doctor-output": build_doctor_output_schema,
     "sequential-state": build_sequential_state_schema,
     "group-sequential-state": build_group_sequential_state_schema,
     "bayesian-state": build_bayesian_state_schema,

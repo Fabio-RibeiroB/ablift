@@ -517,7 +517,7 @@ ablift analyze examples/checkout_test.csv --method bayesian --prior-beta 2,18 --
 ablift analyze examples/arpu_bayesian.csv --method bayesian --prior-nig 10,1,2,50 --rope=-0.25,0.25
 ```
 
-Every `analyze` output records the file that was applied in `analysis_settings.config_source` (its absolute path, or `null` when no `[tool.ablift]` table was found). Pass `--no-config` to ignore `pyproject.toml` entirely, for example when running from a directory whose project config is not meant for this analysis:
+Every `analyze` output records the file that was applied in `analysis_settings.config_source` (its absolute path, or `null` when no `[tool.ablift]` table was found); `duration` and `power` report it as top-level `config_source`. Pass `--no-config` to ignore `pyproject.toml` entirely, for example when running from a directory whose project config is not meant for this analysis:
 
 ```bash
 ablift analyze --input examples/checkout_test.csv --no-config --method sequential
