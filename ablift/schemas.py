@@ -2893,7 +2893,7 @@ def build_duration_output_schema() -> dict[str, Any]:
             "schema_version": {"type": "string", "const": SCHEMA_VERSION},
             "method": {
                 "type": "string",
-                "enum": ["sequential", "fixed_horizon", "bayesian", "group-sequential"],
+                "enum": ["sequential", "fixed", "bayesian", "group-sequential"],
             },
             "estimated_days": {
                 "type": ["number", "null"],
@@ -3016,7 +3016,7 @@ def build_power_output_schema() -> dict[str, Any]:
                     "is solved at a zero baseline_mean, where no relative lift exists."
                 ),
             },
-            "method": {"type": "string", "enum": ["fixed_horizon", "sequential"]},
+            "method": {"type": "string", "enum": ["fixed", "sequential"]},
             "power": {"type": "number", "minimum": 0, "maximum": 1},
             "relative_mde": {
                 "type": ["number", "null"],

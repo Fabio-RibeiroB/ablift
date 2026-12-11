@@ -620,4 +620,4 @@ def test_duration_input_ignores_blank_trailing_rows(tmp_path):
     )
     res = CliRunner().invoke(cli, ["duration", "--input", str(path)])
     assert res.exit_code == 0, res.output
-    assert json.loads(res.stdout)["method"] == "fixed_horizon"
+    assert json.loads(res.stdout)["method"] == "fixed"
