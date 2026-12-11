@@ -7,7 +7,7 @@ import click
 from click.testing import CliRunner
 
 from ablift.cli import cli
-from ablift.connectors import _DURATION_FIELDS
+from ablift.connectors import _DURATION_FIELDS, _SRM_FIELDS
 from ablift.models import (
     SCHEMA_VERSION,
     AnalysisResult,
@@ -220,7 +220,7 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
         cases = {
             "analyze": (["analyze", "-"], "analyze-input", "analyze-output"),
             "duration": (["duration", "--input", "-"], "duration-input", "duration-output"),
-            "srm": (["srm", "--input", "-"], None, "srm-output"),
+            "srm": (["srm", "--input", "-"], "srm-input", "srm-output"),
             "did": (["did", "-"], None, "did-output"),
         }
         target = next(p for p in cli.commands["example-input"].params if p.name == "target")
@@ -415,6 +415,22 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
         self.assertEqual(schema["required"], ["schema_version", *analyze_srm["required"]])
         srm_fields = [f.name for f in dataclasses.fields(SrmResult)]
         self.assertEqual(sorted(analyze_srm["properties"]), sorted(srm_fields))
+
+    def test_srm_input_accepts_what_ablift_srm_reads(self):
+        for payload in (
+            {"visitors": [50000, 48500]},
+            {"visitors": [90400, 9600], "expected_split": [90, 10]},
+            {"visitors": {"control": 900, "treatment": 100}, "expected_split": None},
+        ):
+            with self.subTest(payload=payload):
+                self._assert_valid(payload, "srm-input")
+                res = self.runner.invoke(cli, ["srm", "-"], input=json.dumps(payload))
+                self.assertEqual(res.exit_code, 0, res.output)
+        for bad in ({"visitors": [10]}, {"visitors": [10, -1]}, {"counts": [10, 10]}, {}):
+            with self.subTest(bad=bad):
+                self.assertTrue(validate_json_schema(bad, self.schemas["srm-input"]))
+                res = self.runner.invoke(cli, ["srm", "-"], input=json.dumps(bad))
+                self.assertEqual(res.exit_code, 1, res.output)
 
     def test_schemas_reject_invalid_payloads(self):
         self.assertTrue(
@@ -664,6 +680,8 @@ class SchemaModelSyncTests(unittest.TestCase):
     def test_duration_schemas_stay_in_sync_with_models_and_connectors(self):
         in_schema = get_schema("duration-input")
         self.assertEqual(set(in_schema["properties"]), set(_DURATION_FIELDS))
+
+        self.assertEqual(set(get_schema("srm-input")["properties"]), set(_SRM_FIELDS))
 
         out_schema = get_schema("duration-output")
         # config_source is added by the CLI, which reads pyproject.toml; the plan does not.

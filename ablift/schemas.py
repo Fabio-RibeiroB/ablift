@@ -16,6 +16,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "duration-input",
     "duration-output",
     "power-output",
+    "srm-input",
     "srm-output",
     "did-output",
     "did-validate-output",
@@ -3106,6 +3107,58 @@ def build_power_output_schema() -> dict[str, Any]:
     }
 
 
+def build_srm_input_schema() -> dict[str, Any]:
+    """Return the JSON Schema for ``ablift srm`` JSON input payloads."""
+    count = {"type": "integer", "minimum": 0}
+    weight = {"type": "number", "exclusiveMinimum": 0}
+    return {
+        "$schema": JSON_SCHEMA_DRAFT,
+        "$id": f"https://ablift.dev/schemas/v{SCHEMA_VERSION}/srm-input.json",
+        "title": "ablift srm input",
+        "description": (
+            "Input JSON contract for 'ablift srm' (INPUT, --input or '-' for stdin). "
+            "--visitors and --expected-split on the command line take the same values."
+        ),
+        "type": "object",
+        "properties": {
+            "visitors": {
+                "anyOf": [
+                    {"type": "array", "minItems": 2, "items": count},
+                    {
+                        "type": "object",
+                        "minProperties": 2,
+                        "propertyNames": {"minLength": 1},
+                        "additionalProperties": count,
+                    },
+                ],
+                "description": (
+                    "Visitors per arm: counts in assignment order, or an object mapping arm "
+                    "names to counts. At least one count must be above 0."
+                ),
+            },
+            "expected_split": {
+                "anyOf": [
+                    {"type": "array", "minItems": 2, "items": weight},
+                    {
+                        "type": "object",
+                        "minProperties": 2,
+                        "additionalProperties": weight,
+                    },
+                    {"type": "null"},
+                ],
+                "default": None,
+                "description": (
+                    "Expected traffic split weights, normalized to sum to 1: in arm order, or "
+                    "mapped by arm name (which needs named visitors). Null or omitted means an "
+                    "equal split; --expected-split overrides it."
+                ),
+            },
+        },
+        "required": ["visitors"],
+        "additionalProperties": False,
+    }
+
+
 def build_srm_output_schema() -> dict[str, Any]:
     """Return the JSON Schema for ``ablift srm`` JSON output payloads."""
     srm = _srm_result_schema()
@@ -3388,6 +3441,7 @@ _SCHEMA_BUILDERS = {
     "duration-input": build_duration_input_schema,
     "duration-output": build_duration_output_schema,
     "power-output": build_power_output_schema,
+    "srm-input": build_srm_input_schema,
     "srm-output": build_srm_output_schema,
     "did-output": build_did_output_schema,
     "did-validate-output": build_did_validate_output_schema,
