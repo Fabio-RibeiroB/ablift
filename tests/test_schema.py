@@ -98,6 +98,9 @@ def validate_json_schema(
         if matches != 1:
             errors.append(f"{path}: expected exactly 1 oneOf match, got {matches}")
 
+    if "not" in schema and not validate_json_schema(instance, schema["not"], root=root_schema):
+        errors.append(f"{path}: matched a 'not' schema")
+
     if "const" in schema and instance != schema["const"]:
         errors.append(f"{path}: expected const {schema['const']!r}, got {instance!r}")
 
@@ -130,6 +133,10 @@ def validate_json_schema(
             errors.append(f"{path}: list length {len(instance)} < minItems {schema['minItems']}")
         if "maxItems" in schema and len(instance) > schema["maxItems"]:
             errors.append(f"{path}: list length {len(instance)} > maxItems {schema['maxItems']}")
+        if "contains" in schema and all(
+            validate_json_schema(item, schema["contains"], root=root_schema) for item in instance
+        ):
+            errors.append(f"{path}: no item matches 'contains'")
         if schema.get("uniqueItems"):
             seen = [json.dumps(item, sort_keys=True) for item in instance]
             if len(set(seen)) != len(seen):
@@ -147,6 +154,13 @@ def validate_json_schema(
             errors.append(
                 f"{path}: object has {len(instance)} properties < minProperties {schema['minProperties']}"
             )
+        if "propertyNames" in schema:
+            for key in instance:
+                errors.extend(
+                    validate_json_schema(
+                        key, schema["propertyNames"], root=root_schema, path=f"{path}.{key}"
+                    )
+                )
         for req_key in schema.get("required", []):
             if req_key not in instance:
                 errors.append(f"{path}: missing required key {req_key!r}")
@@ -421,12 +435,23 @@ class SchemaValidationAgainstRealPayloadsTests(unittest.TestCase):
             {"visitors": [50000, 48500]},
             {"visitors": [90400, 9600], "expected_split": [90, 10]},
             {"visitors": {"control": 900, "treatment": 100}, "expected_split": None},
+            {"visitors": [0, 5]},
+            {"visitors": {"control": 0, "treatment": 5}},
+            {"visitors": {"control": 900, "treatment": 100}, "expected_split": [90, 10]},
         ):
             with self.subTest(payload=payload):
                 self._assert_valid(payload, "srm-input")
                 res = self.runner.invoke(cli, ["srm", "-"], input=json.dumps(payload))
                 self.assertEqual(res.exit_code, 0, res.output)
-        for bad in ({"visitors": [10]}, {"visitors": [10, -1]}, {"counts": [10, 10]}, {}):
+        for bad in (
+            {"visitors": [10]},
+            {"visitors": [10, -1]},
+            {"counts": [10, 10]},
+            {},
+            {"visitors": [0, 0]},
+            {"visitors": {"control": 0, "treatment": 0}},
+            {"visitors": [100, 100], "expected_split": {"control": 1, "treatment": 1}},
+        ):
             with self.subTest(bad=bad):
                 self.assertTrue(validate_json_schema(bad, self.schemas["srm-input"]))
                 res = self.runner.invoke(cli, ["srm", "-"], input=json.dumps(bad))

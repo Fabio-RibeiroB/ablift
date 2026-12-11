@@ -3124,12 +3124,18 @@ def build_srm_input_schema() -> dict[str, Any]:
         "properties": {
             "visitors": {
                 "anyOf": [
-                    {"type": "array", "minItems": 2, "items": count},
+                    {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": count,
+                        "contains": {"type": "integer", "minimum": 1},
+                    },
                     {
                         "type": "object",
                         "minProperties": 2,
                         "propertyNames": {"minLength": 1},
                         "additionalProperties": count,
+                        "not": {"additionalProperties": {"const": 0}},
                     },
                 ],
                 "description": (
@@ -3156,6 +3162,11 @@ def build_srm_input_schema() -> dict[str, Any]:
             },
         },
         "required": ["visitors"],
+        "if": {
+            "properties": {"expected_split": {"type": "object"}},
+            "required": ["expected_split"],
+        },
+        "then": {"properties": {"visitors": {"type": "object"}}},
         "additionalProperties": False,
     }
 
