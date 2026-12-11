@@ -47,7 +47,7 @@ ablift doctor --strict   # JSON results; exit 1 if any check fails
 ablift doctor --text     # human-readable results
 ```
 
-`doctor` prints JSON (`schema_version`, `ok` and a `checks` list) like every other command. The old `--json-output` flag is now a hidden, deprecated no-op that prints a warning on stderr; it will be removed in 1.0.
+`doctor` prints JSON (`schema_version`, `ok` and a `checks` list) like every other command.
 
 ### Exit codes
 
